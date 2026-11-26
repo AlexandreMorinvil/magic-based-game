@@ -1,0 +1,148 @@
+extends Node
+## Application flow: wires the world, player, camera and HUD together, handles mouse
+## capture and pausing, and the global keys (reset, help, debug).
+##
+## The game only runs while the mouse is captured. Browsers only allow capturing the mouse
+## after a click and release it themselves on Esc, so the flow is driven by the actual
+## capture state rather than by key presses alone.
+
+const SETTINGS_PATH := "user://settings.cfg"
+
+enum Flow { PAUSED, CAPTURING, PLAYING }
+
+## When false the game runs without capturing the mouse (for automated tests).
+@export var require_mouse_capture := true
+
+var player: GameCharacter
+
+var _flow := Flow.PAUSED
+var _capture_timeout := 0.0
+
+@onready var world: World = $World
+@onready var camera_rig: CameraRig = $CameraRig
+@onready var hud: Hud = $Hud
+
+
+func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	world.process_mode = Node.PROCESS_MODE_PAUSABLE
+	camera_rig.process_mode = Node.PROCESS_MODE_PAUSABLE
+	player = world.player
+	var player_input := player.controller as PlayerInput
+	if player_input != null:
+		player_input.camera_rig = camera_rig
+	camera_rig.target = player
+	camera_rig.snap_behind_target(player.spawn_yaw)
+	hud.setup(world, player)
+	hud.resume_requested.connect(resume)
+	hud.settings_changed.connect(_on_settings_changed)
+	player.damaged.connect(_on_player_damaged)
+	world.reset_performed.connect(_on_world_reset)
+	_load_settings()
+	_pause()
+
+
+func _process(delta: float) -> void:
+	match _flow:
+		Flow.CAPTURING:
+			if _is_mouse_captured():
+				_play()
+			else:
+				_capture_timeout -= delta
+				if _capture_timeout <= 0.0:
+					_pause() # The browser refused the pointer lock: wait for another click.
+		Flow.PLAYING:
+			if not _is_mouse_captured():
+				_pause() # Mouse released: Esc in a browser, window lost focus, etc.
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event.is_action_pressed(GameActions.PAUSE):
+		if _flow == Flow.PLAYING:
+			_pause()
+	elif event.is_action_pressed(GameActions.RESET_ARENA):
+		world.reset_arena()
+	elif event.is_action_pressed(GameActions.TOGGLE_HELP):
+		hud.toggle_help()
+	elif event.is_action_pressed(GameActions.TOGGLE_DEBUG):
+		hud.toggle_debug()
+	elif event.is_action_pressed(GameActions.DEBUG_SELF_HIT):
+		if _flow == Flow.PLAYING:
+			_debug_hit_player()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT and _flow == Flow.PLAYING:
+		_pause()
+
+
+## Starts (or resumes) playing. Called when the pause overlay is clicked.
+func resume() -> void:
+	if _flow != Flow.PAUSED:
+		return
+	_save_settings()
+	if require_mouse_capture:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	_flow = Flow.CAPTURING
+	_capture_timeout = 1.5
+
+
+func is_playing() -> bool:
+	return _flow == Flow.PLAYING
+
+
+func _play() -> void:
+	_flow = Flow.PLAYING
+	get_tree().paused = false
+	camera_rig.look_enabled = true
+	hud.set_paused(false)
+
+
+func _pause() -> void:
+	_flow = Flow.PAUSED
+	if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	get_tree().paused = true
+	camera_rig.look_enabled = false
+	hud.set_paused(true)
+
+
+func _is_mouse_captured() -> bool:
+	return not require_mouse_capture or Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
+
+
+## Testing aid (K by default): a hit from the front, 10 damage, pushed back and up.
+func _debug_hit_player() -> void:
+	var forward := player.get_facing_direction()
+	var impulse := (-forward * 7.0 + Vector3.UP * 3.5) * player.mass
+	var impact_point := player.global_position + forward * 0.5 + Vector3.UP * 1.2
+	player.receive_hit(Hit.create(10.0, impulse, impact_point))
+
+
+func _on_player_damaged(hit: Hit) -> void:
+	camera_rig.add_trauma(clampf(hit.damage / 25.0, 0.15, 0.6))
+
+
+func _on_world_reset() -> void:
+	camera_rig.snap_behind_target(player.spawn_yaw)
+	hud.show_message("Arena reset", 1.2)
+
+
+func _on_settings_changed(sensitivity: float, invert_y: bool) -> void:
+	camera_rig.sensitivity_scale = sensitivity
+	camera_rig.invert_y = invert_y
+
+
+func _load_settings() -> void:
+	var config := ConfigFile.new()
+	if config.load(SETTINGS_PATH) == OK:
+		camera_rig.sensitivity_scale = clampf(float(config.get_value("controls", "mouse_sensitivity", 1.0)), 0.1, 4.0)
+		camera_rig.invert_y = bool(config.get_value("controls", "invert_y", false))
+	hud.show_settings(camera_rig.sensitivity_scale, camera_rig.invert_y)
+
+
+func _save_settings() -> void:
+	var config := ConfigFile.new()
+	config.set_value("controls", "mouse_sensitivity", camera_rig.sensitivity_scale)
+	config.set_value("controls", "invert_y", camera_rig.invert_y)
+	config.save(SETTINGS_PATH)

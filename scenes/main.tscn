@@ -1,0 +1,30 @@
+[gd_scene load_steps=7 format=3]
+
+[ext_resource type="Script" path="res://src/core/main.gd" id="1_main"]
+[ext_resource type="Script" path="res://src/core/world.gd" id="2_world"]
+[ext_resource type="Script" path="res://src/arena/arena.gd" id="3_arena"]
+[ext_resource type="PackedScene" path="res://scenes/characters/player.tscn" id="4_player"]
+[ext_resource type="Script" path="res://src/camera/camera_rig.gd" id="5_camera"]
+[ext_resource type="Script" path="res://src/ui/hud.gd" id="6_hud"]
+
+[node name="Main" type="Node"]
+script = ExtResource("1_main")
+
+[node name="World" type="Node3D" parent="."]
+script = ExtResource("2_world")
+
+[node name="Arena" type="Node3D" parent="World"]
+script = ExtResource("3_arena")
+
+[node name="Characters" type="Node3D" parent="World"]
+
+[node name="Player" parent="World/Characters" instance=ExtResource("4_player")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 15)
+
+[node name="Spawned" type="Node3D" parent="World"]
+
+[node name="CameraRig" type="Node3D" parent="."]
+script = ExtResource("5_camera")
+
+[node name="Hud" type="CanvasLayer" parent="."]
+script = ExtResource("6_hud")

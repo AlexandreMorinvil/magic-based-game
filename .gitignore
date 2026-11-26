@@ -1,0 +1,16 @@
+# Godot 4 editor cache and imported assets (regenerated when the project is opened)
+.godot/
+
+# Export output. build/.gdignore stays tracked so Godot never imports exported files.
+/build/*
+!/build/.gdignore
+
+# Godot-specific temporary files
+*.tmp
+*.translation
+
+# OS / editor clutter
+.DS_Store
+Thumbs.db
+*.swp
+.vscode/

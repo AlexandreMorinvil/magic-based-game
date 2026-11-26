@@ -1,0 +1,308 @@
+class_name GameCharacter
+extends CharacterBody3D
+## A physical fighter: movement physics, health, damage and knockback.
+##
+## Game logic only. It never reads input devices: a CharacterController child fills `intent`
+## at the start of every physics tick (local player, training dummy, or a network peer later).
+## Presentation (body mesh, animation, camera, HUD) only reads this node's state and signals.
+##
+## The origin is at the feet. The body itself never rotates; `facing_yaw` says where it faces.
+
+signal health_changed(current: float, maximum: float)
+signal damaged(hit: Hit)
+signal died
+signal respawned
+signal jumped
+## Emitted when touching the ground after being airborne, with the downward speed (m/s).
+signal landed(impact_speed: float)
+
+@export_group("Movement")
+## Default movement speed (m/s).
+@export var walk_speed := 5.5
+## Speed while holding Run (m/s).
+@export var run_speed := 9.0
+## How quickly the target speed is reached on the ground (m/s²).
+@export var ground_acceleration := 60.0
+## Deceleration on the ground when stopping or reversing (m/s²).
+@export var ground_braking := 80.0
+## Steering acceleration while airborne (m/s²).
+@export var air_acceleration := 22.0
+## Horizontal slowdown in the air when there is no movement input (m/s²).
+@export var air_drag := 2.0
+## How quickly the body turns towards its movement or aim direction.
+@export var turn_speed := 14.0
+
+@export_group("Jump")
+## Apex height of a full jump (m).
+@export var jump_height := 1.5
+@export var gravity := 24.0
+## Extra gravity while falling, for snappier jumps.
+@export var fall_gravity_multiplier := 1.6
+## Extra gravity while still rising after Jump was released (short hop).
+@export var jump_cut_gravity_multiplier := 2.5
+@export var max_fall_speed := 45.0
+## A jump still works this long after walking off a ledge (s).
+@export var coyote_time := 0.12
+## A jump pressed this long before landing happens on landing (s).
+@export var jump_buffer_time := 0.12
+
+@export_group("Physical")
+## Turns impulses (kg·m/s) into velocity changes: heavier characters are pushed less.
+@export var mass := 80.0
+## Deceleration while sliding on the ground after a knockback (m/s²).
+@export var knockback_friction := 14.0
+## Fraction of normal air control kept while staggered.
+@export_range(0.0, 1.0) var stagger_air_control := 0.15
+## Stagger duration per m/s of knockback (s).
+@export var stagger_per_speed := 0.06
+@export var max_stagger := 1.0
+
+@export_group("Health")
+@export var max_health := 100.0
+@export var respawn_delay := 2.0
+## Falling below this height counts as leaving the arena.
+@export var kill_height := -30.0
+
+var controller: CharacterController
+var intent := CharacterIntent.new()
+var health := 100.0
+var is_dead := false
+## Direction the body faces, in radians. 0 faces -Z.
+var facing_yaw := 0.0
+## Abilities can slow the character down (e.g. while carrying something heavy).
+var speed_multiplier := 1.0
+var spawn_position := Vector3.ZERO
+var spawn_yaw := 0.0
+
+var _coyote_timer := 0.0
+var _jump_buffer_timer := 0.0
+var _jump_rising := false
+var _stagger_timer := 0.0
+var _respawn_timer := 0.0
+var _was_on_floor := false
+var _vertical_speed_before_move := 0.0
+
+
+func _ready() -> void:
+	collision_layer = PhysicsLayers.CHARACTERS
+	collision_mask = PhysicsLayers.CHARACTER_MASK
+	floor_snap_length = 0.35
+	floor_max_angle = deg_to_rad(50.0)
+	floor_constant_speed = true
+	health = max_health
+	# The spawn point is wherever the character was placed in the scene (rotate the node
+	# around Y to choose where it faces). The body itself never rotates; facing_yaw does.
+	set_spawn(global_position, global_rotation.y)
+	rotation = Vector3.ZERO
+	facing_yaw = spawn_yaw
+	for child in get_children():
+		if child is CharacterController:
+			controller = child
+			break
+
+
+func _physics_process(delta: float) -> void:
+	if is_dead:
+		_process_dead(delta)
+		return
+	intent.clear()
+	if controller != null:
+		controller.update_intent(intent, self, delta)
+	_update_timers(delta)
+	_apply_gravity(delta)
+	_apply_horizontal_movement(delta)
+	_try_jump()
+	_vertical_speed_before_move = velocity.y
+	move_and_slide()
+	_after_move()
+	_update_facing(delta)
+	if global_position.y < kill_height:
+		reset_to_spawn()
+
+
+#region Public API
+
+## Applies damage and knockback. Anything that hurts a character goes through here.
+func receive_hit(hit: Hit) -> void:
+	if is_dead:
+		return
+	health = maxf(health - hit.damage, 0.0)
+	if hit.impulse != Vector3.ZERO:
+		apply_knockback(hit.impulse)
+	damaged.emit(hit)
+	health_changed.emit(health, max_health)
+	if health <= 0.0:
+		_die()
+
+
+## Changes velocity by impulse / mass (kg·m/s) and staggers the character for a moment,
+## during which momentum dominates and the controller only nudges it.
+func apply_knockback(impulse: Vector3) -> void:
+	var velocity_change := impulse / maxf(mass, 0.001)
+	velocity += velocity_change
+	_jump_rising = false
+	if velocity_change.y > 0.0:
+		_coyote_timer = 0.0
+	var stagger := clampf(velocity_change.length() * stagger_per_speed, 0.1, max_stagger)
+	_stagger_timer = maxf(_stagger_timer, stagger)
+
+
+## Sets where reset_to_spawn() puts the character.
+func set_spawn(spawn_at: Vector3, yaw: float) -> void:
+	spawn_position = spawn_at
+	spawn_yaw = yaw
+
+
+## Puts the character back at its spawn point with full health and no momentum.
+func reset_to_spawn() -> void:
+	global_position = spawn_position
+	velocity = Vector3.ZERO
+	facing_yaw = spawn_yaw
+	health = max_health
+	is_dead = false
+	speed_multiplier = 1.0
+	_coyote_timer = 0.0
+	_jump_buffer_timer = 0.0
+	_jump_rising = false
+	_stagger_timer = 0.0
+	_respawn_timer = 0.0
+	_was_on_floor = false
+	reset_physics_interpolation()
+	health_changed.emit(health, max_health)
+	respawned.emit()
+
+
+## The world-space direction the controller wants to move in (length <= 1).
+func get_wish_direction() -> Vector3:
+	var move_input := intent.move.limit_length(1.0)
+	if move_input == Vector2.ZERO:
+		return Vector3.ZERO
+	return Basis(Vector3.UP, intent.view_yaw) * Vector3(move_input.x, 0.0, -move_input.y)
+
+
+func get_facing_direction() -> Vector3:
+	return Vector3(-sin(facing_yaw), 0.0, -cos(facing_yaw))
+
+
+func get_horizontal_speed() -> float:
+	return Vector2(velocity.x, velocity.z).length()
+
+
+func get_jump_velocity() -> float:
+	return sqrt(2.0 * gravity * jump_height)
+
+
+func is_staggered() -> bool:
+	return _stagger_timer > 0.0
+
+
+## Short description of the current movement state (debug display).
+func get_state_name() -> String:
+	if is_dead:
+		return "defeated"
+	if is_staggered():
+		return "staggered"
+	if not is_on_floor():
+		return "airborne"
+	var speed := get_horizontal_speed()
+	if speed < 0.2:
+		return "idle"
+	return "running" if speed > walk_speed + 0.5 else "walking"
+
+#endregion
+
+
+func _update_timers(delta: float) -> void:
+	if is_on_floor():
+		_coyote_timer = coyote_time
+	else:
+		_coyote_timer = maxf(_coyote_timer - delta, 0.0)
+	_jump_buffer_timer = maxf(_jump_buffer_timer - delta, 0.0)
+	if intent.jump_pressed:
+		_jump_buffer_timer = jump_buffer_time
+	_stagger_timer = maxf(_stagger_timer - delta, 0.0)
+
+
+func _apply_gravity(delta: float) -> void:
+	if is_on_floor() and velocity.y <= 0.0:
+		_jump_rising = false
+		return
+	var g := gravity
+	if velocity.y < 0.0:
+		g *= fall_gravity_multiplier
+		_jump_rising = false
+	elif _jump_rising and not intent.jump_held:
+		g *= jump_cut_gravity_multiplier
+	velocity.y = maxf(velocity.y - g * delta, -max_fall_speed)
+
+
+## Moves the horizontal velocity towards the wished velocity at a rate that depends on the
+## situation, so knockbacks and jumps keep their momentum but walking feels immediate.
+func _apply_horizontal_movement(delta: float) -> void:
+	var wish := get_wish_direction()
+	var top_speed := (run_speed if intent.run else walk_speed) * speed_multiplier
+	var horizontal := Vector3(velocity.x, 0.0, velocity.z)
+	var target := wish * top_speed
+	var rate: float
+	if is_staggered():
+		rate = knockback_friction if is_on_floor() else air_acceleration * stagger_air_control
+	elif is_on_floor():
+		var stopping_or_reversing := wish == Vector3.ZERO or horizontal.dot(target) < 0.0
+		rate = ground_braking if stopping_or_reversing else ground_acceleration
+	elif wish == Vector3.ZERO:
+		rate = air_drag
+	else:
+		# Steering in the air never slows you below your current speed.
+		target = wish * maxf(top_speed, horizontal.length())
+		rate = air_acceleration
+	horizontal = horizontal.move_toward(target, rate * delta)
+	velocity.x = horizontal.x
+	velocity.z = horizontal.z
+
+
+func _try_jump() -> void:
+	if _jump_buffer_timer <= 0.0 or _coyote_timer <= 0.0 or is_staggered():
+		return
+	velocity.y = get_jump_velocity()
+	_jump_buffer_timer = 0.0
+	_coyote_timer = 0.0
+	_jump_rising = true
+	jumped.emit()
+
+
+func _after_move() -> void:
+	var on_floor := is_on_floor()
+	if on_floor and not _was_on_floor:
+		landed.emit(maxf(-_vertical_speed_before_move, 0.0))
+	_was_on_floor = on_floor
+
+
+func _update_facing(delta: float) -> void:
+	var desired := Vector3.ZERO
+	if intent.face_aim:
+		desired = Vector3(intent.aim_direction.x, 0.0, intent.aim_direction.z)
+	elif not is_staggered():
+		desired = get_wish_direction()
+	if desired.length_squared() < 0.0001:
+		return
+	var target_yaw := atan2(-desired.x, -desired.z)
+	facing_yaw = wrapf(lerp_angle(facing_yaw, target_yaw, 1.0 - exp(-turn_speed * delta)), -PI, PI)
+
+
+func _die() -> void:
+	is_dead = true
+	_respawn_timer = respawn_delay
+	died.emit()
+
+
+## While defeated the body keeps falling and sliding, without control, until it respawns.
+func _process_dead(delta: float) -> void:
+	if not is_on_floor():
+		velocity.y = maxf(velocity.y - gravity * fall_gravity_multiplier * delta, -max_fall_speed)
+	var horizontal := Vector3(velocity.x, 0.0, velocity.z).move_toward(Vector3.ZERO, knockback_friction * delta)
+	velocity.x = horizontal.x
+	velocity.z = horizontal.z
+	move_and_slide()
+	_respawn_timer -= delta
+	if _respawn_timer <= 0.0 or global_position.y < kill_height:
+		reset_to_spawn()
