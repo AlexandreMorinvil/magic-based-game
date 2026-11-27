@@ -99,12 +99,30 @@ func _physics_process(delta: float) -> void:
 	_body.position.y = absf(sin(_walk_phase)) * 0.06 * swing
 	var squash := clampf(_squash, -0.35, 0.35)
 	_body.scale = Vector3(1.0 - squash * 0.5, 1.0 + squash, 1.0 - squash * 0.5)
+	_reach_for_focus(1.0 - exp(-22.0 * delta))
 
 	_flash = maxf(_flash - delta * 4.0, 0.0)
 	if not is_equal_approx(_flash, _applied_flash):
 		_applied_flash = _flash
 		for material in _materials:
 			material.emission = Color(1.0, 0.25, 0.15) * _flash
+
+
+## While the character's magic manipulates something (a rock being pulled, held or just
+## thrown), both arms reach towards it.
+func _reach_for_focus(blend: float) -> void:
+	if _character.magic == null or _character.is_dead:
+		return
+	var focus: Variant = _character.magic.get_focus_point()
+	if focus == null:
+		return
+	var focus_point: Vector3 = focus
+	var local_focus := _body.global_transform.affine_inverse() * focus_point
+	for arm: Node3D in [_left_arm, _right_arm]:
+		var direction := (local_focus - arm.position).normalized()
+		# An arm hangs along -Y; these angles turn it to point along `direction`.
+		arm.rotation.x = lerp_angle(arm.rotation.x, atan2(-direction.z, -direction.y), blend)
+		arm.rotation.z = lerp_angle(arm.rotation.z, asin(clampf(direction.x, -1.0, 1.0)), blend)
 
 
 func _on_jumped() -> void:

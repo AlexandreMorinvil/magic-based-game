@@ -3,9 +3,12 @@ extends RefCounted
 ## What a character wants to do during one physics tick.
 ##
 ## Filled by a CharacterController (local input, AI, or later a network peer) and read by
-## GameCharacter (and, from Stage 2, by its abilities). Plain data only: no references to
-## input devices, cameras or UI, so intents could later be recorded, replayed or sent over
-## a network.
+## GameCharacter and its magic. Plain data only: no references to input devices, cameras or
+## UI, so intents could later be recorded, replayed or sent over a network.
+
+## Logical buttons for magic. What each one does is decided by the character's magic system
+## (from its data), so the same intent works for any kind of magic.
+const BUTTON_NAMES: Array[StringName] = [&"primary", &"secondary"]
 
 ## Desired movement on the ground: x = right, y = forward, length <= 1.
 var move := Vector2.ZERO
@@ -26,6 +29,20 @@ var aim_has_hit := false
 ## When true the character faces the aim direction (combat stance) instead of where it moves.
 var face_aim := false
 
+var buttons: Dictionary[StringName, IntentButton] = {}
+## Fine adjustment steps this tick (mouse wheel): positive = push away, negative = pull closer.
+var adjust := 0
+
+
+func _init() -> void:
+	for button_name in BUTTON_NAMES:
+		buttons[button_name] = IntentButton.new()
+
+
+## The logical button with this name, or null if there is none.
+func button(button_name: StringName) -> IntentButton:
+	return buttons.get(button_name)
+
 
 ## Clears per-tick inputs. View and aim are kept so a controller that skips a tick doesn't
 ## snap them back to defaults.
@@ -35,3 +52,6 @@ func clear() -> void:
 	jump_pressed = false
 	jump_held = false
 	face_aim = false
+	adjust = 0
+	for state in buttons.values():
+		(state as IntentButton).clear()

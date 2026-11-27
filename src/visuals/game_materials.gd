@@ -5,8 +5,39 @@ extends RefCounted
 
 const GROUND_SHADER := preload("res://assets/shaders/ground.gdshader")
 const STONE_SHADER := preload("res://assets/shaders/stone.gdshader")
+const HIGHLIGHT_SHADER := preload("res://assets/shaders/highlight.gdshader")
 
 static var _cache := {}
+
+
+## Loose rocks pulled out of the ground: darker and browner than the floor so they stand out.
+static func rock() -> ShaderMaterial:
+	return _stone(&"rock", Color(0.30, 0.24, 0.19), Color(0.50, 0.41, 0.32), 2.2, 0.25)
+
+
+## The hollow left where a rock was extracted (vertex coloured).
+static func ground_mark() -> StandardMaterial3D:
+	if not _cache.has(&"ground_mark"):
+		var material := StandardMaterial3D.new()
+		material.vertex_color_use_as_albedo = true
+		material.vertex_color_is_srgb = true
+		material.roughness = 1.0
+		_cache[&"ground_mark"] = material
+	return _cache[&"ground_mark"]
+
+
+## Rim-light overlay: &"target" (aimed at, white) or &"held" (being manipulated, warm).
+static func highlight(mode: StringName) -> ShaderMaterial:
+	var key := StringName("highlight_" + mode)
+	if not _cache.has(key):
+		var material := ShaderMaterial.new()
+		material.shader = HIGHLIGHT_SHADER
+		var held := mode == &"held"
+		material.set_shader_parameter(&"rim_color", Color(1.0, 0.7, 0.35) if held else Color(1.0, 1.0, 1.0))
+		material.set_shader_parameter(&"strength", 0.35 if held else 0.8)
+		material.set_shader_parameter(&"base_glow", 0.0 if held else 0.04)
+		_cache[key] = material
+	return _cache[key]
 
 
 ## Arena floor (tiles, combat ring marking).

@@ -1,0 +1,195 @@
+class_name Vfx
+extends Node3D
+## Lightweight placeholder effects: dust while a rock is pulled out, a burst when it breaks free,
+## dust and chips on impacts (bigger for harder hits) and floating damage numbers.
+## It only listens to the World's presentation events and to characters being damaged:
+## removing this node changes nothing in the game.
+
+## Effects beyond this many are skipped (performance budget for the browser).
+const MAX_LIVE_EFFECTS := 40
+const DUST_COLOR := Color(0.88, 0.8, 0.68, 0.9)
+
+var _world: World
+var _pull_dust: Dictionary[int, CPUParticles3D] = {}
+var _dust_mesh: QuadMesh
+var _chip_mesh: BoxMesh
+var _grow_curve: Curve
+var _shrink_curve: Curve
+var _fade_gradient: Gradient
+
+
+func _ready() -> void:
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	_build_resources()
+
+
+func setup(world: World) -> void:
+	_world = world
+	world.effect_requested.connect(_on_effect)
+	world.reset_performed.connect(_clear)
+	for child in world.characters.get_children():
+		var character := child as GameCharacter
+		if character != null:
+			character.damaged.connect(_on_character_damaged.bind(character))
+
+
+func _on_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
+	match kind:
+		&"rock_pull_started":
+			_start_pull_dust(details.get("id", 0), at)
+		&"rock_extracted":
+			_stop_pull_dust(details.get("id", 0))
+			var radius: float = details.get("radius", 0.4)
+			_dust_burst(at, int(12 + radius * 16.0), 0.8 + radius * 1.2, 3.0, 1.3)
+			_chips(at, int(6 + radius * 10.0), 5.5)
+		&"rock_pull_cancelled":
+			_stop_pull_dust(details.get("id", 0))
+			_dust_burst(at, 6, 0.6, 1.5, 0.8)
+		&"impact":
+			var momentum: float = details.get("momentum", 0.0)
+			var strength := clampf(momentum / 1500.0, 0.0, 1.0)
+			_dust_burst(at, int(4 + strength * 18.0), 0.35 + strength * 0.9, 1.5 + strength * 4.0, 0.9)
+			if momentum > 300.0:
+				_chips(at, int(3 + strength * 10.0), 3.0 + strength * 4.0)
+		&"rock_thrown", &"rock_grabbed", &"rock_dropped", &"object_dissolved":
+			_dust_burst(at, 5, 0.4, 1.2, 0.6)
+
+
+func _on_character_damaged(hit: Hit, _character: GameCharacter) -> void:
+	if hit.damage < 0.5 or get_child_count() >= MAX_LIVE_EFFECTS:
+		return
+	var label := Label3D.new()
+	label.text = str(roundi(hit.damage))
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.no_depth_test = true
+	label.font_size = int(clampf(36.0 + hit.damage * 1.2, 36.0, 96.0))
+	label.outline_size = 12
+	label.pixel_size = 0.006
+	label.modulate = Color(1.0, 0.9, 0.4).lerp(Color(1.0, 0.3, 0.2), clampf(hit.damage / 40.0, 0.0, 1.0))
+	label.outline_modulate = Color(0.0, 0.0, 0.0, 0.8)
+	add_child(label)
+	label.global_position = hit.position + Vector3(randf_range(-0.2, 0.2), 0.4, randf_range(-0.2, 0.2))
+	var tween := label.create_tween()
+	tween.set_parallel(true)
+	tween.tween_property(label, "global_position", label.global_position + Vector3.UP * 1.1, 0.9).set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_CUBIC)
+	tween.tween_property(label, "modulate:a", 0.0, 0.45).set_delay(0.45)
+	tween.chain().tween_callback(label.queue_free)
+
+
+func _start_pull_dust(id: int, at: Vector3) -> void:
+	var dust := _make_dust(at, 16, 0.8, 1.2, 1.0)
+	dust.one_shot = false
+	dust.explosiveness = 0.0
+	dust.emission_sphere_radius = 0.5
+	dust.emitting = true
+	_pull_dust[id] = dust
+
+
+func _stop_pull_dust(id: int) -> void:
+	var entry: Variant = _pull_dust.get(id) # Untyped: the emitter may already be freed.
+	_pull_dust.erase(id)
+	if is_instance_valid(entry):
+		var dust := entry as CPUParticles3D
+		dust.emitting = false
+		get_tree().create_timer(dust.lifetime + 0.1).timeout.connect(dust.queue_free)
+
+
+func _dust_burst(at: Vector3, amount: int, size: float, speed: float, lifetime: float) -> void:
+	if get_child_count() >= MAX_LIVE_EFFECTS:
+		return
+	var dust := _make_dust(at, amount, size, speed, lifetime)
+	dust.finished.connect(dust.queue_free)
+	dust.emitting = true
+
+
+func _make_dust(at: Vector3, amount: int, size: float, speed: float, lifetime: float) -> CPUParticles3D:
+	var dust := CPUParticles3D.new()
+	dust.mesh = _dust_mesh
+	dust.amount = maxi(amount, 1)
+	dust.lifetime = lifetime
+	dust.one_shot = true
+	dust.explosiveness = 1.0
+	dust.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	dust.emission_sphere_radius = size * 0.4
+	dust.direction = Vector3.UP
+	dust.spread = 80.0
+	dust.initial_velocity_min = speed * 0.3
+	dust.initial_velocity_max = speed
+	dust.gravity = Vector3(0.0, -1.5, 0.0)
+	dust.damping_min = 2.0
+	dust.damping_max = 4.0
+	dust.scale_amount_min = size * 0.6
+	dust.scale_amount_max = size
+	dust.scale_amount_curve = _grow_curve
+	dust.color = DUST_COLOR
+	dust.color_ramp = _fade_gradient
+	add_child(dust)
+	# A little above the ground, so the puff isn't half hidden below the floor.
+	dust.global_position = at + Vector3.UP * (0.15 + size * 0.3)
+	return dust
+
+
+func _chips(at: Vector3, amount: int, speed: float) -> void:
+	if get_child_count() >= MAX_LIVE_EFFECTS:
+		return
+	var chips := CPUParticles3D.new()
+	chips.mesh = _chip_mesh
+	chips.material_override = GameMaterials.rock()
+	chips.amount = maxi(amount, 1)
+	chips.lifetime = 0.7
+	chips.one_shot = true
+	chips.explosiveness = 1.0
+	chips.direction = Vector3.UP
+	chips.spread = 55.0
+	chips.initial_velocity_min = speed * 0.5
+	chips.initial_velocity_max = speed
+	chips.gravity = Vector3(0.0, -16.0, 0.0)
+	chips.scale_amount_min = 0.6
+	chips.scale_amount_max = 1.4
+	chips.scale_amount_curve = _shrink_curve
+	add_child(chips)
+	chips.global_position = at + Vector3.UP * 0.15
+	chips.finished.connect(chips.queue_free)
+	chips.emitting = true
+
+
+func _clear() -> void:
+	_pull_dust.clear()
+	for child in get_children():
+		child.queue_free()
+
+
+func _build_resources() -> void:
+	var soft_dot := GradientTexture2D.new()
+	soft_dot.width = 64
+	soft_dot.height = 64
+	soft_dot.fill = GradientTexture2D.FILL_RADIAL
+	soft_dot.fill_from = Vector2(0.5, 0.5)
+	soft_dot.fill_to = Vector2(1.0, 0.5)
+	var dot_gradient := Gradient.new()
+	dot_gradient.set_color(0, Color(1.0, 1.0, 1.0, 1.0))
+	dot_gradient.set_color(1, Color(1.0, 1.0, 1.0, 0.0))
+	soft_dot.gradient = dot_gradient
+
+	var dust_material := StandardMaterial3D.new()
+	dust_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	dust_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	dust_material.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	dust_material.vertex_color_use_as_albedo = true
+	dust_material.albedo_texture = soft_dot
+	_dust_mesh = QuadMesh.new()
+	_dust_mesh.material = dust_material
+
+	_chip_mesh = BoxMesh.new()
+	_chip_mesh.size = Vector3(0.09, 0.07, 0.08)
+
+	_grow_curve = Curve.new()
+	_grow_curve.add_point(Vector2(0.0, 0.4))
+	_grow_curve.add_point(Vector2(1.0, 1.0))
+	_shrink_curve = Curve.new()
+	_shrink_curve.add_point(Vector2(0.0, 1.0))
+	_shrink_curve.add_point(Vector2(0.7, 0.9))
+	_shrink_curve.add_point(Vector2(1.0, 0.0))
+	_fade_gradient = Gradient.new()
+	_fade_gradient.set_color(0, Color(1.0, 1.0, 1.0, 0.9))
+	_fade_gradient.set_color(1, Color(1.0, 1.0, 1.0, 0.0))

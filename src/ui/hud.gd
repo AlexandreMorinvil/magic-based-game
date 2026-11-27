@@ -1,8 +1,10 @@
 class_name Hud
 extends CanvasLayer
-## Heads-up display and menus, built from code: crosshair, health bar, controls panel,
-## debug info, messages, and the pause overlay (click to play, mouse settings).
-## Presentation only: it reads the world and the player and reports clicks to Main.
+## Heads-up display and menus, built from code: crosshair (with charge arc), health and magic
+## resource bars, abilities with their keys, a context hint, controls panel, debug info,
+## messages, and the pause overlay (click to play, mouse settings).
+## Presentation only: it reads the world and the player and reports clicks to Main. Magic is
+## shown through MagicSystem's generic queries, so other kinds of magic need no HUD changes.
 
 signal resume_requested
 signal settings_changed(sensitivity: float, invert_y: bool)
@@ -18,8 +20,14 @@ var _player: GameCharacter
 
 var _root: Control
 var _crosshair: Crosshair
+var _vitals: VBoxContainer
 var _health_bar: ProgressBar
 var _health_label: Label
+var _resource_bars: Array[ProgressBar] = []
+var _resource_labels: Array[Label] = []
+var _ability_row: HBoxContainer
+var _ability_labels: Array[Label] = []
+var _ability_hint: Label
 var _help_panel: PanelContainer
 var _hint_label: Label
 var _debug_label: Label
@@ -43,6 +51,7 @@ func _process(delta: float) -> void:
 		_message_label.modulate.a = clampf(_message_time / 0.4, 0.0, 1.0)
 	if _debug_label.visible:
 		_update_debug_text()
+	_update_magic_display()
 
 
 func setup(world: World, player: GameCharacter) -> void:
@@ -52,12 +61,14 @@ func setup(world: World, player: GameCharacter) -> void:
 	_player.died.connect(_on_player_died)
 	_player.respawned.connect(_on_player_respawned)
 	_on_health_changed(_player.health, _player.max_health)
+	_build_magic_display()
 
 
 func set_paused(paused: bool) -> void:
 	_overlay.visible = paused
 	_crosshair.visible = not paused
 	_hint_label.visible = not paused
+	_ability_hint.visible = not paused
 
 
 func toggle_help() -> void:
@@ -106,6 +117,7 @@ func _build() -> void:
 
 	_build_health()
 	_build_hint()
+	_build_ability_area()
 	_build_help_panel()
 	_build_debug()
 	_build_message()
@@ -114,8 +126,9 @@ func _build() -> void:
 
 func _build_health() -> void:
 	var box := VBoxContainer.new()
-	box.name = "Health"
+	box.name = "Vitals"
 	box.add_theme_constant_override("separation", 4)
+	_vitals = box
 	_health_label = Label.new()
 	box.add_child(_health_label)
 	_health_bar = ProgressBar.new()
@@ -205,7 +218,7 @@ func _build_overlay() -> void:
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	column.add_child(title)
 	var subtitle := Label.new()
-	subtitle.text = "Milestone 1 · Stage 1: movement, camera and arena"
+	subtitle.text = "Milestone 1 · Stage 2: rock manipulation and training dummy"
 	subtitle.add_theme_color_override("font_color", MUTED_TEXT)
 	subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	column.add_child(subtitle)
@@ -246,6 +259,72 @@ func _build_overlay() -> void:
 	_invert_check.focus_mode = Control.FOCUS_NONE
 	_invert_check.toggled.connect(_on_invert_toggled)
 	column.add_child(_invert_check)
+
+
+## Bottom centre: the context hint above the list of abilities and their keys.
+func _build_ability_area() -> void:
+	var column := VBoxContainer.new()
+	column.name = "Abilities"
+	column.alignment = BoxContainer.ALIGNMENT_END
+	column.add_theme_constant_override("separation", 8)
+	_ability_hint = Label.new()
+	_ability_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_ability_hint.add_theme_font_size_override("font_size", 17)
+	column.add_child(_ability_hint)
+	_ability_row = HBoxContainer.new()
+	_ability_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	_ability_row.add_theme_constant_override("separation", 10)
+	column.add_child(_ability_row)
+	_root.add_child(column)
+	column.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM, Control.PRESET_MODE_MINSIZE, MARGIN)
+	column.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	column.grow_vertical = Control.GROW_DIRECTION_BEGIN
+
+
+## Creates a bar per magic resource (under health) and a label per ability.
+func _build_magic_display() -> void:
+	var magic := _player.magic
+	if magic == null:
+		return
+	for bar_info in magic.get_resource_bars():
+		var label := Label.new()
+		_vitals.add_child(label)
+		var bar := ProgressBar.new()
+		bar.custom_minimum_size = Vector2(280.0, 10.0)
+		bar.show_percentage = false
+		bar.add_theme_stylebox_override("background", _flat_box(Color(0.0, 0.0, 0.0, 0.5), 3))
+		bar.add_theme_stylebox_override("fill", _flat_box(bar_info.get("color", Color.WHITE), 3))
+		_vitals.add_child(bar)
+		_resource_labels.append(label)
+		_resource_bars.append(bar)
+	for entry in magic.get_ability_entries():
+		var label := Label.new()
+		label.add_theme_stylebox_override("normal", _flat_box(Color(0.0, 0.0, 0.0, 0.45), 6, 12.0, 5.0))
+		_ability_row.add_child(label)
+		_ability_labels.append(label)
+	_update_magic_display()
+
+
+func _update_magic_display() -> void:
+	if _player == null or _player.magic == null:
+		_crosshair.charge = -1.0
+		return
+	var magic := _player.magic
+	var bars := magic.get_resource_bars()
+	for i in mini(bars.size(), _resource_bars.size()):
+		var info: Dictionary = bars[i]
+		_resource_bars[i].max_value = info.get("max", 100.0)
+		_resource_bars[i].value = info.get("value", 0.0)
+		_resource_labels[i].text = "%s  %d" % [info.get("name", ""), floori(info.get("value", 0.0))]
+	var entries := magic.get_ability_entries()
+	for i in mini(entries.size(), _ability_labels.size()):
+		var entry: Dictionary = entries[i]
+		var keys := GameActions.fill_key_names("{%s}" % entry.get("button", &""))
+		_ability_labels[i].text = "%s · %s  %s" % [magic.get_display_name(), entry.get("name", ""), keys]
+		var active: bool = entry.get("active", false)
+		_ability_labels[i].add_theme_color_override("font_color", entry.get("color", ACCENT) if active else TEXT_COLOR)
+	_ability_hint.text = GameActions.fill_key_names(magic.get_hint())
+	_crosshair.charge = magic.get_charge()
 
 
 ## Two columns: the keys currently bound to each action, and what they do.

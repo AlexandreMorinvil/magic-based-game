@@ -47,6 +47,8 @@ signal landed(impact_speed: float)
 @export var jump_buffer_time := 0.12
 
 @export_group("Physical")
+## Height of the middle of the body above the feet (m): where hits and aim are centred.
+@export var center_height := 0.9
 ## Turns impulses (kg·m/s) into velocity changes: heavier characters are pushed less.
 @export var mass := 80.0
 ## Deceleration while sliding on the ground after a knockback (m/s²).
@@ -63,7 +65,14 @@ signal landed(impact_speed: float)
 ## Falling below this height counts as leaving the arena.
 @export var kill_height := -30.0
 
+## Force (N) used to shove loose physical objects the character walks into.
+const PUSH_FORCE := 900.0
+
 var controller: CharacterController
+## The character's magic (a MagicSystem child), or null.
+var magic: MagicSystem
+## The World this character lives in (set by World).
+var world: World
 var intent := CharacterIntent.new()
 var health := 100.0
 var is_dead := false
@@ -86,6 +95,9 @@ var _vertical_speed_before_move := 0.0
 func _ready() -> void:
 	collision_layer = PhysicsLayers.CHARACTERS
 	collision_mask = PhysicsLayers.CHARACTER_MASK
+	# Only the arena and structures (e.g. a rising pillar) carry the character like a moving
+	# platform. A flying rock must never count as one: leaving a "platform" adds its velocity.
+	platform_floor_layers = PhysicsLayers.WORLD | PhysicsLayers.STRUCTURES
 	floor_snap_length = 0.35
 	floor_max_angle = deg_to_rad(50.0)
 	floor_constant_speed = true
@@ -96,9 +108,10 @@ func _ready() -> void:
 	rotation = Vector3.ZERO
 	facing_yaw = spawn_yaw
 	for child in get_children():
-		if child is CharacterController:
+		if child is CharacterController and controller == null:
 			controller = child
-			break
+		elif child is MagicSystem and magic == null:
+			magic = child
 
 
 func _physics_process(delta: float) -> void:
@@ -114,7 +127,11 @@ func _physics_process(delta: float) -> void:
 	_try_jump()
 	_vertical_speed_before_move = velocity.y
 	move_and_slide()
+	_push_physical_objects(delta)
 	_after_move()
+	# Magic acts after moving, so whatever it holds follows the character's new position.
+	if magic != null:
+		magic.tick(intent, delta)
 	_update_facing(delta)
 	if global_position.y < kill_height:
 		reset_to_spawn()
@@ -153,8 +170,11 @@ func set_spawn(spawn_at: Vector3, yaw: float) -> void:
 	spawn_yaw = yaw
 
 
-## Puts the character back at its spawn point with full health and no momentum.
+## Puts the character back at its spawn point with full health, full magic resources and
+## no momentum. Whatever its magic was doing is cancelled.
 func reset_to_spawn() -> void:
+	if magic != null:
+		magic.cancel_all(true)
 	global_position = spawn_position
 	velocity = Vector3.ZERO
 	facing_yaw = spawn_yaw
@@ -182,6 +202,11 @@ func get_wish_direction() -> Vector3:
 
 func get_facing_direction() -> Vector3:
 	return Vector3(-sin(facing_yaw), 0.0, -cos(facing_yaw))
+
+
+## Middle of the body (the origin is at the feet). Used to aim at and hit characters.
+func get_center() -> Vector3:
+	return global_position + Vector3.UP * center_height
 
 
 func get_horizontal_speed() -> float:
@@ -240,7 +265,8 @@ func _apply_gravity(delta: float) -> void:
 ## situation, so knockbacks and jumps keep their momentum but walking feels immediate.
 func _apply_horizontal_movement(delta: float) -> void:
 	var wish := get_wish_direction()
-	var top_speed := (run_speed if intent.run else walk_speed) * speed_multiplier
+	var magic_multiplier := magic.get_move_speed_multiplier() if magic != null else 1.0
+	var top_speed := (run_speed if intent.run else walk_speed) * speed_multiplier * magic_multiplier
 	var horizontal := Vector3(velocity.x, 0.0, velocity.z)
 	var target := wish * top_speed
 	var rate: float
@@ -277,9 +303,24 @@ func _after_move() -> void:
 	_was_on_floor = on_floor
 
 
+## Shoves loose physical objects the character walks into: light rocks roll away, heavy ones
+## barely budge (the same force accelerates them less).
+func _push_physical_objects(delta: float) -> void:
+	for i in get_slide_collision_count():
+		var collision := get_slide_collision(i)
+		var body := collision.get_collider() as PhysicalObject
+		if body == null or body.holder != null or body.freeze:
+			continue
+		var push := -collision.get_normal()
+		push.y = 0.0
+		if push.length_squared() < 0.01:
+			continue # Standing on it, not pushing it.
+		body.apply_central_impulse(push.normalized() * PUSH_FORCE * delta)
+
+
 func _update_facing(delta: float) -> void:
 	var desired := Vector3.ZERO
-	if intent.face_aim:
+	if intent.face_aim or (magic != null and magic.wants_aim_stance()):
 		desired = Vector3(intent.aim_direction.x, 0.0, intent.aim_direction.z)
 	elif not is_staggered():
 		desired = get_wish_direction()
@@ -292,6 +333,8 @@ func _update_facing(delta: float) -> void:
 func _die() -> void:
 	is_dead = true
 	_respawn_timer = respawn_delay
+	if magic != null:
+		magic.cancel_all(false)
 	died.emit()
 
 

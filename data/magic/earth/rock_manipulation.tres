@@ -1,0 +1,10 @@
+[gd_resource type="Resource" script_class="RockManipulationDefinition" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://src/magic/elemental/earth/rock_manipulation_definition.gd" id="1_jyfm3"]
+
+[resource]
+script = ExtResource("1_jyfm3")
+id = &"rock"
+display_name = "Rock"
+description = "Pull a rock out of the ground (longer = bigger), hold it, move it, and throw it."
+color = Color(0.86, 0.6, 0.32, 1)

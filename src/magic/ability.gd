@@ -1,0 +1,72 @@
+@abstract
+class_name Ability
+extends RefCounted
+## Runtime state of one ability for one caster, created from an AbilityDefinition.
+##
+## Its MagicSystem calls tick() every physics tick, after the caster has moved. Abilities act
+## on the shared world only: they spawn and move PhysicalObjects and deliver Hits, so what
+## they create interacts with everything else in the arena, whatever magic made it.
+## Abilities never read input devices; they read the caster's CharacterIntent.
+
+var definition: AbilityDefinition
+var magic: MagicSystem
+## The character using the ability.
+var caster: GameCharacter:
+	get:
+		return magic.character
+## The world the caster is in.
+var world: World:
+	get:
+		return magic.character.world
+
+
+func _init(ability_definition: AbilityDefinition, owner_magic: MagicSystem) -> void:
+	definition = ability_definition
+	magic = owner_magic
+
+
+## Advances the ability by one physics tick.
+@abstract func tick(intent: CharacterIntent, delta: float) -> void
+
+
+## Stops whatever is in progress (the caster was defeated, the arena was reset...).
+func cancel() -> void:
+	pass
+
+
+## True while the ability is in use (pulling, holding, channelling...).
+func is_active() -> bool:
+	return false
+
+
+## Whether the caster should turn to face where it aims.
+func wants_aim_stance() -> bool:
+	return is_active()
+
+
+## Movement speed factor while in use (1 = unaffected).
+func get_move_speed_multiplier() -> float:
+	return 1.0
+
+
+## Context help for the HUD. Logical buttons are written {primary}, {secondary}, {adjust};
+## the HUD replaces them with the keys currently bound to them.
+func get_hint() -> String:
+	return ""
+
+
+## What the ability would affect right now, for the target marker. Keys: "kind"
+## (StringName), "position" (Vector3), "radius" (float), "valid" (bool), optionally "object".
+## Empty when there is nothing to show.
+func get_target_preview() -> Dictionary:
+	return {}
+
+
+## Progress (0..1) of a charge or accumulation in progress, or -1 when there is none.
+func get_charge() -> float:
+	return -1.0
+
+
+## World point the caster's hands should reach towards, or null (body animation only).
+func get_focus_point() -> Variant:
+	return null

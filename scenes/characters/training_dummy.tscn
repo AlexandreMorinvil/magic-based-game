@@ -1,0 +1,33 @@
+[gd_scene load_steps=6 format=3]
+
+[ext_resource type="Script" path="res://src/characters/game_character.gd" id="1_character"]
+[ext_resource type="Script" path="res://src/characters/training_dummy_visual.gd" id="2_visual"]
+[ext_resource type="Script" path="res://src/characters/training_dummy_controller.gd" id="3_controller"]
+[ext_resource type="Script" path="res://src/visuals/health_bar_3d.gd" id="4_bar"]
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_body"]
+radius = 0.45
+height = 2.1
+
+[node name="TrainingDummy" type="CharacterBody3D"]
+collision_layer = 2
+collision_mask = 15
+script = ExtResource("1_character")
+walk_speed = 2.4
+center_height = 1.15
+mass = 110.0
+knockback_friction = 10.0
+respawn_delay = 1.2
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.05, 0)
+shape = SubResource("CapsuleShape3D_body")
+
+[node name="Visual" type="Node3D" parent="."]
+script = ExtResource("2_visual")
+
+[node name="Controller" type="Node" parent="."]
+script = ExtResource("3_controller")
+
+[node name="HealthBar" type="MeshInstance3D" parent="."]
+script = ExtResource("4_bar")

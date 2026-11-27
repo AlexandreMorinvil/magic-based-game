@@ -16,6 +16,17 @@ const TOGGLE_HELP := &"toggle_help"
 const TOGGLE_DEBUG := &"toggle_debug"
 const PAUSE := &"pause"
 const DEBUG_SELF_HIT := &"debug_self_hit"
+const ABILITY_PRIMARY := &"ability_primary"
+const ABILITY_SECONDARY := &"ability_secondary"
+const MANIPULATE_PUSH := &"manipulate_push"
+const MANIPULATE_PULL := &"manipulate_pull"
+
+## Which Input Map action drives each logical intent button (see CharacterIntent).
+## Magic systems only know the logical names; this is the only place they meet real keys.
+const INTENT_BUTTON_ACTIONS: Dictionary[StringName, StringName] = {
+	&"primary": ABILITY_PRIMARY,
+	&"secondary": ABILITY_SECONDARY,
+}
 
 ## Rows of the controls panel: [description, keys]. `keys` is either an Array of actions
 ## (their current bindings are shown) or a literal String for things that aren't actions.
@@ -24,6 +35,11 @@ const CONTROL_ROWS := [
 	["Run (hold)", [RUN]],
 	["Jump (hold for a higher jump)", [JUMP]],
 	["Look and aim", "Mouse"],
+	["Rock: hold to pull one out (longer = bigger)", [ABILITY_PRIMARY]],
+	["Rock: click to throw (hold to charge)", [ABILITY_PRIMARY]],
+	["Rock: grab a loose rock you aim at", [ABILITY_PRIMARY]],
+	["Rock: drop it, or cancel a pull", [ABILITY_SECONDARY]],
+	["Rock: push away / pull closer", [MANIPULATE_PUSH, MANIPULATE_PULL]],
 	["Reset the arena", [RESET_ARENA]],
 	["Show or hide controls", [TOGGLE_HELP]],
 	["Debug info (FPS, speed)", [TOGGLE_DEBUG]],
@@ -32,12 +48,26 @@ const CONTROL_ROWS := [
 ]
 
 
-## Text for the first key bound to each action, e.g. "W A S D".
+## Replaces {primary}, {secondary}... in a hint written by game logic with the keys currently
+## bound to those logical buttons, and {adjust} with the push/pull keys.
+static func fill_key_names(text: String) -> String:
+	for button_name: StringName in INTENT_BUTTON_ACTIONS:
+		text = text.replace("{%s}" % button_name, first_key_name(INTENT_BUTTON_ACTIONS[button_name]))
+	var push := first_key_name(MANIPULATE_PUSH)
+	var pull := first_key_name(MANIPULATE_PULL)
+	var adjust := "Wheel" if push.begins_with("Wheel") and pull.begins_with("Wheel") else push + "/" + pull
+	return text.replace("{adjust}", adjust)
+
+
+## Text for the first key bound to each action, e.g. "W A S D" or "Wheel Up / Wheel Down".
 static func keys_text(actions: Array) -> String:
 	var parts := PackedStringArray()
+	var multi_word := false
 	for action: StringName in actions:
-		parts.append(first_key_name(action))
-	return " ".join(parts)
+		var key_name := first_key_name(action)
+		multi_word = multi_word or key_name.contains(" ")
+		parts.append(key_name)
+	return (" / " if multi_word else " ").join(parts)
 
 
 static func first_key_name(action: StringName) -> String:

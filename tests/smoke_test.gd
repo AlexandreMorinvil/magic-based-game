@@ -1,7 +1,8 @@
 extends SceneTree
-## Automated smoke test of the game foundation. It loads the real main scene, drives it with
-## simulated Input Map actions and mouse motion, and checks movement numbers, jumping,
-## camera, damage, respawn and the arena reset. Prints one PASS/FAIL line per check.
+## Automated smoke test. It loads the real main scene, drives it with simulated Input Map
+## actions and mouse motion, and checks movement numbers, jumping, camera, damage, respawn,
+## the arena reset, and rock extraction / manipulation against the training dummy.
+## Prints one PASS/FAIL line per check.
 ##
 ## Run from the project folder (exit code 0 = all checks passed):
 ##   godot --headless --path . --script tests/smoke_test.gd
@@ -10,8 +11,11 @@ extends SceneTree
 
 var main: Node
 var player: GameCharacter
+var dummy: GameCharacter
 var rig: CameraRig
 var hud: Hud
+var magic: ElementalMagic
+var rock_ability: RockManipulationAbility
 var home := Vector3.ZERO
 var failures := 0
 var shots_dir := ""
@@ -30,8 +34,11 @@ func _initialize() -> void:
 func _run() -> void:
 	await _frames(3)
 	player = main.player
+	dummy = main.world.get_node("Characters/TrainingDummy")
 	rig = main.camera_rig
 	hud = main.hud
+	magic = player.magic as ElementalMagic
+	rock_ability = magic.abilities[0] as RockManipulationAbility
 	home = player.spawn_position
 	await _test_flow()
 	await _test_walk_and_run()
@@ -41,6 +48,12 @@ func _run() -> void:
 	await _test_reset()
 	await _test_terrain()
 	await _test_camera_collision()
+	await _test_rock_extraction()
+	await _test_rock_manipulation()
+	await _test_rock_throw_accuracy()
+	await _test_rock_hits_dummy()
+	await _test_grab_drop_energy()
+	await _test_limits_and_reset()
 	await _test_hud_and_pause()
 	print("DONE failures=", failures)
 	quit(1 if failures > 0 else 0)
@@ -50,7 +63,8 @@ func _test_flow() -> void:
 	_check("starts paused", paused and not main.is_playing())
 	await _shot("01_pause_overlay.png")
 	main.resume()
-	await _frames(5)
+	for i in 3:
+		await process_frame # The pause flow updates on rendered frames.
 	_check("playing after resume", not paused and main.is_playing())
 	await _frames(20)
 	_check("player on the floor at spawn", player.is_on_floor(), str(player.global_position))
@@ -125,7 +139,9 @@ func _test_mouse_look() -> void:
 	motion.relative = Vector2(-200.0, 0.0)
 	motion.screen_relative = Vector2(-200.0, 0.0)
 	Input.parse_input_event(motion)
-	await _frames(3)
+	await process_frame # Input events are delivered on rendered frames.
+	await process_frame
+	await _frames(1)
 	var expected_yaw := 200.0 * rig.base_mouse_sensitivity * rig.sensitivity_scale
 	_check("moving the mouse left turns the camera left", absf(rig.yaw - expected_yaw) < 0.01, "yaw %.3f, expected %.3f" % [rig.yaw, expected_yaw])
 	var start := player.global_position
@@ -139,7 +155,9 @@ func _test_mouse_look() -> void:
 	spike.screen_relative = Vector2(5000.0, 0.0)
 	var yaw_before := rig.yaw
 	Input.parse_input_event(spike)
-	await _frames(3)
+	await process_frame
+	await process_frame
+	await _frames(1)
 	_check("ignores spurious mouse spikes", is_equal_approx(rig.yaw, yaw_before))
 
 
@@ -212,6 +230,173 @@ func _test_camera_collision() -> void:
 	await _teleport(home, 0.0)
 
 
+func _test_rock_extraction() -> void:
+	await _teleport(home, 0.0)
+	var ground_point := home + Vector3(0.0, 0.0, -6.0)
+	await _aim_at(ground_point)
+	var preview := magic.get_target_preview()
+	var preview_at: Vector3 = preview.get("position", Vector3.INF)
+	_check("aiming at the floor gives a valid extraction target", preview.get("kind") == &"extract" and preview.get("valid", false) and preview_at.distance_to(ground_point) < 0.6, "target %s" % preview_at)
+	await _shot("09_target_marker.png")
+	var energy_before := magic.energy
+	var marks_before: int = main.world.count_objects(&"mark")
+	Input.action_press(&"ability_primary")
+	await _frames(1)
+	Input.action_release(&"ability_primary")
+	await _frames(1)
+	_check("a click starts pulling a rock out", rock_ability.state == RockManipulationAbility.State.PULLING and main.world.count_objects(&"rock") == 1)
+	await _frames(30)
+	_check("the rock breaks free and is held", rock_ability.state == RockManipulationAbility.State.HOLDING and rock_ability.rock != null and rock_ability.rock.holder == player)
+	_check("extraction leaves a mark on the ground", main.world.count_objects(&"mark") == marks_before + 1)
+	_check("extraction costs energy", magic.energy < energy_before, "energy %.1f -> %.1f" % [energy_before, magic.energy])
+	await _frames(60)
+	var rock := rock_ability.rock
+	var offset := rock.global_position - player.global_position
+	_check("the held rock floats in front of the player", offset.dot(player.get_facing_direction()) > 1.5 and rock.global_position.y > 0.8, "rock at %s" % rock.global_position)
+	_check("a quick pull gives a small, light rock", rock.mass < 20.0 and rock.size < 0.7, "mass %.1f kg, size %.2f m" % [rock.mass, rock.size])
+	await _shot("10_holding_small_rock.png")
+
+
+func _test_rock_manipulation() -> void:
+	var small := rock_ability.rock
+	# Moving the aim moves the rock.
+	var before := small.global_position
+	await _aim_at(home + Vector3(6.0, 1.0, -6.0))
+	await _frames(40)
+	_check("the held rock follows the aim", small.global_position.x - before.x > 1.0, "x %.2f -> %.2f" % [before.x, small.global_position.x])
+	# The wheel pushes it away.
+	var distance_before := small.global_position.distance_to(player.get_center())
+	for i in 4:
+		await _tap(&"manipulate_push")
+	await _frames(50)
+	var distance_after := small.global_position.distance_to(player.get_center())
+	_check("the wheel pushes the rock away", distance_after > distance_before + 1.5, "%.2f m -> %.2f m" % [distance_before, distance_after])
+	# Drop it, then pull a big one: holding longer gives a bigger, heavier rock.
+	await _tap(&"ability_secondary")
+	_check("right click drops the rock", rock_ability.state == RockManipulationAbility.State.IDLE and small.holder == null)
+	await _frames(30)
+	magic.energy = magic.max_energy
+	await _aim_at(home + Vector3(-3.0, 0.0, -6.0))
+	Input.action_press(&"ability_primary")
+	await _frames(40)
+	await _shot("11_pulling_big_rock.png")
+	await _frames(35)
+	Input.action_release(&"ability_primary")
+	await _frames(60)
+	var big := rock_ability.rock
+	_check("pulling longer gives a bigger, heavier rock", big != null and big.mass > small.mass * 5.0 and big.size > small.size * 1.8, "small %.0f kg / big %.0f kg" % [small.mass, big.mass if big else 0.0])
+	_check("a heavy rock slows the player down", magic.get_move_speed_multiplier() < 0.85, "speed x%.2f" % magic.get_move_speed_multiplier())
+	await _shot("12_holding_big_rock.png")
+	await _tap(&"ability_secondary")
+	await _frames(20)
+
+
+func _test_rock_throw_accuracy() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	await _pull_rock(home + Vector3(2.0, 0.0, -5.0), 1)
+	var rock := rock_ability.rock
+	var target := home + Vector3(6.0, 0.0, -14.0)
+	await _aim_at(target)
+	await _frames(30)
+	Input.action_press(&"ability_primary")
+	await _frames(1)
+	Input.action_release(&"ability_primary")
+	# Closest the rock's centre gets to the aimed point raised by its radius (where its centre is
+	# when its surface touches the point).
+	var closest := INF
+	var closest_at := Vector3.ZERO
+	for i in 120:
+		await physics_frame
+		if not is_instance_valid(rock):
+			break
+		var gap := rock.global_position.distance_to(target + Vector3.UP * rock.get_radius())
+		if gap < closest:
+			closest = gap
+			closest_at = rock.global_position
+	_check("a thrown rock lands where the crosshair points", closest < 0.8, "closest %.2f m at %s, aimed %s" % [closest, closest_at, target])
+	if is_instance_valid(rock):
+		_check("released rocks fall under gravity", rock.gravity_scale > 0.0 and rock.holder == null)
+
+
+## DoD: a thrown rock damages the dummy and knocks it back; faster or heavier knocks further.
+func _test_rock_hits_dummy() -> void:
+	var small := await _throw_at_dummy(1, 1)
+	var heavy := await _throw_at_dummy(75, 1, "13_heavy_hit.png")
+	var fast := await _throw_at_dummy(1, 60)
+	_check("a thrown rock damages the dummy", small["damage"] > 1.0, "damage %.1f" % small["damage"])
+	_check("the dummy is knocked back", small["knockback"] > 0.05, "%.2f m" % small["knockback"])
+	_check("a heavier rock does more damage", heavy["damage"] > small["damage"] * 2.0, "small %.1f, heavy %.1f" % [small["damage"], heavy["damage"]])
+	_check("a heavier rock knocks the dummy further", heavy["knockback"] > small["knockback"] * 2.0, "small %.2f m, heavy %.2f m" % [small["knockback"], heavy["knockback"]])
+	_check("a faster (charged) rock knocks the dummy further", fast["knockback"] > small["knockback"] * 1.2, "small %.2f m, charged %.2f m" % [small["knockback"], fast["knockback"]])
+	# The dummy goes back to its post once it has settled.
+	await _frames(300)
+	_check("the dummy returns to its post", dummy.global_position.distance_to(dummy.spawn_position) < 0.6, str(dummy.global_position))
+	# Defeat and respawn.
+	main.world.reset_arena()
+	await _frames(5)
+	dummy.health = 3.0
+	await _pull_rock(home + Vector3(2.0, 0.0, -5.0), 30)
+	await _aim_at(dummy.get_center())
+	await _frames(40)
+	Input.action_press(&"ability_primary")
+	await _frames(1)
+	Input.action_release(&"ability_primary")
+	var defeated := false
+	for i in 90:
+		await physics_frame
+		defeated = defeated or dummy.is_dead
+	_check("the dummy is defeated at 0 health", defeated)
+	await _frames(int(dummy.respawn_delay * Engine.physics_ticks_per_second) + 10)
+	_check("the dummy respawns at its post with full health", not dummy.is_dead and is_equal_approx(dummy.health, dummy.max_health) and dummy.global_position.distance_to(dummy.spawn_position) < 0.1)
+
+
+func _test_grab_drop_energy() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	await _pull_rock(home + Vector3(0.0, 0.0, -5.0), 1)
+	var rock := rock_ability.rock
+	await _tap(&"ability_secondary")
+	await _frames(90)
+	await _aim_at(rock.global_position)
+	var preview := magic.get_target_preview()
+	_check("aiming at a loose rock targets it", preview.get("kind") == &"grab" and preview.get("object") == rock)
+	await _shot("14_grab_target.png")
+	Input.action_press(&"ability_primary")
+	await _frames(1)
+	Input.action_release(&"ability_primary")
+	await _frames(2)
+	_check("clicking a loose rock grabs it", rock_ability.rock == rock and rock.holder == player)
+	await _tap(&"ability_secondary")
+	# Too close to pull a rock: nothing happens.
+	await _frames(20)
+	await _aim_at(player.global_position + player.get_facing_direction() * 0.9)
+	var rocks_before: int = main.world.count_objects(&"rock")
+	Input.action_press(&"ability_primary")
+	await _frames(1)
+	Input.action_release(&"ability_primary")
+	await _frames(3)
+	_check("an invalid target (too close) pulls nothing", rock_ability.state == RockManipulationAbility.State.IDLE and main.world.count_objects(&"rock") == rocks_before, "preview %s" % magic.get_target_preview().get("reason", ""))
+	magic.energy = 20.0
+	await _frames(int(4.5 * Engine.physics_ticks_per_second))
+	_check("energy regenerates", is_equal_approx(magic.energy, magic.max_energy), "energy %.1f" % magic.energy)
+
+
+func _test_limits_and_reset() -> void:
+	for i in 26:
+		var extra := Rock.new()
+		extra.build(Vector3.ONE * 0.5, i)
+		main.world.spawn(extra, extra.kind)
+		extra.global_position = Vector3(-20.0 + i * 0.8, 3.0, 20.0)
+	await _frames(5)
+	_check("the number of rocks stays within its limit", main.world.count_objects(&"rock") <= World.OBJECT_LIMITS[&"rock"], "%d rocks" % main.world.count_objects(&"rock"))
+	dummy.health = 30.0
+	await _tap(&"reset_arena")
+	await _frames(3)
+	_check("reset removes rocks and marks", main.world.count_objects(&"rock") == 0 and main.world.count_objects(&"mark") == 0 and main.world.get_spawned_count() == 0)
+	_check("reset restores the dummy", is_equal_approx(dummy.health, dummy.max_health) and dummy.global_position.distance_to(dummy.spawn_position) < 0.1)
+
+
 func _test_hud_and_pause() -> void:
 	var help_before := hud.is_help_visible()
 	await _tap(&"toggle_help")
@@ -225,6 +410,53 @@ func _test_hud_and_pause() -> void:
 
 
 #region Helpers
+
+## Turns the camera so the crosshair points at `point`.
+func _aim_at(point: Vector3) -> void:
+	for i in 5:
+		var direction := (point - rig.camera.global_position).normalized()
+		rig.yaw = atan2(-direction.x, -direction.z)
+		rig.pitch = asin(clampf(direction.y, -1.0, 1.0))
+		await process_frame # The camera moves on rendered frames.
+		await physics_frame
+
+
+## Pulls a rock out at `point`, holding the button for `pull_frames` physics frames, and waits
+## until it is held.
+func _pull_rock(point: Vector3, pull_frames: int) -> void:
+	await _teleport(home, 0.0)
+	magic.energy = magic.max_energy
+	await _aim_at(point)
+	Input.action_press(&"ability_primary")
+	await _frames(pull_frames)
+	Input.action_release(&"ability_primary")
+	await _frames(40)
+
+
+## Pulls a rock, throws it at the dummy (holding the throw for `charge_frames`) and measures
+## the damage and how far the dummy was pushed.
+func _throw_at_dummy(pull_frames: int, charge_frames: int, shot_name := "") -> Dictionary:
+	main.world.reset_arena()
+	await _frames(5)
+	await _pull_rock(home + Vector3(2.5, 0.0, -5.0), pull_frames)
+	await _aim_at(dummy.get_center())
+	await _frames(45)
+	var start := dummy.global_position
+	Input.action_press(&"ability_primary")
+	await _frames(charge_frames)
+	Input.action_release(&"ability_primary")
+	var knockback := 0.0
+	var shot_taken := false
+	for i in 110:
+		await physics_frame
+		var moved := dummy.global_position - start
+		knockback = maxf(knockback, Vector2(moved.x, moved.z).length())
+		if shot_name != "" and not shot_taken and dummy.health < dummy.max_health:
+			shot_taken = true
+			await _frames(4)
+			await _shot(shot_name)
+	return {"damage": dummy.max_health - dummy.health, "knockback": knockback}
+
 
 func _check(label: String, ok: bool, detail: String = "") -> void:
 	if not ok:

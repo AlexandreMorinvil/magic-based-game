@@ -1,8 +1,10 @@
-[gd_scene load_steps=5 format=3]
+[gd_scene load_steps=7 format=3]
 
 [ext_resource type="Script" path="res://src/characters/game_character.gd" id="1_character"]
 [ext_resource type="Script" path="res://src/characters/character_visual.gd" id="2_visual"]
 [ext_resource type="Script" path="res://src/characters/player_input.gd" id="3_input"]
+[ext_resource type="Script" path="res://src/magic/elemental/elemental_magic.gd" id="4_magic"]
+[ext_resource type="Resource" path="res://data/magic/earth/earth.tres" id="5_earth"]
 
 [sub_resource type="CapsuleShape3D" id="CapsuleShape3D_body"]
 radius = 0.4
@@ -22,3 +24,7 @@ script = ExtResource("2_visual")
 
 [node name="PlayerInput" type="Node" parent="."]
 script = ExtResource("3_input")
+
+[node name="Magic" type="Node" parent="."]
+script = ExtResource("4_magic")
+element = ExtResource("5_earth")

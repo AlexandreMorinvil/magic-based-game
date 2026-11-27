@@ -10,6 +10,15 @@ extends CharacterController
 var camera_rig: CameraRig
 
 var _ray_query := PhysicsRayQueryParameters3D.new()
+var _adjust_steps := 0
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	# Wheel notches arrive as separate events between ticks: count them all.
+	if event.is_action_pressed(GameActions.MANIPULATE_PUSH):
+		_adjust_steps += 1
+	elif event.is_action_pressed(GameActions.MANIPULATE_PULL):
+		_adjust_steps -= 1
 
 
 func update_intent(intent: CharacterIntent, character: GameCharacter, _delta: float) -> void:
@@ -17,6 +26,13 @@ func update_intent(intent: CharacterIntent, character: GameCharacter, _delta: fl
 	intent.run = Input.is_action_pressed(GameActions.RUN)
 	intent.jump_pressed = Input.is_action_just_pressed(GameActions.JUMP)
 	intent.jump_held = Input.is_action_pressed(GameActions.JUMP)
+	for button_name in GameActions.INTENT_BUTTON_ACTIONS:
+		var action := GameActions.INTENT_BUTTON_ACTIONS[button_name]
+		var state := intent.button(button_name)
+		if state != null:
+			state.set_state(Input.is_action_pressed(action), Input.is_action_just_pressed(action), Input.is_action_just_released(action))
+	intent.adjust = _adjust_steps
+	_adjust_steps = 0
 	if camera_rig != null:
 		intent.view_yaw = camera_rig.yaw
 		_update_aim(intent, character)

@@ -21,18 +21,29 @@ var _capture_timeout := 0.0
 @onready var world: World = $World
 @onready var camera_rig: CameraRig = $CameraRig
 @onready var hud: Hud = $Hud
+@onready var effects: Vfx = $Effects
+@onready var target_marker: TargetMarker = $TargetMarker
 
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	world.process_mode = Node.PROCESS_MODE_PAUSABLE
 	camera_rig.process_mode = Node.PROCESS_MODE_PAUSABLE
+	effects.process_mode = Node.PROCESS_MODE_PAUSABLE
+	target_marker.process_mode = Node.PROCESS_MODE_PAUSABLE
 	player = world.player
 	var player_input := player.controller as PlayerInput
 	if player_input != null:
 		player_input.camera_rig = camera_rig
+	for child in world.characters.get_children():
+		var character := child as GameCharacter
+		if character != null and character.controller is TrainingDummyController:
+			(character.controller as TrainingDummyController).target = player
 	camera_rig.target = player
 	camera_rig.snap_behind_target(player.spawn_yaw)
+	effects.setup(world)
+	target_marker.player = player
+	world.effect_requested.connect(_on_world_effect)
 	hud.setup(world, player)
 	hud.resume_requested.connect(resume)
 	hud.settings_changed.connect(_on_settings_changed)
@@ -121,6 +132,16 @@ func _debug_hit_player() -> void:
 
 func _on_player_damaged(hit: Hit) -> void:
 	camera_rig.add_trauma(clampf(hit.damage / 25.0, 0.15, 0.6))
+
+
+## Heavy impacts close to the player shake the camera a little.
+func _on_world_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
+	if kind != &"impact":
+		return
+	var momentum: float = details.get("momentum", 0.0)
+	var distance := at.distance_to(player.global_position)
+	if momentum > 400.0 and distance < 14.0:
+		camera_rig.add_trauma(clampf(momentum / 6000.0, 0.0, 0.35) * (1.0 - distance / 14.0))
 
 
 func _on_world_reset() -> void:

@@ -1,0 +1,338 @@
+class_name PhysicalObject
+extends RigidBody3D
+## A dynamic object that magic can create, move and throw: rocks now; debris, ice and more
+## later. It is shared by every magic system:
+## - Manipulation: a holder gives it a target point and the object pushes itself towards it
+##   with a limited force, so heavier objects respond more slowly. Anyone can grab a free
+##   object, which is also how a thrown object can be caught.
+## - Impacts: when it strikes something that can take a Hit (characters now, structures later),
+##   it deals damage and knockback computed from its momentum (mass x closing speed).
+## - Emerging: magic can raise it out of a surface before it becomes a free physical body.
+## - Lifetime: free objects resting for a long time dissolve; World also caps their number.
+
+signal impacted(target: Node, hit: Hit)
+
+## How strongly a held object closes the gap to its target (1/s), the fastest it travels
+## there (m/s), and how quickly its velocity reacts (1/s).
+const HOLD_STIFFNESS := 7.0
+const HOLD_MAX_SPEED := 16.0
+const HOLD_RESPONSE := 10.0
+## Seconds before this object can hurt the same target again.
+const HIT_COOLDOWN := 0.5
+const DISSOLVE_TIME := 0.8
+## Objects falling below this height are removed.
+const FALL_LIMIT := -25.0
+## Physics steps of velocity history kept to measure impacts. Contacts are reported a step
+## after the collision response, so the velocity just before the impact is a step or two old.
+const VELOCITY_HISTORY := 4
+
+## What it is made of (see Surface).
+@export var material_kind: StringName = Surface.EARTH
+## Category used for World's object limits (&"rock", &"fragment"...).
+@export var kind: StringName = &"object"
+## Gravity multiplier while free. Above 1 gives snappier arcs than real gravity.
+@export var free_gravity_scale := 1.4
+
+@export_group("Impact")
+## Closing speed (m/s) below which an impact hurts nobody.
+@export var min_impact_speed := 4.0
+## Damage per unit of momentum (kg·m/s) at impact.
+@export var damage_per_momentum := 0.018
+@export var max_damage := 60.0
+## Share of the impact momentum passed on to the target as knockback.
+@export var knockback_transfer := 0.6
+## Upward push added to a knockback, relative to its horizontal part.
+@export var knockback_lift := 0.3
+
+@export_group("Lifetime")
+## Seconds a free object may rest before it dissolves.
+@export var rest_lifetime := 45.0
+
+## The character currently controlling the object, or null when it is free.
+var holder: GameCharacter = null
+## Node holding the visuals; it is scaled when the object emerges or dissolves.
+var visual_root: Node3D
+
+static var _physics_material: PhysicsMaterial
+
+var _hold_target := Vector3.ZERO
+var _hold_velocity := Vector3.ZERO
+var _hold_force := 0.0
+var _hold_spin := Vector3.ZERO
+var _velocity_history := PackedVector3Array([Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO])
+var _history_index := 0
+var _hit_cooldowns: Dictionary[int, float] = {}
+var _ignored_body: PhysicsBody3D = null
+var _ignore_time := 0.0
+var _rest_time := 0.0
+var _emerging := false
+var _dissolve_time := -1.0
+var _dissolve_from := Vector3.ZERO
+var _dissolve_scale := Vector3.ONE
+var _highlight := &""
+var _world: World
+
+
+func _init() -> void:
+	collision_layer = PhysicsLayers.OBJECTS
+	collision_mask = PhysicsLayers.WORLD | PhysicsLayers.CHARACTERS | PhysicsLayers.STRUCTURES | PhysicsLayers.OBJECTS
+	contact_monitor = true
+	max_contacts_reported = 4
+	continuous_cd = true
+	angular_damp = 0.6
+	physics_material_override = _shared_physics_material()
+
+
+func _enter_tree() -> void:
+	_world = World.of(self)
+
+
+func _exit_tree() -> void:
+	_stop_ignoring()
+
+
+func _ready() -> void:
+	gravity_scale = free_gravity_scale
+	body_entered.connect(_on_body_entered)
+
+
+func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
+	# Remember recent velocities (before this step's collisions) to measure impacts.
+	_history_index = (_history_index + 1) % VELOCITY_HISTORY
+	_velocity_history[_history_index] = state.linear_velocity
+	if holder == null:
+		return
+	var to_target := _hold_target - state.transform.origin
+	var desired := _hold_velocity + (to_target * HOLD_STIFFNESS).limit_length(HOLD_MAX_SPEED)
+	var max_acceleration := _hold_force / maxf(mass, 0.1)
+	var acceleration := ((desired - state.linear_velocity) * HOLD_RESPONSE).limit_length(max_acceleration)
+	state.linear_velocity += acceleration * state.step
+	state.angular_velocity = state.angular_velocity.lerp(_hold_spin, 1.0 - exp(-3.0 * state.step))
+
+
+func _physics_process(delta: float) -> void:
+	if not _hit_cooldowns.is_empty():
+		for target_id in _hit_cooldowns.keys():
+			_hit_cooldowns[target_id] -= delta
+			if _hit_cooldowns[target_id] <= 0.0:
+				_hit_cooldowns.erase(target_id)
+	if _ignored_body != null and _ignore_time < INF:
+		_ignore_time -= delta
+		if _ignore_time <= 0.0:
+			_stop_ignoring()
+	if is_dissolving():
+		_advance_dissolve(delta)
+		return
+	if global_position.y < FALL_LIMIT:
+		queue_free()
+		return
+	if holder != null or _emerging or linear_velocity.length_squared() > 0.04:
+		_rest_time = 0.0
+	else:
+		_rest_time += delta
+		if _rest_time > rest_lifetime:
+			dissolve()
+
+
+#region Manipulation
+
+func can_be_grabbed_by(character: GameCharacter) -> bool:
+	return not _emerging and not is_dissolving() and (holder == null or holder == character)
+
+
+## Takes control of the object: it stops falling and ignores collisions with its holder.
+func grab(character: GameCharacter) -> void:
+	holder = character
+	gravity_scale = 0.0
+	sleeping = false
+	_hold_target = global_position
+	_hold_velocity = Vector3.ZERO
+	_ignore(character, INF)
+
+
+## While held: where the object should go, how fast that point moves, the force available
+## (N) and the spin to settle into.
+func set_hold_target(target: Vector3, target_velocity: Vector3, max_force: float, spin: Vector3) -> void:
+	_hold_target = target
+	_hold_velocity = target_velocity
+	_hold_force = max_force
+	_hold_spin = spin
+
+
+## Lets go with the given velocity. The former holder is ignored for `ignore_holder_for`
+## seconds, so a throw doesn't hit the thrower.
+func release(launch_velocity: Vector3, ignore_holder_for: float) -> void:
+	var former := holder
+	holder = null
+	gravity_scale = free_gravity_scale
+	linear_velocity = launch_velocity
+	sleeping = false
+	if former != null:
+		_ignore(former, maxf(ignore_holder_for, 0.0))
+
+#endregion
+
+#region Emerging and dissolving
+
+## Starts rising out of a surface: frozen and without collisions until end_emerging().
+func begin_emerging() -> void:
+	_emerging = true
+	freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
+	freeze = true
+	_set_collisions_enabled(false)
+
+
+## Becomes a normal physical body.
+func end_emerging() -> void:
+	_emerging = false
+	_set_collisions_enabled(true)
+	freeze = false
+	sleeping = false
+
+
+## Sinks into the ground and disappears.
+func dissolve() -> void:
+	if is_dissolving():
+		return
+	holder = null
+	_stop_ignoring()
+	_dissolve_time = 0.0
+	_dissolve_from = global_position
+	_dissolve_scale = visual_root.scale if visual_root != null else Vector3.ONE
+	freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
+	freeze = true
+	_set_collisions_enabled(false)
+	if _world != null:
+		_world.emit_effect(&"object_dissolved", global_position, {"radius": get_radius()})
+
+
+func is_emerging() -> bool:
+	return _emerging
+
+
+func is_dissolving() -> bool:
+	return _dissolve_time >= 0.0
+
+#endregion
+
+## Approximate radius (m). Subclasses with a real size override it.
+func get_radius() -> float:
+	return 0.5
+
+
+## Gravity (m/s²) pulling on the object while it is free.
+func get_free_gravity() -> float:
+	return float(ProjectSettings.get_setting("physics/3d/default_gravity", 9.8)) * free_gravity_scale
+
+
+## Presentation hook: outlines the object (&"target" when aimed at, &"held" while held, or
+## &"" for none).
+func set_highlight(mode: StringName) -> void:
+	if mode == _highlight or visual_root == null:
+		return
+	_highlight = mode
+	var overlay: Material = GameMaterials.highlight(mode) if mode != &"" else null
+	var meshes: Array[Node] = visual_root.find_children("*", "MeshInstance3D", true, false)
+	meshes.append(visual_root)
+	for node in meshes:
+		var mesh_instance := node as MeshInstance3D
+		if mesh_instance != null:
+			mesh_instance.material_overlay = overlay
+
+
+func _on_body_entered(body: Node) -> void:
+	if is_dissolving() or _emerging or body == holder:
+		return
+	if body.has_method(&"receive_hit"):
+		if not _hit_cooldowns.has(body.get_instance_id()):
+			_strike(body)
+	elif _world != null:
+		var speed := _fastest_recent_velocity().length()
+		if speed > 6.0:
+			_world.emit_effect(&"impact", global_position, {"momentum": mass * speed, "radius": get_radius(), "material": material_kind})
+
+
+## Hits something that can take a Hit, with damage and knockback from the impact momentum.
+func _strike(body: Node) -> void:
+	var target_velocity := Vector3.ZERO
+	var moving_body := body as CharacterBody3D
+	if moving_body != null:
+		target_velocity = moving_body.velocity
+	var center: Vector3 = body.call(&"get_center") if body.has_method(&"get_center") else (body as Node3D).global_position
+	var toward := center - global_position
+	if toward.length_squared() < 0.0001:
+		toward = _fastest_recent_velocity()
+	var relative := _impact_velocity(toward.normalized()) - target_velocity
+	var closing_speed := relative.dot(toward.normalized())
+	if closing_speed < min_impact_speed:
+		return
+	var momentum := mass * closing_speed
+	var impulse := relative.normalized() * momentum * knockback_transfer
+	impulse.y = maxf(impulse.y, 0.0) + Vector2(impulse.x, impulse.z).length() * knockback_lift
+	var contact := global_position + toward.normalized() * minf(get_radius(), toward.length())
+	var hit := Hit.create(minf(momentum * damage_per_momentum, max_damage), impulse, contact, self)
+	hit.tags.append(material_kind)
+	_hit_cooldowns[body.get_instance_id()] = HIT_COOLDOWN
+	body.call(&"receive_hit", hit)
+	impacted.emit(body, hit)
+	if _world != null:
+		_world.emit_effect(&"impact", contact, {"momentum": momentum, "radius": get_radius(), "material": material_kind, "hit": true})
+
+
+## The recent velocity that was moving fastest towards `direction` (the pre-impact velocity).
+func _impact_velocity(direction: Vector3) -> Vector3:
+	var best := _velocity_history[0]
+	for velocity in _velocity_history:
+		if velocity.dot(direction) > best.dot(direction):
+			best = velocity
+	return best
+
+
+func _fastest_recent_velocity() -> Vector3:
+	var best := Vector3.ZERO
+	for velocity in _velocity_history:
+		if velocity.length_squared() > best.length_squared():
+			best = velocity
+	return best
+
+
+func _advance_dissolve(delta: float) -> void:
+	_dissolve_time += delta
+	var t := clampf(_dissolve_time / DISSOLVE_TIME, 0.0, 1.0)
+	global_position = _dissolve_from + Vector3.DOWN * get_radius() * 1.2 * t
+	if visual_root != null:
+		visual_root.scale = _dissolve_scale * maxf(1.0 - t, 0.001)
+	if t >= 1.0:
+		queue_free()
+
+
+func _ignore(body: PhysicsBody3D, duration: float) -> void:
+	if _ignored_body != body:
+		_stop_ignoring()
+		add_collision_exception_with(body)
+		body.add_collision_exception_with(self)
+		_ignored_body = body
+	_ignore_time = duration
+
+
+func _stop_ignoring() -> void:
+	if _ignored_body != null and is_instance_valid(_ignored_body):
+		remove_collision_exception_with(_ignored_body)
+		_ignored_body.remove_collision_exception_with(self)
+	_ignored_body = null
+
+
+func _set_collisions_enabled(enabled: bool) -> void:
+	for child in get_children():
+		var shape := child as CollisionShape3D
+		if shape != null:
+			shape.disabled = not enabled
+
+
+static func _shared_physics_material() -> PhysicsMaterial:
+	if _physics_material == null:
+		_physics_material = PhysicsMaterial.new()
+		_physics_material.friction = 0.9
+		_physics_material.rough = true
+		_physics_material.bounce = 0.12
+	return _physics_material
