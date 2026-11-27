@@ -35,7 +35,7 @@ const CONTROL_ROWS := [
 	["Run (hold)", [RUN]],
 	["Jump (hold for a higher jump)", [JUMP]],
 	["Look and aim", "Mouse"],
-	["Rock: hold to pull one out (longer = bigger)", [ABILITY_PRIMARY]],
+	["Rock: hold to tear a chunk of earth out (longer = bigger)", [ABILITY_PRIMARY]],
 	["Rock: click to throw (hold to charge)", [ABILITY_PRIMARY]],
 	["Rock: grab a loose rock you aim at", [ABILITY_PRIMARY]],
 	["Rock: drop it, or cancel a pull", [ABILITY_SECONDARY]],

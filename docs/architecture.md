@@ -1,7 +1,8 @@
 # Architecture
 
-How the code is organised and why. It covers what exists after Milestone 1, Stage 2.
-The long-term design is in [`game_design.md`](game_design.md).
+How the code is organised and why. It covers what exists after Milestone 1, Stage 2, and the
+terrain step that made the whole arena out of matter. The long-term design is in
+[`game_design.md`](game_design.md).
 
 ## Three layers
 
@@ -64,35 +65,88 @@ Ability (abstract, runtime, one per caster)  ◀─ create_ability() ─  trigge
   actually bound. The dummy's turret mode (Stage 3) will drive the same rock ability through an
   AI controller pressing `primary`.
 
+## Terrain: the arena is matter
+
+Nothing in the arena is a static prop. The floor, the cliffs around it, the platform, ramp, steps,
+cover walls and columns are all one block of matter (`src/terrain/`), which earth magic can pull
+out, dig into and break, and every change lasts until the arena is reset.
+
+```
+Arena (layout) ──fills──▶ VoxelGrid ◀──reads/writes── VoxelTerrain ──▶ chunks: mesh + collision
+                          density + material              │  extract(TerrainCarve) ─▶ TerrainPiece ─▶ Rock
+                          per point (1/3 m)               │  piece_detached ─▶ World ─▶ Rock (falls)
+                                                          │  deposit(TerrainPiece) ◀─ World (rock settles)
+                                                          └─ SurfaceNets turns grid ranges into meshes
+```
+
+- **`VoxelGrid`**: points every 1/3 m, each holding a *density* (signed distance to the surface,
+  positive inside matter) and a *material* (`TerrainMaterials`: soil, stone, cut stone, cliff rock,
+  bedrock, each with a colour and a mass per m³). Because density is a distance and not just
+  full/empty, surfaces lie between points: the world is shaped like rock, not like blocks, while
+  still being "made of cells" like Minecraft. `solid_fraction()` turns a point's density into how
+  much of its cell is filled; every volume and mass is measured that way, so what leaves the ground
+  and what arrives elsewhere always adds up.
+- **`SurfaceNets`**: turns a range of the grid into a flat-shaded mesh (one vertex per cell the
+  surface crosses, one quad per grid edge it crosses). Each face is coloured by its material and
+  carries its original world position in its UVs, so floor markings and stone grain stay on a
+  chunk after it has been pulled out.
+- **`VoxelTerrain`**: owns the grid and draws and collides it as 8 m chunks (24 cells), rebuilt
+  when they change (the chunk where the change happened at once, the others within a small
+  per-frame budget). It is the only thing that changes the grid:
+  - `extract(carve)` removes a `TerrainCarve` region (a lumpy ball sunk into the surface) and
+    returns what was really there as a `TerrainPiece`: its shape sampled finely, its mesh and
+    convex hull, and its volume and mass as measured from the grid. The hole and the piece match.
+  - After every removal it checks that the matter around the cut is still connected to bedrock or
+    the edge of the map (a downward-first flood fill with a size cap). Anything that isn't breaks
+    off as a piece (`piece_detached`): cut a column's base and the whole column falls.
+  - `deposit(piece, transform)` puts a piece back into the grid where its rock lies, only if the
+    result joins held-up ground.
+  - Bedrock (below `Arena.BEDROCK_HEIGHT`) is never removed: digging stops there.
+  - `reset()` restores the original grid.
+- **Pieces become rocks.** `Rock.build_from_piece()` makes a `PhysicalObject` from a
+  `TerrainPiece`: same mesh, convex hull, the piece's mass. The rock remembers its piece so it can
+  settle back into the ground later.
+- **Matter is conserved.** Pulling a chunk moves matter from the grid into a rock; a collapse does
+  the same; when there are too many rocks, `World` settles the oldest one lying still back into
+  the grid where it lies, instead of deleting it. Only crumbs smaller than 15 litres turn to dust.
+- **Targeting reads the terrain.** Abilities ask `VoxelTerrain` what is at a point
+  (`material_at()`), how much a region holds (`measure()`), and take it (`extract()`). A future
+  ability that raises walls or pillars would add matter with the same grid operations.
+
 ## Shared physical vocabulary
 
 What lets abilities, objects and, later, different kinds of magic interact without pairwise rules:
 
-- **`PhysicalObject`** (a `RigidBody3D`): anything magic can hold, move and throw. Rocks now;
-  wall chunks in Stage 3; ice and debris later.
+- **`PhysicalObject`** (a `RigidBody3D`): anything magic can hold, move and throw. Rocks (chunks
+  pulled out of the terrain and pieces that broke off it) now; ice and debris later.
   - *Holding:* the holder gives it a target point and it pushes itself there with a **limited
     force**, so heavy objects follow more slowly. Anyone can grab a free object, which is how a
     thrown rock can be caught or re-thrown.
   - *Impacts:* damage and knockback come from momentum (mass × closing speed), so heavier or
     faster objects hit harder. They are delivered as a `Hit`.
-  - *Lifetime:* objects can *emerge* from a surface before becoming physical, *dissolve*, and
-    disappear after resting a long time.
+  - *Lifetime:* objects can *emerge* from a surface before becoming physical, and *dissolve*.
+    Some kinds disappear after resting a long time; rocks never do (see "Matter is conserved").
 - **`Hit`**: damage, impulse (kg·m/s), contact point, source and tags. Anything with
   `receive_hit()` can be hurt: characters now, walls in Stage 3. Receivers turn the impulse into
   motion with their own mass.
-- **`Surface`** tags what static bodies are made of: the arena floor and platform are extractable
-  earth.
-- **`World`** owns the arena, the characters and everything created during play. It spawns objects
-  with **per-kind limits** (20 rocks, 30 marks, 30 fragments: the oldest disappears first, never
-  one being held). It runs the arena reset and the presentation event channel.
+- **`Surface`** tags what static bodies are made of: the terrain's chunk bodies are extractable
+  earth (the exact material at a point comes from the terrain).
+- **`World`** owns the arena and its terrain, the characters and everything created during play.
+  It spawns objects with **per-kind limits** (20 rocks, 30 fragments). Beyond a limit, the oldest
+  rock lying still settles back into the ground; failing that, the oldest object nobody holds
+  dissolves. It turns pieces that break off the terrain into rocks, runs the arena reset and the
+  presentation event channel.
 
 ## Rules followed
 
 - Game logic doesn't read input or depend on presentation. Presentation never changes game state.
 - Physics runs at 60 Hz with physics interpolation. Anything moved per rendered frame (camera,
   target marker, effects) has interpolation turned off.
-- Collision layers are named in `PhysicsLayers` and in Project Settings: world, characters,
-  structures, objects.
+- Collision layers are named in `PhysicsLayers` and in Project Settings: world (the terrain),
+  characters, structures, objects, boundary (the invisible arena walls, which the crosshair passes
+  through so the cliffs behind them can be targeted).
+- Matter is never created or destroyed by accident: every change to the terrain goes through
+  `VoxelTerrain`, which measures what it removes or adds.
 - Scenes stay small: scripts build their own parts, and the arena and bodies also build in the
   editor (`@tool`).
 - Deliberately not built: networking, progression, customisation, multiple playable characters,

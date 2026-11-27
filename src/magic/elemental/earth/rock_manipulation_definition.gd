@@ -4,28 +4,32 @@ extends AbilityDefinition
 ## The values in use live in data/magic/earth/rock_manipulation.tres (edit it in the Inspector).
 
 @export_group("Targeting")
-## How far away (horizontally) a rock can be pulled out of the ground (m).
+## How far from the caster a chunk can be pulled out of the terrain (m).
 @export var extract_range := 14.0
-## Closest distance to the caster a rock can be pulled out (m).
+## Closest distance to the caster's feet a chunk can be pulled from the ground (m).
 @export var min_extract_distance := 1.6
 ## How far away a loose rock can be grabbed (m).
 @export var grab_range := 24.0
 
 @export_group("Pulling")
-## Seconds of pulling to go from the smallest to the biggest rock.
+## Seconds of pulling to go from the smallest to the biggest chunk.
 @export var pull_time := 1.0
-## Average diameter of the smallest and biggest rocks (m).
-@export var min_rock_size := 0.5
-@export var max_rock_size := 1.4
-## Mass of the smallest and biggest rocks (kg).
-@export var min_rock_mass := 10.0
-@export var max_rock_mass := 140.0
-## Shapes how mass grows with size (higher: mass rises mostly near the biggest sizes).
-@export var mass_curve := 1.6
-## Energy cost of the smallest and biggest rocks, and of grabbing a loose rock.
-@export var min_cost := 8.0
-@export var max_cost := 24.0
+## Radius (m) of the region of earth taken by the quickest pull and by a full pull. The chunk
+## is the matter that region really holds: open ground gives a full chunk, a thin wall or the
+## edge of a hole gives less, bedrock nothing.
+@export var min_chunk_radius := 0.34
+@export var max_chunk_radius := 0.82
+## Below this much matter (m³) there is nothing worth pulling.
+@export var min_chunk_volume := 0.03
+## Detail of a chunk's shape: its radius divided by this gives the sampling step.
+@export var chunk_detail := 5.0
+## Energy cost of pulling a chunk: a base cost plus a cost per kilogram of matter.
+@export var pull_base_cost := 6.0
+@export var pull_cost_per_kg := 0.13
+## Energy cost of grabbing a loose rock.
 @export var grab_cost := 4.0
+## Heaviest rock the caster can grab and lift (kg).
+@export var max_grab_mass := 450.0
 
 @export_group("Holding")
 ## Default distance between the caster and the held rock (m).
@@ -37,6 +41,9 @@ extends AbilityDefinition
 ## Force (N) the caster can exert on the rock. It is divided by the rock's mass, so heavy
 ## rocks follow the aim more slowly.
 @export var hold_force := 2600.0
+## A light and a heavy rock (kg): carrying a heavy one slows the caster down.
+@export var light_rock_mass := 10.0
+@export var heavy_rock_mass := 140.0
 
 @export_group("Throwing")
 ## Energy (J) given to a thrown rock: heavier rocks fly slower but carry more momentum.

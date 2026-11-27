@@ -3,7 +3,7 @@ class_name RockMesh
 extends RefCounted
 ## Procedural low-poly rocks: subdivided boxes whose vertices are jittered and whose edges and
 ## corners are pulled in, with flat shading and a slight per-face colour variation.
-## Used for the arena cliffs now, and for extracted rocks later.
+## Used for the distant mesas and for procedural stones (terrain chunks are meshed from the terrain).
 
 ## For each cube face: [outward normal, first tangent, second tangent].
 const _FACES: Array[Array] = [

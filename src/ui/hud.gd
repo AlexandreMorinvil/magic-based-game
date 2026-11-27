@@ -218,7 +218,7 @@ func _build_overlay() -> void:
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	column.add_child(title)
 	var subtitle := Label.new()
-	subtitle.text = "Milestone 1 · Stage 2: rock manipulation and training dummy"
+	subtitle.text = "Earth prototype · the whole arena is matter: dig it, tear it out, break it"
 	subtitle.add_theme_color_override("font_color", MUTED_TEXT)
 	subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	column.add_child(subtitle)

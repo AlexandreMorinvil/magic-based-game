@@ -2,9 +2,12 @@ class_name RockManipulationAbility
 extends Ability
 ## Earth ability "Rock Extraction and Manipulation".
 ##
-## - Gather: hold the trigger and a rock rises out of the ground at the target. The longer you
-##   pull, the bigger and heavier it gets (as far as energy allows). Release: it breaks free,
-##   flies to you and leaves a hollow in the ground.
+## - Gather: aim at any earth (the floor, a cliff face, a column, the inside of a hole) and hold
+##   the trigger. The earth there is gripped, and the longer you hold, the bigger the chunk
+##   (as far as energy allows). Release: the chunk is torn out of the terrain for good, leaving
+##   a hole of the same shape, and rises to you. It is the matter that was there, so it weighs
+##   what that matter weighs: open ground gives a full chunk, a thin wall or the edge of a hole
+##   less, and bedrock nothing. Cutting through something's support makes it break off.
 ## - Manipulate: it levitates in front of you and follows your aim; `adjust` (mouse wheel)
 ##   pushes it away or pulls it closer. The caster's force is limited, so heavy rocks lag.
 ## - Accumulate and release: press the trigger to throw it at the crosshair; hold first to
@@ -13,17 +16,21 @@ extends Ability
 ## - `secondary` drops the rock or cancels a pull. Aiming at a loose rock (even one in flight)
 ##   and pressing the trigger grabs it instead of pulling a new one.
 
-enum State { IDLE, PULLING, HOLDING }
+enum State { IDLE, PULLING, LIFTING, HOLDING }
 
-## Even a quick tap takes this long to bring a rock out of the ground (s).
-const MIN_EMERGE_TIME := 0.22
+## Even a quick click grips the earth this long before tearing the chunk out (s).
+const MIN_PULL_TIME := 0.1
+## Time a torn-out chunk takes to rise out of its hole (s).
+const LIFT_TIME := 0.24
 ## How long the arms keep pointing at the target after a throw (s).
 const FOLLOW_THROUGH_TIME := 0.3
 const AIM_RAY_LENGTH := 150.0
+## Seed of the region shape used to preview a target (the real chunk gets its own).
+const PREVIEW_SEED := 1
 
 var data: RockManipulationDefinition
 var state := State.IDLE
-## The rock being pulled or held.
+## The rock being lifted or held.
 var rock: Rock
 ## Current distance between the caster and the held rock (m).
 var hold_distance := 2.8
@@ -33,7 +40,14 @@ var _pull_point := Vector3.ZERO
 var _pull_normal := Vector3.UP
 var _pull_time := 0.0
 var _pull_amount := 0.0
+var _pull_seed := 0
+var _pull_id := 0
+## What the current pull would take: {"volume", "mass", "material"}.
+var _pull_estimate: Dictionary = {}
 var _release_requested := false
+var _lift_time := 0.0
+var _lift_from := Vector3.ZERO
+var _lift_to := Vector3.ZERO
 var _charging := false
 var _charge_time := 0.0
 var _follow_through := 0.0
@@ -49,7 +63,7 @@ func _init(ability_definition: AbilityDefinition, owner_magic: MagicSystem) -> v
 	hold_distance = data.hold_distance
 	_rng.randomize()
 	var room := SphereShape3D.new()
-	room.radius = data.max_rock_size * 0.4
+	room.radius = data.max_chunk_radius * 0.7
 	_room_query.shape = room
 	_room_query.collision_mask = PhysicsLayers.CHARACTERS | PhysicsLayers.STRUCTURES | PhysicsLayers.OBJECTS
 
@@ -67,16 +81,23 @@ func tick(intent: CharacterIntent, delta: float) -> void:
 				_start()
 		State.PULLING:
 			_tick_pulling(trigger, secondary, delta)
+		State.LIFTING:
+			_tick_lifting(secondary, delta)
 		State.HOLDING:
 			_tick_holding(intent, trigger, secondary, delta)
 
 
 func cancel() -> void:
-	if is_instance_valid(rock):
-		if state == State.PULLING:
-			rock.dissolve()
-		elif state == State.HOLDING and rock.holder == caster:
-			rock.release(rock.linear_velocity, 0.0)
+	match state:
+		State.PULLING:
+			world.emit_effect(&"rock_pull_cancelled", _pull_point, {"id": _pull_id})
+		State.LIFTING:
+			if is_instance_valid(rock):
+				rock.end_emerging()
+				rock.release(Vector3.ZERO, 0.0)
+		State.HOLDING:
+			if is_instance_valid(rock) and rock.holder == caster:
+				rock.release(rock.linear_velocity, 0.0)
 	_clear_state()
 	_target = {}
 	_follow_through = 0.0
@@ -94,12 +115,12 @@ func wants_aim_stance() -> bool:
 
 func get_move_speed_multiplier() -> float:
 	match state:
-		State.PULLING:
+		State.PULLING, State.LIFTING:
 			return 0.55
 		State.HOLDING:
 			if not is_instance_valid(rock):
 				return 1.0
-			var heaviness := clampf(inverse_lerp(data.min_rock_mass, data.max_rock_mass, rock.mass), 0.0, 1.0)
+			var heaviness := clampf(inverse_lerp(data.light_rock_mass, data.heavy_rock_mass, rock.mass), 0.0, 1.0)
 			return lerpf(1.0, 0.7, heaviness) * (0.85 if _charging else 1.0)
 	return 1.0
 
@@ -107,19 +128,23 @@ func get_move_speed_multiplier() -> float:
 func get_hint() -> String:
 	match state:
 		State.PULLING:
-			return "Keep holding {primary} for a bigger rock · release to lift it · {secondary} cancels"
+			return "Hold {primary} for a bigger chunk (%s) · release to tear it out · {secondary} cancels" % _describe(_pull_estimate)
+		State.LIFTING:
+			return ""
 		State.HOLDING:
 			if _charging:
 				return "Release {primary} to throw"
 			return "{primary} throw (hold to charge) · {secondary} drop · {adjust} push / pull"
 	match _target.get("kind", &""):
 		&"grab":
-			return "{primary} grab this rock"
+			if _target.get("valid", false):
+				return "{primary} grab this rock (%d kg)" % roundi(_target.get("mass", 0.0))
+			return String(_target.get("reason", ""))
 		&"extract":
 			if _target.get("valid", false):
-				return "Hold {primary} to pull a rock out of the ground"
+				return "Hold {primary} to tear a chunk of %s out" % TerrainMaterials.name_of(_target.get("material", TerrainMaterials.SOIL))
 			return String(_target.get("reason", ""))
-	return "Aim at the ground to pull a rock"
+	return "Aim at the ground, a cliff or a column to pull a chunk out"
 
 
 func get_target_preview() -> Dictionary:
@@ -127,8 +152,8 @@ func get_target_preview() -> Dictionary:
 		State.IDLE:
 			return _target
 		State.PULLING:
-			return {"kind": &"pulling", "position": _pull_point, "normal": _pull_normal, "radius": _radius_for(_pull_amount), "valid": true}
-		State.HOLDING:
+			return {"kind": &"pulling", "position": _pull_point, "normal": _pull_normal, "radius": _surface_radius_for(_pull_amount), "valid": true}
+		State.LIFTING, State.HOLDING:
 			return {"kind": &"held", "object": rock, "valid": true}
 	return {}
 
@@ -143,8 +168,8 @@ func get_charge() -> float:
 
 func get_focus_point() -> Variant:
 	if state == State.PULLING:
-		return _pull_point + Vector3.UP * 0.5
-	if state == State.HOLDING and is_instance_valid(rock):
+		return _pull_point + _pull_normal * 0.5
+	if (state == State.LIFTING or state == State.HOLDING) and is_instance_valid(rock):
 		return rock.global_position
 	if _follow_through > 0.0:
 		return _follow_through_point
@@ -152,11 +177,11 @@ func get_focus_point() -> Variant:
 
 #endregion
 
-#region Pulling a rock out of the ground
+#region Pulling a chunk out of the terrain
 
 func _start() -> void:
 	var kind: StringName = _target.get("kind", &"")
-	if kind == &"grab":
+	if kind == &"grab" and _target.get("valid", false):
 		var candidate: Variant = _target.get("object")
 		if is_instance_valid(candidate):
 			var loose := candidate as Rock
@@ -164,7 +189,7 @@ func _start() -> void:
 				_take(loose)
 				world.emit_effect(&"rock_grabbed", loose.global_position, {"radius": loose.get_radius()})
 				return
-	elif kind == &"extract" and _target.get("valid", false) and magic.can_pay(data.min_cost):
+	elif kind == &"extract" and _target.get("valid", false):
 		_begin_pull(_target["position"], _target.get("normal", Vector3.UP))
 		return
 	world.emit_effect(&"ability_failed", caster.get_center(), {"reason": _target.get("reason", "")})
@@ -176,62 +201,95 @@ func _begin_pull(point: Vector3, normal: Vector3) -> void:
 	_pull_normal = normal
 	_pull_time = 0.0
 	_pull_amount = 0.0
+	_pull_seed = _rng.randi()
+	_pull_id = _rng.randi()
+	_pull_estimate = _measure(0.0)
 	_release_requested = false
-	var full := data.max_rock_size
-	var dimensions := Vector3(full * _rng.randf_range(0.85, 1.15), full * _rng.randf_range(0.7, 1.0), full * _rng.randf_range(0.85, 1.15))
-	rock = Rock.new()
-	rock.build(dimensions, _rng.randi())
-	world.spawn(rock, rock.kind)
-	rock.begin_emerging()
-	_update_emerging()
-	rock.reset_physics_interpolation()
-	world.emit_effect(&"rock_pull_started", point, {"id": rock.get_instance_id()})
+	world.emit_effect(&"rock_pull_started", point, {"id": _pull_id})
 
 
 func _tick_pulling(trigger: IntentButton, secondary: IntentButton, delta: float) -> void:
-	if not is_instance_valid(rock) or rock.is_dissolving():
-		_clear_state()
-		return
 	if secondary.pressed:
-		world.emit_effect(&"rock_pull_cancelled", _pull_point, {"id": rock.get_instance_id()})
-		rock.dissolve()
+		world.emit_effect(&"rock_pull_cancelled", _pull_point, {"id": _pull_id})
 		_clear_state()
 		return
 	_pull_time += delta
 	if not trigger.held:
 		_release_requested = true
-	if not _release_requested:
-		# Pulling longer brings more earth out, as far as the energy allows.
+	if not _release_requested and _pull_amount < 1.0:
+		# Pulling longer grips more earth, as far as the energy allows.
 		var next_amount := minf(_pull_amount + delta / data.pull_time, 1.0)
-		if magic.can_pay(_cost_for(next_amount)):
+		var estimate := _measure(next_amount)
+		if magic.can_pay(_cost_for(estimate)):
 			_pull_amount = next_amount
-	_update_emerging()
-	if _release_requested and _pull_time >= MIN_EMERGE_TIME:
-		_finish_pull()
+			_pull_estimate = estimate
+	if _release_requested and _pull_time >= MIN_PULL_TIME:
+		_tear_out()
 
 
-## Raises the rock with the pull and shakes it a little, as if torn out of the ground.
-func _update_emerging() -> void:
-	var radius := _radius_for(_pull_amount)
-	var rise := smoothstep(0.0, MIN_EMERGE_TIME, _pull_time)
-	var shake := Vector3(_rng.randf_range(-1.0, 1.0), 0.0, _rng.randf_range(-1.0, 1.0)) * 0.03 * (1.0 - 0.5 * rise)
-	var center := _pull_point + _pull_normal * radius * lerpf(-0.9, 0.3, rise) + shake
-	rock.update_emerging(center, _size_for(_pull_amount) / data.max_rock_size)
+## Takes the gripped chunk out of the terrain and starts lifting it out of its hole.
+func _tear_out() -> void:
+	var carve := _carve_for(_pull_amount, _pull_seed)
+	var estimate := world.terrain.measure(carve)
+	var cost := _cost_for(estimate)
+	var piece: TerrainPiece = null
+	if float(estimate["volume"]) >= data.min_chunk_volume and magic.can_pay(cost):
+		piece = world.terrain.extract(carve, carve.radius / data.chunk_detail)
+	if piece == null:
+		# The earth changed under the grip (or energy ran out): nothing comes out.
+		world.emit_effect(&"rock_pull_cancelled", _pull_point, {"id": _pull_id})
+		world.emit_effect(&"ability_failed", caster.get_center(), {"reason": "Not enough earth here"})
+		_clear_state()
+		return
+	magic.pay(cost)
+	rock = Rock.new()
+	rock.build_from_piece(piece)
+	rock.position = piece.center
+	world.spawn(rock, rock.kind)
+	rock.begin_emerging()
+	rock.reset_physics_interpolation()
+	_lift_from = piece.center
+	_lift_to = piece.center + _pull_normal * _lift_height(piece)
+	_lift_time = 0.0
+	state = State.LIFTING
+	world.emit_effect(&"rock_extracted", _pull_point, {
+		"id": _pull_id,
+		"radius": carve.get_surface_radius(),
+		"mass": piece.mass,
+		"material": piece.main_material,
+	})
 
 
-func _finish_pull() -> void:
-	var amount := _pull_amount
-	magic.pay(_cost_for(amount))
-	var radius := _radius_for(amount)
-	var extracted := rock
-	extracted.finish_emerging(_size_for(amount) / data.max_rock_size, _mass_for(amount))
-	_take(extracted)
-	extracted.linear_velocity = _pull_normal * 5.0
-	var mark := GroundMark.new()
-	mark.setup(radius * 1.05, _pull_normal, _rng.randi())
-	world.spawn(mark, GroundMark.KIND)
-	mark.global_position = _pull_point
-	world.emit_effect(&"rock_extracted", _pull_point, {"id": extracted.get_instance_id(), "radius": radius})
+## Raises the chunk out of its hole, shaking a little as it tears free, then takes hold of it.
+func _tick_lifting(secondary: IntentButton, delta: float) -> void:
+	if not is_instance_valid(rock) or rock.is_dissolving():
+		_clear_state()
+		return
+	_lift_time += delta
+	var t := clampf(_lift_time / LIFT_TIME, 0.0, 1.0)
+	var eased := 1.0 - pow(1.0 - t, 3.0)
+	var shake := Vector3(_rng.randf_range(-1.0, 1.0), 0.0, _rng.randf_range(-1.0, 1.0)) * 0.03 * (1.0 - t)
+	rock.global_position = _lift_from.lerp(_lift_to, eased) + shake
+	if secondary.pressed:
+		rock.end_emerging()
+		rock.release(Vector3.ZERO, 0.25)
+		world.emit_effect(&"rock_dropped", rock.global_position, {})
+		_clear_state()
+		return
+	if t >= 1.0:
+		rock.end_emerging()
+		_take(rock)
+		rock.linear_velocity = _pull_normal * 4.0
+
+
+## How far the chunk must rise along the surface normal for its lowest point to clear the
+## surface it came from.
+func _lift_height(piece: TerrainPiece) -> float:
+	var deepest := 0.0
+	for point in piece.hull:
+		deepest = minf(deepest, point.dot(_pull_normal))
+	var surface := (_pull_point - piece.center).dot(_pull_normal)
+	return maxf(surface - deepest, 0.0) + 0.12
 
 #endregion
 
@@ -309,6 +367,7 @@ func _throw(intent: CharacterIntent) -> void:
 	world.emit_effect(&"rock_thrown", from, {"speed": speed, "charge": charge, "radius": rock.get_radius()})
 	_clear_state()
 
+
 ## Where the thrown rock's centre should pass: what the crosshair is on (ignoring the caster
 ## and the held rock, which can sit in the line of sight), backed off by the rock's radius
 ## along the surface so the rock's surface, not its centre, meets the aimed point.
@@ -331,9 +390,9 @@ func _throw_target(intent: CharacterIntent) -> Vector3:
 
 #region Targeting
 
-## Finds what pressing the trigger would do: grab the loose rock under the crosshair, or pull
-## a rock out of extractable ground (under the crosshair, or along the aim when the crosshair
-## is on something else or too far).
+## Finds what pressing the trigger would do: grab the loose rock under the crosshair, or pull a
+## chunk out of the terrain under the crosshair (any surface: floor, walls, cliffs), or out of
+## the ground along the aim when the crosshair is on something else or too far.
 func _update_target(intent: CharacterIntent) -> void:
 	var origin := intent.aim_origin
 	var direction := intent.aim_direction
@@ -346,39 +405,58 @@ func _update_target(intent: CharacterIntent) -> void:
 	if not hit.is_empty():
 		var loose := hit["collider"] as Rock
 		if loose != null and loose.can_be_grabbed_by(caster) and loose.global_position.distance_to(caster.get_center()) <= data.grab_range:
-			_target = {"kind": &"grab", "object": loose, "position": loose.global_position, "radius": loose.get_radius(), "valid": true}
+			var reason := ""
+			if loose.mass > data.max_grab_mass:
+				reason = "Too heavy to lift (%d kg)" % roundi(loose.mass)
+			elif not magic.can_pay(data.grab_cost):
+				reason = "Not enough energy"
+			_target = {"kind": &"grab", "object": loose, "position": loose.global_position, "radius": loose.get_radius(),
+				"mass": loose.mass, "valid": reason == "", "reason": reason}
 			return
+	var terrain := world.terrain
+	if terrain == null:
+		_target = {}
+		return
 	var ground := {}
 	if not hit.is_empty():
 		var hit_position: Vector3 = hit["position"]
-		var hit_normal: Vector3 = hit["normal"]
-		if Surface.is_extractable(hit["collider"]) and hit_normal.y > 0.7 and _flat_distance(hit_position) <= data.extract_range:
-			ground = {"position": hit_position, "normal": hit_normal}
+		if Surface.is_extractable(hit["collider"]) and hit_position.distance_to(caster.get_center()) <= data.extract_range:
+			ground = {"position": hit_position, "normal": hit["normal"]}
 	if ground.is_empty():
 		ground = _ground_along_aim(direction, hit)
 	if ground.is_empty():
 		_target = {}
 		return
 	var point: Vector3 = ground["position"]
+	var normal: Vector3 = ground["normal"]
+	var material := terrain.material_at(point - normal * 0.1)
+	var estimate := {}
 	var reason := ""
-	if _flat_distance(point) < data.min_extract_distance:
+	if _too_close(point):
 		reason = "Too close"
-	elif not _has_room(point):
+	elif material == TerrainMaterials.BEDROCK:
+		reason = "Bedrock is too hard to pull"
+	elif not _has_room(point, normal):
 		reason = "No room here"
-	elif not magic.can_pay(data.min_cost):
-		reason = "Not enough energy"
+	else:
+		estimate = terrain.measure(_carve_at(point, normal, data.min_chunk_radius, PREVIEW_SEED))
+		if float(estimate["volume"]) < data.min_chunk_volume:
+			reason = "Not enough earth here"
+		elif not magic.can_pay(_cost_for(estimate)):
+			reason = "Not enough energy"
 	_target = {
 		"kind": &"extract",
 		"position": point,
-		"normal": ground["normal"],
-		"radius": data.min_rock_size * 0.5,
+		"normal": normal,
+		"radius": _surface_radius_for(0.0),
+		"material": estimate.get("material", material),
 		"valid": reason == "",
 		"reason": reason,
 	}
 
 
-## Extractable ground straight ahead along the aim: just before what the crosshair is on, or
-## at the maximum range. Empty if there is none.
+## Ground straight ahead along the aim: just before what the crosshair is on, or at the maximum
+## range. Empty if there is none.
 func _ground_along_aim(direction: Vector3, hit: Dictionary) -> Dictionary:
 	var flat := Vector3(direction.x, 0.0, direction.z)
 	if flat.length_squared() < 0.0001:
@@ -399,10 +477,16 @@ func _ground_along_aim(direction: Vector3, hit: Dictionary) -> Dictionary:
 	return {"position": down["position"], "normal": normal}
 
 
-## True if nothing (character, structure, object) stands where the rock would come out.
-func _has_room(point: Vector3) -> bool:
+## True when the point is under the caster's feet (pulling it would dig away their footing).
+func _too_close(point: Vector3) -> bool:
+	var feet := caster.global_position
+	return _flat_distance(point) < data.min_extract_distance and point.y > feet.y - 1.5 and point.y < feet.y + 2.0
+
+
+## True if nothing (character, structure, object) stands where the chunk would come out.
+func _has_room(point: Vector3, normal: Vector3) -> bool:
 	var radius := (_room_query.shape as SphereShape3D).radius
-	_room_query.transform = Transform3D(Basis.IDENTITY, point + Vector3.UP * (radius + 0.05))
+	_room_query.transform = Transform3D(Basis.IDENTITY, point + normal * (radius + 0.05))
 	return caster.get_world_3d().direct_space_state.intersect_shape(_room_query, 1).is_empty()
 
 #endregion
@@ -413,22 +497,35 @@ func _clear_state() -> void:
 	_charging = false
 	_charge_time = 0.0
 	_release_requested = false
+	_pull_estimate = {}
 
 
-func _size_for(amount: float) -> float:
-	return lerpf(data.min_rock_size, data.max_rock_size, amount)
+func _carve_for(amount: float, seed_value: int) -> TerrainCarve:
+	return _carve_at(_pull_point, _pull_normal, lerpf(data.min_chunk_radius, data.max_chunk_radius, amount), seed_value)
 
 
-func _radius_for(amount: float) -> float:
-	return _size_for(amount) * 0.5
+func _carve_at(point: Vector3, normal: Vector3, radius: float, seed_value: int) -> TerrainCarve:
+	return TerrainCarve.at_surface(point, normal, radius, seed_value)
 
 
-func _mass_for(amount: float) -> float:
-	return lerpf(data.min_rock_mass, data.max_rock_mass, pow(amount, data.mass_curve))
+## What the current pull would take at `amount` (0..1).
+func _measure(amount: float) -> Dictionary:
+	return world.terrain.measure(_carve_for(amount, _pull_seed))
 
 
-func _cost_for(amount: float) -> float:
-	return lerpf(data.min_cost, data.max_cost, amount)
+func _cost_for(estimate: Dictionary) -> float:
+	return data.pull_base_cost + data.pull_cost_per_kg * float(estimate.get("mass", 0.0))
+
+
+func _surface_radius_for(amount: float) -> float:
+	return lerpf(data.min_chunk_radius, data.max_chunk_radius, amount) * sqrt(1.0 - TerrainCarve.SINK * TerrainCarve.SINK)
+
+
+## "45 kg of soil", for the hint.
+func _describe(estimate: Dictionary) -> String:
+	if estimate.is_empty():
+		return "..."
+	return "%d kg of %s" % [roundi(estimate.get("mass", 0.0)), TerrainMaterials.name_of(estimate.get("material", TerrainMaterials.SOIL))]
 
 
 func _charge_amount() -> float:

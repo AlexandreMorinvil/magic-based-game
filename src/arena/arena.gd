@@ -1,44 +1,60 @@
 @tool
 class_name Arena
 extends Node3D
-## The combat arena, built entirely from code: floor, boundary cliffs, terrain features,
-## lighting and sky. It also builds in the editor (@tool), so the 3D view shows the real arena.
+## The combat arena, built entirely from code: lighting and sky, the terrain, the invisible
+## boundary and the distant scenery. It also builds in the editor (@tool), so the 3D view shows
+## the real arena.
 ##
-## Everything here is static and permanent. Things created during a fight (rocks, walls,
-## extraction marks...) are spawned into World/Spawned instead, so a reset can remove them.
-## Static bodies are tagged with Surface so abilities can tell what they are made of.
-## Characters spawn wherever they are placed in main.tscn; keep the centre and the
-## south side of the arena clear for them.
+## Everything solid in the arena is terrain (a VoxelTerrain): the floor, the cliffs around it,
+## the platform, ramp, steps, cover walls and columns. All of it is matter that earth magic can
+## pull out, dig into and break, and the changes last until reset(). The ground is layered:
+## soil on top, stone under it, and bedrock at the bottom that nothing can remove.
+## Things created during a fight (rocks, pieces that broke off) are spawned into World/Spawned.
+## Characters spawn wherever they are placed in main.tscn; keep the centre and the south side
+## of the arena clear for them.
 
 ## The playable area is a square of 2 x HALF_SIZE metres.
 const HALF_SIZE := 30.0
-## Height of the invisible boundary collision. Taller than the cliffs so nothing escapes.
+## Height of the invisible boundary walls. Taller than the cliffs so nothing escapes.
 const BOUNDARY_HEIGHT := 16.0
 const COMBAT_RING_RADIUS := 13.0
 
-## Seed of the decorative rock layout. Change it for a different look.
+## Distance between terrain grid points (m): smaller is more detailed but slower to rebuild.
+const TERRAIN_SPACING := 1.0 / 3.0
+## The terrain covers x and z from -TERRAIN_EXTENT to TERRAIN_EXTENT, and heights from
+## TERRAIN_BOTTOM to TERRAIN_TOP.
+const TERRAIN_EXTENT := 36.0
+const TERRAIN_BOTTOM := -6.0
+const TERRAIN_TOP := 10.0
+## Height of the arena floor, depth of its soil layer, and the top of the bedrock.
+const FLOOR_LEVEL := 0.0
+const SOIL_DEPTH := 1.4
+const BEDROCK_HEIGHT := -5.4
+
+## Seed of the cliff layout. Change it for a different look.
 @export var layout_seed := 7:
 	set(value):
 		layout_seed = value
 		if is_node_ready():
 			_rebuild()
 
+var terrain: VoxelTerrain
+
 
 func _ready() -> void:
 	_build()
 
 
-## Restores anything a fight changed in the static arena. Nothing yet: everything a fight
-## creates lives in World/Spawned and is removed by World.reset_arena().
+## Restores everything a fight changed in the arena: the terrain goes back to how it was built.
 func reset() -> void:
-	pass
+	if terrain != null:
+		terrain.reset()
 
 
 func _build() -> void:
 	_build_lighting()
-	_build_floor()
+	_build_terrain()
 	_build_boundary()
-	_build_features()
 	_build_scenery()
 
 
@@ -46,6 +62,7 @@ func _rebuild() -> void:
 	for child in get_children():
 		remove_child(child)
 		child.queue_free()
+	terrain = null
 	_build()
 
 
@@ -88,86 +105,279 @@ func _build_lighting() -> void:
 	add_child(sun)
 
 
-func _build_floor() -> void:
-	var extent := HALF_SIZE * 2.0 + 8.0
-	var floor_body := _create_static_body("Floor", Vector3(0.0, -1.0, 0.0), true)
-	_add_box_collision(floor_body, Vector3(extent, 2.0, extent))
-	var plane := PlaneMesh.new()
-	plane.size = Vector2(extent, extent)
-	var floor_material := GameMaterials.ground()
-	floor_material.set_shader_parameter(&"ring_radius", COMBAT_RING_RADIUS)
-	floor_material.set_shader_parameter(&"arena_half_size", HALF_SIZE)
-	_add_mesh(floor_body, plane, floor_material, Vector3(0.0, 1.0, 0.0))
+#region Terrain
+
+func _build_terrain() -> void:
+	var spacing := TERRAIN_SPACING
+	var count := Vector3i(
+		roundi(2.0 * TERRAIN_EXTENT / spacing) + 1,
+		roundi((TERRAIN_TOP - TERRAIN_BOTTOM) / spacing) + 1,
+		roundi(2.0 * TERRAIN_EXTENT / spacing) + 1)
+	# Offset by half a spacing so that flat surfaces at round heights (the floor, the platform,
+	# the steps) fall between grid points rather than on them.
+	var origin := Vector3(-TERRAIN_EXTENT, TERRAIN_BOTTOM, -TERRAIN_EXTENT) - Vector3.ONE * spacing * 0.5
+	var grid := VoxelGrid.new(count, origin, spacing)
+	_fill_ground(grid)
+	_add_cliffs(grid)
+	_add_features(grid)
+
+	var material := GameMaterials.terrain()
+	material.set_shader_parameter(&"ring_radius", COMBAT_RING_RADIUS)
+	material.set_shader_parameter(&"arena_half_size", HALF_SIZE)
+	material.set_shader_parameter(&"floor_level", FLOOR_LEVEL)
+	terrain = VoxelTerrain.new()
+	terrain.name = "Terrain"
+	add_child(terrain)
+	terrain.setup(grid, BEDROCK_HEIGHT)
 
 
-## Invisible collision walls plus a ring of rough rock blocks merged into one mesh.
-func _build_boundary() -> void:
+## The ground under the whole arena: soil, then stone, then bedrock. Filled a layer at a time.
+func _fill_ground(grid: VoxelGrid) -> void:
+	var layer_size := grid.size.x * grid.size.z
+	var layer_density := PackedFloat32Array()
+	layer_density.resize(layer_size)
+	var layer_material := PackedByteArray()
+	layer_material.resize(layer_size)
+	var density := PackedFloat32Array()
+	var material := PackedByteArray()
+	for y in grid.size.y:
+		var height := grid.origin.y + y * grid.spacing
+		layer_density.fill(clampf(FLOOR_LEVEL - height, -grid.spacing, grid.spacing))
+		var kind := TerrainMaterials.SOIL
+		if height < BEDROCK_HEIGHT:
+			kind = TerrainMaterials.BEDROCK
+		elif height < FLOOR_LEVEL - SOIL_DEPTH:
+			kind = TerrainMaterials.STONE
+		layer_material.fill(kind)
+		density.append_array(layer_density)
+		material.append_array(layer_material)
+	grid.density = density
+	grid.material = material
+
+
+## Terrain to move around, take cover behind and gain height on. Everything goes down into the
+## ground a little, so it is joined to it.
+func _add_features(grid: VoxelGrid) -> void:
+	var stone := TerrainMaterials.CUT_STONE
+	# Raised platform (2 m, too high to jump onto) with a ramp up its east side.
+	_add_box(grid, Vector3(-17.0, 0.5, -15.0), Vector3(10.0, 3.0, 10.0), 0.0, stone)
+	_add_ramp(grid, Vector3(-5.0, FLOOR_LEVEL, -15.0), Vector3(-12.0, 2.0, -15.0), 5.0, stone)
+	# Steps of 0.6, 1.2, 1.8 and 2.4 m to practise jumping.
+	for i in 4:
+		var top := 0.6 * float(i + 1)
+		_add_box(grid, Vector3(9.0 + 3.0 * i, (top - 1.0) * 0.5, -16.0), Vector3(2.2, top + 1.0, 2.2), 0.0, stone)
+	# Low cover walls on both sides of the combat ring.
+	_add_box(grid, Vector3(-11.0, 0.3, 5.0), Vector3(4.0, 1.6, 1.0), deg_to_rad(20.0), stone)
+	_add_box(grid, Vector3(11.0, 0.3, 5.0), Vector3(4.0, 1.6, 1.0), deg_to_rad(-20.0), stone)
+	# Tall columns: landmarks and full cover.
+	_add_column(grid, Vector3(-21.0, FLOOR_LEVEL, 11.0), 1.1, 6.0, stone)
+	_add_column(grid, Vector3(21.0, FLOOR_LEVEL, 11.0), 1.1, 6.0, stone)
+
+
+## A box of `box_size` centred on `center`, turned by `yaw` around the vertical.
+func _add_box(grid: VoxelGrid, center: Vector3, box_size: Vector3, yaw: float, material_id: int) -> void:
+	var half := box_size * 0.5
+	var to_local := Basis(Vector3.UP, yaw).inverse()
+	var reach := Vector3.ONE * (half.length() + grid.spacing)
+	grid.stamp(AABB(center - reach, reach * 2.0), func(at: Vector3) -> float:
+		return -_box_distance(to_local * (at - center), half), material_id)
+
+
+## A solid wedge whose top slopes from `low` up to `high`, `width` metres wide.
+func _add_ramp(grid: VoxelGrid, low: Vector3, high: Vector3, width: float, material_id: int) -> void:
+	var run := Vector3(high.x - low.x, 0.0, high.z - low.z)
+	var length := run.length()
+	var along := run / length
+	var side := Vector3(-along.z, 0.0, along.x)
+	var slope := (high.y - low.y) / length
+	var slope_scale := 1.0 / sqrt(1.0 + slope * slope)
+	var bottom := FLOOR_LEVEL - 1.0
+	var reach := Vector3(length, high.y - bottom, width) + Vector3.ONE * 2.0
+	grid.stamp(AABB((low + high) * 0.5 - reach * 0.5, reach), func(at: Vector3) -> float:
+		var offset := at - low
+		var distance_along := offset.dot(along)
+		var under_top := (low.y + distance_along * slope - at.y) * slope_scale
+		var within_run := minf(distance_along + 0.5, length + 0.4 - distance_along)
+		var within_width := width * 0.5 - absf(offset.dot(side))
+		return minf(minf(under_top, within_run), minf(within_width, at.y - bottom)), material_id)
+
+
+## A slightly tapering round column standing on `base`.
+func _add_column(grid: VoxelGrid, base: Vector3, radius: float, height: float, material_id: int) -> void:
+	var reach := Vector3(radius + 1.0, 0.0, radius + 1.0)
+	var bounds := AABB(base - reach + Vector3.DOWN * 1.5, reach * 2.0 + Vector3.UP * (height + 2.5))
+	grid.stamp(bounds, func(at: Vector3) -> float:
+		var above_base := at.y - base.y
+		var r := lerpf(radius, radius * 0.88, clampf(above_base / height, 0.0, 1.0))
+		var radial := Vector2(at.x - base.x, at.z - base.z).length() - r
+		var vertical := absf(above_base - (height - 1.0) * 0.5) - (height + 1.0) * 0.5
+		return -(minf(maxf(radial, vertical), 0.0) + Vector2(maxf(radial, 0.0), maxf(vertical, 0.0)).length()), material_id)
+
+
+static func _box_distance(local: Vector3, half: Vector3) -> float:
+	var q := local.abs() - half
+	return Vector3(maxf(q.x, 0.0), maxf(q.y, 0.0), maxf(q.z, 0.0)).length() + minf(maxf(q.x, maxf(q.y, q.z)), 0.0)
+
+
+## The ring of cliffs around the arena: rough blocks of rock of different heights, leaning back
+## a little. Built a vertical line of points at a time, which is much faster than shape by shape.
+func _add_cliffs(grid: VoxelGrid) -> void:
+	var blocks := _cliff_blocks()
+	var centers := PackedVector2Array()
+	var alongs := PackedVector2Array()
+	var outs := PackedVector2Array()
+	var halves := PackedVector2Array()
+	var block_tops := PackedFloat32Array()
+	for block in blocks:
+		centers.append(block["center"])
+		alongs.append(block["along"])
+		outs.append(block["out"])
+		halves.append(block["half"])
+		block_tops.append(block["top"])
+	# Which blocks reach into each 4 m square of the map.
+	const CELL := 4.0
+	var cells_per_side := ceili(2.0 * TERRAIN_EXTENT / CELL) + 1
+	var index: Array[PackedInt32Array] = []
+	index.resize(cells_per_side * cells_per_side)
+	for b in blocks.size():
+		var center := centers[b]
+		var reach := halves[b].length() + 1.0
+		var low := Vector2i(((center - Vector2.ONE * reach + Vector2.ONE * TERRAIN_EXTENT) / CELL).floor())
+		var high := Vector2i(((center + Vector2.ONE * reach + Vector2.ONE * TERRAIN_EXTENT) / CELL).floor())
+		for cz in range(maxi(low.y, 0), mini(high.y, cells_per_side - 1) + 1):
+			for cx in range(maxi(low.x, 0), mini(high.x, cells_per_side - 1) + 1):
+				var list := index[cz * cells_per_side + cx]
+				list.append(b)
+				index[cz * cells_per_side + cx] = list
+
+	var noise := FastNoiseLite.new()
+	noise.seed = layout_seed
+	noise.frequency = 0.3
+	noise.fractal_octaves = 2
+	var spacing := grid.spacing
+	var d := grid.density
+	var m := grid.material
+	var lean := 0.06
+	var first_y := maxi(ceili((FLOOR_LEVEL - 0.6 - grid.origin.y) / spacing), 0)
+	var insides := PackedFloat32Array()
+	var tops := PackedFloat32Array()
+	for z in grid.size.z:
+		var wz := grid.origin.z + z * spacing
+		for x in grid.size.x:
+			var wx := grid.origin.x + x * spacing
+			var cell := Vector2i(floori((wx + TERRAIN_EXTENT) / CELL), floori((wz + TERRAIN_EXTENT) / CELL))
+			if cell.x < 0 or cell.y < 0 or cell.x >= cells_per_side or cell.y >= cells_per_side:
+				continue
+			var nearby: PackedInt32Array = index[cell.y * cells_per_side + cell.x]
+			if nearby.is_empty():
+				continue
+			insides.clear()
+			tops.clear()
+			var highest := -INF
+			for b in nearby:
+				var offset := Vector2(wx, wz) - centers[b]
+				var q := Vector2(absf(offset.dot(alongs[b])), absf(offset.dot(outs[b]))) - halves[b]
+				var outside := Vector2(maxf(q.x, 0.0), maxf(q.y, 0.0)).length() + minf(maxf(q.x, q.y), 0.0)
+				if outside > spacing * 2.0:
+					continue
+				insides.append(-outside)
+				tops.append(block_tops[b])
+				highest = maxf(highest, block_tops[b])
+			if insides.is_empty():
+				continue
+			var last_y := mini(ceili((highest + 1.0 - grid.origin.y) / spacing), grid.size.y - 1)
+			for y in range(first_y, last_y + 1):
+				var wy := grid.origin.y + y * spacing
+				var value := -INF
+				for k in insides.size():
+					value = maxf(value, minf(insides[k] - lean * maxf(wy, 0.0), tops[k] - wy))
+				if absf(value) < spacing * 2.0:
+					value += noise.get_noise_3d(wx, wy, wz) * 0.45
+				value = clampf(value, -spacing, spacing)
+				var i := (y * grid.size.z + z) * grid.size.x + x
+				if value > d[i]:
+					d[i] = value
+					m[i] = TerrainMaterials.CLIFF
+
+
+## The cliff blocks: 11 along each side and a big one in each corner. Each is a footprint
+## (centre, axes, half size) and a top height.
+func _cliff_blocks() -> Array[Dictionary]:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = layout_seed
-	var cliffs := SurfaceTool.new()
-	cliffs.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var rock_index := 0
-	var sides := {"North": Vector3.FORWARD, "East": Vector3.RIGHT, "South": Vector3.BACK, "West": Vector3.LEFT}
-	for side_name: String in sides:
-		var outward: Vector3 = sides[side_name]
-		var along := outward.cross(Vector3.UP)
-		var span := HALF_SIZE * 2.0 + 8.0
-		var wall_size := Vector3(span, BOUNDARY_HEIGHT, 4.0) if absf(outward.z) > 0.5 else Vector3(4.0, BOUNDARY_HEIGHT, span)
-		var wall_center := outward * (HALF_SIZE + 2.0) + Vector3.UP * (BOUNDARY_HEIGHT * 0.5 - 1.0)
-		var wall := _create_static_body("Boundary" + side_name, wall_center, false)
-		_add_box_collision(wall, wall_size)
-
+	var blocks: Array[Dictionary] = []
+	for outward: Vector2 in [Vector2(0.0, -1.0), Vector2(1.0, 0.0), Vector2(0.0, 1.0), Vector2(-1.0, 0.0)]:
+		var along := Vector2(-outward.y, outward.x)
 		var segments := 11
 		for i in segments:
 			var t := lerpf(-HALF_SIZE - 3.0, HALF_SIZE + 3.0, (float(i) + 0.5) / float(segments))
-			var block_size := Vector3(rng.randf_range(6.5, 8.5), rng.randf_range(5.5, 9.0), rng.randf_range(4.0, 6.0))
-			var block_center := along * t + outward * (HALF_SIZE + block_size.z * 0.5 + 0.1) + Vector3.UP * (block_size.y * 0.5 - 0.6)
-			var block_basis := Basis(along, Vector3.UP, -outward)
-			block_basis = block_basis.rotated(Vector3.UP, rng.randf_range(-0.12, 0.12))
-			block_basis = block_basis.rotated(along, rng.randf_range(-0.06, 0.06))
-			RockMesh.append(cliffs, Transform3D(block_basis, block_center), block_size, layout_seed * 100 + rock_index, 0.12)
-			rock_index += 1
-
+			var width := rng.randf_range(6.5, 8.5)
+			var depth := rng.randf_range(4.5, 6.0)
+			var yaw := rng.randf_range(-0.1, 0.1)
+			blocks.append({
+				"center": along * t + outward * (HALF_SIZE + rng.randf_range(0.1, 0.7) + depth * 0.5),
+				"along": along.rotated(yaw),
+				"out": outward.rotated(yaw),
+				"half": Vector2(width, depth) * 0.5,
+				"top": rng.randf_range(5.0, 8.5),
+			})
 	for corner: Vector2 in [Vector2(1.0, 1.0), Vector2(1.0, -1.0), Vector2(-1.0, 1.0), Vector2(-1.0, -1.0)]:
-		var corner_size := Vector3(rng.randf_range(8.0, 10.0), rng.randf_range(8.0, 11.0), rng.randf_range(8.0, 10.0))
-		var corner_center := Vector3(corner.x * (HALF_SIZE + 2.5), corner_size.y * 0.5 - 0.8, corner.y * (HALF_SIZE + 2.5))
-		RockMesh.append(cliffs, Transform3D(Basis(Vector3.UP, rng.randf() * TAU), corner_center), corner_size, layout_seed * 100 + rock_index, 0.14)
-		rock_index += 1
+		var yaw := rng.randf() * TAU
+		blocks.append({
+			"center": corner * (HALF_SIZE + 2.5),
+			"along": Vector2.RIGHT.rotated(yaw),
+			"out": Vector2.DOWN.rotated(yaw),
+			"half": Vector2.ONE * rng.randf_range(4.0, 5.0),
+			"top": rng.randf_range(7.5, 9.3),
+		})
+	return blocks
 
-	var cliff_instance := MeshInstance3D.new()
-	cliff_instance.name = "Cliffs"
-	cliff_instance.mesh = cliffs.commit()
-	cliff_instance.material_override = GameMaterials.cliff()
-	add_child(cliff_instance)
+#endregion
+
+## Invisible walls at the edge of the playable area. They are on their own physics layer:
+## they stop characters, objects and the camera, but the crosshair passes through them, so the
+## cliff faces behind them can still be targeted.
+func _build_boundary() -> void:
+	var sides := {"North": Vector3.FORWARD, "East": Vector3.RIGHT, "South": Vector3.BACK, "West": Vector3.LEFT}
+	for side_name: String in sides:
+		var outward: Vector3 = sides[side_name]
+		var span := HALF_SIZE * 2.0 + 8.0
+		var wall_size := Vector3(span, BOUNDARY_HEIGHT, 4.0) if absf(outward.z) > 0.5 else Vector3(4.0, BOUNDARY_HEIGHT, span)
+		var wall := StaticBody3D.new()
+		wall.name = "Boundary" + side_name
+		wall.collision_layer = PhysicsLayers.BOUNDARY
+		wall.collision_mask = 0
+		wall.position = outward * (HALF_SIZE + 2.0) + Vector3.UP * (BOUNDARY_HEIGHT * 0.5 - 1.0)
+		var box := BoxShape3D.new()
+		box.size = wall_size
+		var collision := CollisionShape3D.new()
+		collision.shape = box
+		wall.add_child(collision)
+		add_child(wall)
 
 
-## Terrain to move around, take cover behind and gain height on.
-func _build_features() -> void:
-	var stone := GameMaterials.cut_stone()
-	# Raised platform (2 m, too high to jump onto) with a ramp on its east side.
-	_add_block("Platform", Vector3(-17.0, 1.0, -15.0), Vector3(10.0, 2.0, 10.0), stone, true)
-	_add_ramp("PlatformRamp", Vector3(-5.0, 0.0, -15.0), Vector3(-12.0, 2.0, -15.0), 5.0, stone)
-	# Steps of 0.6, 1.2, 1.8 and 2.4 m to practise jumping.
-	for i in 4:
-		var step_height := 0.6 * float(i + 1)
-		_add_block("Step%d" % (i + 1), Vector3(9.0 + 3.0 * i, step_height * 0.5, -16.0), Vector3(2.2, step_height, 2.2), stone, true)
-	# Low cover walls on both sides of the combat ring.
-	_add_block("CoverWest", Vector3(-11.0, 0.55, 5.0), Vector3(4.0, 1.1, 1.0), stone, false, deg_to_rad(20.0))
-	_add_block("CoverEast", Vector3(11.0, 0.55, 5.0), Vector3(4.0, 1.1, 1.0), stone, false, deg_to_rad(-20.0))
-	# Tall columns: landmarks and full cover.
-	_add_column("ColumnWest", Vector3(-21.0, 0.0, 11.0), 1.1, 6.0, stone)
-	_add_column("ColumnEast", Vector3(21.0, 0.0, 11.0), 1.1, 6.0, stone)
-
-
-## Distant mesas and the ground outside the arena (visual only).
+## Distant mesas and the ground outside the arena: backdrop only, far out of reach.
 func _build_scenery() -> void:
+	# The outside ground is a frame around the terrain, not a plane under it: holes dug in the
+	# terrain must show the ground's insides, not a backdrop.
+	var outer_size := 450.0
+	var inner_size := TERRAIN_EXTENT - 0.5
+	var height := FLOOR_LEVEL - 0.3
+	var frame := SurfaceTool.new()
+	frame.begin(Mesh.PRIMITIVE_TRIANGLES)
+	frame.set_normal(Vector3.UP)
+	for side in 4:
+		var turn := Basis(Vector3.UP, side * PI * 0.5)
+		# A strip from the terrain's edge out to the horizon, wide enough to meet the next strip.
+		var corners := [
+			Vector3(-outer_size, height, -outer_size), Vector3(outer_size, height, -outer_size),
+			Vector3(inner_size, height, -inner_size), Vector3(-inner_size, height, -inner_size)]
+		for k: int in [0, 1, 2, 0, 2, 3]:
+			frame.add_vertex(turn * (corners[k] as Vector3))
 	var outer := MeshInstance3D.new()
 	outer.name = "OuterGround"
-	var outer_plane := PlaneMesh.new()
-	outer_plane.size = Vector2(900.0, 900.0)
-	outer.mesh = outer_plane
+	outer.mesh = frame.commit()
 	outer.material_override = GameMaterials.outer_ground()
-	outer.position = Vector3(0.0, -0.3, 0.0)
 	outer.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(outer)
 
@@ -188,75 +398,3 @@ func _build_scenery() -> void:
 	mesa_instance.material_override = GameMaterials.distant_rock()
 	mesa_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mesa_instance)
-
-
-func _create_static_body(body_name: String, at: Vector3, extractable: bool) -> StaticBody3D:
-	var body := StaticBody3D.new()
-	body.name = body_name
-	body.collision_layer = PhysicsLayers.WORLD
-	body.collision_mask = 0
-	body.position = at
-	Surface.tag(body, Surface.EARTH, extractable)
-	add_child(body)
-	return body
-
-
-func _add_box_collision(body: Node3D, box_size: Vector3) -> void:
-	var box := BoxShape3D.new()
-	box.size = box_size
-	var collision := CollisionShape3D.new()
-	collision.shape = box
-	body.add_child(collision)
-
-
-func _add_mesh(parent: Node3D, mesh: Mesh, material: Material, offset := Vector3.ZERO) -> MeshInstance3D:
-	var instance := MeshInstance3D.new()
-	instance.mesh = mesh
-	instance.material_override = material
-	instance.position = offset
-	parent.add_child(instance)
-	return instance
-
-
-func _add_block(block_name: String, center: Vector3, block_size: Vector3, material: Material, extractable: bool, yaw := 0.0) -> void:
-	var body := _create_static_body(block_name, center, extractable)
-	body.rotation.y = yaw
-	_add_box_collision(body, block_size)
-	var mesh := BoxMesh.new()
-	mesh.size = block_size
-	_add_mesh(body, mesh, material)
-
-
-## A sloped slab whose top surface goes from `low` to `high`.
-func _add_ramp(ramp_name: String, low: Vector3, high: Vector3, width: float, material: Material) -> void:
-	var thickness := 0.6
-	var along := (high - low).normalized()
-	var side := along.cross(Vector3.UP).normalized()
-	var up := side.cross(along).normalized()
-	if up.y < 0.0:
-		up = -up
-		side = -side
-	var slab_size := Vector3(low.distance_to(high), thickness, width)
-	var body := _create_static_body(ramp_name, (low + high) * 0.5 - up * thickness * 0.5, true)
-	body.basis = Basis(along, up, side)
-	_add_box_collision(body, slab_size)
-	var mesh := BoxMesh.new()
-	mesh.size = slab_size
-	_add_mesh(body, mesh, material)
-
-
-func _add_column(column_name: String, base: Vector3, radius: float, height: float, material: Material) -> void:
-	var body := _create_static_body(column_name, base + Vector3.UP * height * 0.5, false)
-	var cylinder := CylinderShape3D.new()
-	cylinder.radius = radius
-	cylinder.height = height
-	var collision := CollisionShape3D.new()
-	collision.shape = cylinder
-	body.add_child(collision)
-	var mesh := CylinderMesh.new()
-	mesh.top_radius = radius * 0.88
-	mesh.bottom_radius = radius
-	mesh.height = height
-	mesh.radial_segments = 10
-	mesh.rings = 1
-	_add_mesh(body, mesh, material)

@@ -1,8 +1,11 @@
 # Elemental Combat Game
 
 A 3D elemental combat game made with **Godot 4.5.1** (GDScript, Compatibility renderer, runs on
-desktop and in the browser). Players fight by physically manipulating elements: pulling rock out of
-the ground, holding it, moving it and launching it.
+desktop and in the browser). Players fight by physically manipulating elements: tearing chunks of
+earth out of the ground, holding them, moving them and launching them.
+
+The arena is made of matter, not props: the floor, the cliffs, the platform, the columns, everything
+solid can be dug into, pulled apart and broken, and every change stays until the arena is reset.
 
 - Long-term vision: [`docs/game_design.md`](docs/game_design.md)
 - Current milestone brief: [`docs/milestone_1.md`](docs/milestone_1.md)
@@ -10,12 +13,13 @@ the ground, holding it, moving it and launching it.
 
 ## Status
 
-**Milestone 1 (earth combat prototype), Stage 2 of 3 done.**
+**Milestone 1 (earth combat prototype), Stage 2 of 3 done, plus the terrain step.**
 
 | Stage | Content | State |
 | --- | --- | --- |
 | 1. Foundation | Project setup, arena, third-person controller, camera, reset key | Done |
 | 2. First ability | Magic and ability system, rock extraction and manipulation, training dummy | Done |
+| Terrain | The whole arena is matter: real holes, digging down to bedrock, chunks from any surface, collapse, nothing vanishes | Done |
 | 3. Complete milestone | Earth wall, pillar, turret mode, HUD and feedback polish, sound hooks, web export | Next |
 
 ## Running the game
@@ -40,7 +44,7 @@ use physical key positions, so they stay in the same place on AZERTY and other l
 | Run (hold) | Shift |
 | Jump (hold for a higher jump, tap for a hop) | Space |
 | Look and aim | Mouse |
-| **Rock: pull one out of the ground** (hold; the longer you hold, the bigger it gets) | Left mouse |
+| **Rock: tear a chunk of earth out** of the floor, a wall, a cliff, a column... (hold; the longer you hold, the bigger it gets) | Left mouse |
 | **Rock: throw** (click; hold first to charge a faster throw) | Left mouse |
 | **Rock: grab a loose rock** (aim at it and click, even mid-air) | Left mouse |
 | **Rock: drop it / cancel a pull** | Right mouse |
@@ -55,7 +59,7 @@ use physical key positions, so they stay in the same place on AZERTY and other l
 
 ### Movement and camera (Stage 1)
 
-- **Movement:** walk (5.5 m/s), run with Shift (9 m/s), stop, change direction. The 2 m floor tiles help judge speed.
+- **Movement:** walk (5.5 m/s), run with Shift (9 m/s), stop, change direction. The 2 m grid painted on the floor helps judge speed.
 - **Jumping:** hold Space for a full jump (~1.5 m) or tap it for a short hop. Jumps still work just after
   walking off a ledge, and a jump pressed slightly before landing triggers on landing.
 - **Terrain:** walk up the ramp onto the 2 m platform (north-west); jump up the steps of 0.6, 1.2, 1.8 and
@@ -67,11 +71,12 @@ use physical key positions, so they stay in the same place on AZERTY and other l
 
 ### Rock extraction and manipulation (Stage 2)
 
-1. **Pull a rock out.** Aim at the floor: an orange ring marks where the rock will come from (red with a
-   reason such as "Too close" when it can't). Hold the left mouse button: the rock rises out of the ground,
-   growing while you hold (the arc around the crosshair shows how much), and you raise your arms. Release:
-   it breaks free and floats to you, leaving a hollow in the ground. A quick click gives a small 10 kg rock;
-   about a second gives a 140 kg boulder that costs more energy, follows your aim slowly and slows you down.
+1. **Tear a chunk out.** Aim at the floor: an orange ring marks the earth you will take (red with a
+   reason such as "Too close" when you can't). Hold the left mouse button: the ring grows while you hold
+   (the arc around the crosshair shows how much, the hint how many kilograms) and you raise your arms.
+   Release: that chunk of the floor is torn out, rises from its hole and floats to you. A quick click gives
+   a small chunk of about 10 kg; about a second gives a 140 kg block that costs more energy, follows your
+   aim slowly and slows you down. The chunk is the floor itself: its top still carries the painted grid.
 2. **Move it.** Look around: the rock follows your aim. The mouse wheel pushes it away or pulls it closer.
    You can walk, run and jump while holding it. It is a physical object: it bumps into walls and the dummy
    (swing it into the dummy for a light hit).
@@ -86,17 +91,41 @@ use physical key positions, so they stay in the same place on AZERTY and other l
    flying. Right-click drops the rock you hold.
 6. **Energy** (orange bar under health) pays for pulling rocks, grabbing them and charged throws; it
    regenerates after a short pause.
-7. **Reset** with R: removes rocks and hollows, and puts you and the dummy back at full health.
+7. **Reset** with R: removes the rocks, restores the terrain, and puts you and the dummy back at full health.
 
-Up to 20 rocks exist at once (the oldest crumbles away first) and loose rocks dissolve after resting for
-90 seconds. This keeps the physics cheap in the browser.
+### The arena is matter (terrain step)
+
+1. **Real holes.** Look into the hole a chunk left: it has the chunk's shape and goes as deep as the chunk
+   did. Walk into it; throw rocks into it. Holes stay until you reset.
+2. **Dig.** Stand at the edge of a hole and pull again from its bottom: it gets deeper. The top 1.4 m is
+   brown soil; below it is grey stone, which is heavier (the hint shows more kilograms for the same
+   size). At 5.4 m you reach dark bedrock: "Bedrock is too hard to pull".
+3. **You get what is there.** The chunk is the matter the gripped region really holds. Pull from the edge
+   of a hole, the top of a thin cover wall or the corner of a step and you get less, so a lighter rock.
+   Where there is too little, the hint says "Not enough earth here".
+4. **Any surface.** Pull chunks out of the platform's side, the steps, the ramp, the cover walls, the
+   columns and the cliff faces (the invisible boundary doesn't block the crosshair). They come out towards
+   you and keep their material: cut stone, reddish cliff rock.
+5. **Collapse.** Take enough out of the base of a column (pull chunks from all around it, near the floor)
+   and the part above has nothing holding it up: it breaks off as one rock and topples, and can crush the
+   dummy. At almost two tonnes it is too heavy to lift ("Too heavy to lift"). Cut under a cover wall and it
+   drops the same way.
+6. **Nothing vanishes.** Rocks stay where they land. Beyond 20 rocks, the oldest one lying still settles
+   back into the ground where it lies (a puff of dust, then a mound you can dig again), so the matter is
+   never lost. Only crumbs of less than 15 litres turn to dust.
 
 ## Tuning
 
 Most values are exported, so they can be changed in the Inspector:
 
-- **Rock ability:** open `data/magic/earth/rock_manipulation.tres` for range, pull time, rock sizes and masses,
-  energy costs, hold distance and force, throw energy, speeds and charge.
+- **Rock ability:** open `data/magic/earth/rock_manipulation.tres` for range, pull time, the size of the region
+  gripped by a quick and a full pull, the minimum chunk, energy costs (base and per kg), the heaviest rock you
+  can lift, hold distance and force, throw energy, speeds and charge.
+- **Terrain layout and depth:** constants at the top of `src/arena/arena.gd` (grid spacing, floor level, soil
+  depth, bedrock height, extent). The shapes of the platform, steps, columns and cliffs are built in the same
+  file.
+- **Materials:** colours and mass per cubic metre of soil, stone, cut stone, cliff rock and bedrock in
+  `src/terrain/terrain_materials.gd`.
 - **Element and energy:** `data/magic/earth/earth.tres` lists the earth abilities; the `Magic` node in
   `scenes/characters/player.tscn` has the energy pool and regeneration.
 - **Impacts:** damage per momentum, knockback share and minimum impact speed are on `PhysicalObject`
@@ -109,9 +138,11 @@ Most values are exported, so they can be changed in the Inspector:
 ## Automated smoke test
 
 `tests/smoke_test.gd` runs the real game with simulated input and checks movement, jumping, mouse look,
-damage, respawn, reset, terrain, camera collision, and the rock ability against the dummy: extraction and its
-mark, rock sizes, the wheel, throw accuracy, knockback versus mass and speed, grabbing, dropping, energy,
-object limits and the dummy's respawn (60 checks):
+damage, respawn, reset, terrain features, camera collision, the rock ability against the dummy (extraction,
+rock sizes, the wheel, throw accuracy, knockback versus mass and speed, grabbing, dropping, energy, object
+limits, the dummy's respawn) and the terrain itself: a real hole whose volume and mass match the chunk,
+digging deeper into stone, bedrock, chunks from a column and a cliff face, a column collapsing, a rock
+settling back into the ground, and the reset restoring everything (75 checks):
 
 ```bash
 godot --headless --path . --script tests/smoke_test.gd
@@ -145,20 +176,24 @@ scenes/
   characters/training_dummy.tscn
 data/magic/earth/              earth.tres (element), rock_manipulation.tres (ability tuning)
 src/
-  core/                        main.gd (pause, mouse capture, keys), world.gd (spawning, limits, reset,
-                               effect events), game_actions.gd, physics_layers.gd, hit.gd, surface.gd, ballistics.gd
-  arena/arena.gd               Builds the arena: floor, cliffs, platform, ramp, steps, cover, sky and sun
+  core/                        main.gd (pause, mouse capture, keys), world.gd (spawning, limits, settling,
+                               reset, effect events), game_actions.gd, physics_layers.gd, hit.gd, surface.gd,
+                               ballistics.gd
+  arena/arena.gd               Builds the arena: the terrain's layout (floor layers, cliffs, platform, ramp,
+                               steps, cover, columns), the invisible boundary, sky, sun and backdrop
+  terrain/                     voxel_terrain.gd (chunks, extract, collapse, deposit, reset), voxel_grid.gd,
+                               surface_nets.gd (meshing), terrain_carve.gd, terrain_piece.gd, terrain_materials.gd
   characters/                  game_character.gd (movement, health, knockback), character_intent.gd,
                                intent_button.gd, character_controller.gd, player_input.gd, character_visual.gd,
                                training_dummy_controller.gd, training_dummy_visual.gd
   magic/                       magic_system.gd, ability.gd, ability_definition.gd (generic magic contract)
     elemental/                 elemental_magic.gd, element_definition.gd
       earth/                   rock_manipulation_ability.gd, rock_manipulation_definition.gd
-  objects/                     physical_object.gd (holdable, throwable, impacts), rock.gd, ground_mark.gd
+  objects/                     physical_object.gd (holdable, throwable, impacts), rock.gd
   camera/camera_rig.gd         Third-person orbit camera, wall collision, aim ray
   ui/                          hud.gd (bars, abilities, hints, controls, pause screen), crosshair.gd
   visuals/                     vfx.gd, target_marker.gd, health_bar_3d.gd, rock_mesh.gd, game_materials.gd
-assets/shaders/                ground, stone, highlight and health bar shaders
+assets/shaders/                terrain, stone, highlight and health bar shaders
 tests/smoke_test.gd            Automated checks (not included in exports)
 docs/                          Design vision, milestone brief, architecture
 ```
@@ -170,6 +205,17 @@ are configured by data; and shared `PhysicalObject` / `Hit` / `World` types let 
 ## Known limitations
 
 - Placeholder art only (primitive shapes, procedural stone). No sound yet: sound hooks come in Stage 3.
+- The terrain has a resolution of 1/3 m: small chunks leave rough, roundish holes, and a rock that settles
+  back into the ground becomes a softer mound than the rock was.
+- You can dig a pit deeper than you can jump out of (1.5 m), and you can't pull from right under your feet,
+  so once at the bottom you are stuck until you press R. Raising earth (pillars, Stage 3) will fix this.
+- Tearing out a chunk does about 15 ms of work on the frame you release (more in a browser): a small hitch.
+  Building the terrain adds about half a second to start-up on desktop.
+- The web export hasn't been re-tested since the terrain was added. The terrain uses about 70 MB of memory
+  (measured on desktop), mostly its grid, the copy kept for the reset, and its collision shapes.
+- You can dig into the cliffs but not walk into them: the invisible boundary stays at the arena's edge.
+- A rock lying on another rock (rather than on the ground) can't settle; past the limit it crumbles instead.
+- The distant mesas and the plain outside the cliffs are backdrop, out of reach.
 - When the player backs into a wall, the camera moves close and the character can fill much of the screen.
 - The boundary collision is a flat invisible wall, so characters can overlap rock bumps on the cliffs slightly.
 - Your own thrown rock can hurt you if it bounces back after its first third of a second of flight.

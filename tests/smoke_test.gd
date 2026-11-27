@@ -1,7 +1,9 @@
 extends SceneTree
 ## Automated smoke test. It loads the real main scene, drives it with simulated Input Map
 ## actions and mouse motion, and checks movement numbers, jumping, camera, damage, respawn,
-## the arena reset, and rock extraction / manipulation against the training dummy.
+## the arena reset, the terrain (real holes, matter that adds up, digging down to bedrock,
+## pulling from walls and cliffs, collapse, rocks settling back), and rock extraction and
+## manipulation against the training dummy.
 ## Prints one PASS/FAIL line per check.
 ##
 ## Run from the project folder (exit code 0 = all checks passed):
@@ -16,9 +18,12 @@ var rig: CameraRig
 var hud: Hud
 var magic: ElementalMagic
 var rock_ability: RockManipulationAbility
+var terrain: VoxelTerrain
 var home := Vector3.ZERO
 var failures := 0
 var shots_dir := ""
+## Where the digging test digs (open floor, away from everything).
+const DIG_SPOT := Vector3(-4.0, 0.0, 9.0)
 
 
 func _initialize() -> void:
@@ -39,6 +44,7 @@ func _run() -> void:
 	hud = main.hud
 	magic = player.magic as ElementalMagic
 	rock_ability = magic.abilities[0] as RockManipulationAbility
+	terrain = main.world.terrain
 	home = player.spawn_position
 	await _test_flow()
 	await _test_walk_and_run()
@@ -53,6 +59,10 @@ func _run() -> void:
 	await _test_rock_throw_accuracy()
 	await _test_rock_hits_dummy()
 	await _test_grab_drop_energy()
+	await _test_digging()
+	await _test_walls_and_cliffs()
+	await _test_collapse()
+	await _test_settling()
 	await _test_limits_and_reset()
 	await _test_hud_and_pause()
 	print("DONE failures=", failures)
@@ -239,21 +249,27 @@ func _test_rock_extraction() -> void:
 	_check("aiming at the floor gives a valid extraction target", preview.get("kind") == &"extract" and preview.get("valid", false) and preview_at.distance_to(ground_point) < 0.6, "target %s" % preview_at)
 	await _shot("09_target_marker.png")
 	var energy_before := magic.energy
-	var marks_before: int = main.world.count_objects(&"mark")
+	var surface_before := terrain.get_surface_height(preview_at.x, preview_at.z)
+	var around := AABB(preview_at - Vector3(2.0, 3.0, 2.0), Vector3(4.0, 3.5, 4.0))
+	var volume_before := terrain.measure_volume(around)
 	Input.action_press(&"ability_primary")
 	await _frames(1)
 	Input.action_release(&"ability_primary")
 	await _frames(1)
-	_check("a click starts pulling a rock out", rock_ability.state == RockManipulationAbility.State.PULLING and main.world.count_objects(&"rock") == 1)
+	_check("a click grips the earth and tears a chunk out", rock_ability.state != RockManipulationAbility.State.IDLE)
 	await _frames(30)
-	_check("the rock breaks free and is held", rock_ability.state == RockManipulationAbility.State.HOLDING and rock_ability.rock != null and rock_ability.rock.holder == player)
-	_check("extraction leaves a mark on the ground", main.world.count_objects(&"mark") == marks_before + 1)
+	_check("the chunk rises out of the ground and is held", rock_ability.state == RockManipulationAbility.State.HOLDING and rock_ability.rock != null and rock_ability.rock.holder == player)
+	var rock := rock_ability.rock
+	var surface_after := terrain.get_surface_height(preview_at.x, preview_at.z)
+	_check("pulling a chunk leaves a real hole in the terrain", surface_after < surface_before - 0.15, "surface %.2f -> %.2f m" % [surface_before, surface_after])
+	var removed := volume_before - terrain.measure_volume(around)
+	_check("the chunk is exactly the matter removed from the ground", rock.piece != null and absf(rock.piece.volume - removed) < 0.002 and is_equal_approx(rock.mass, rock.piece.mass), "chunk %.3f m³, ground lost %.3f m³" % [rock.piece.volume if rock.piece else 0.0, removed])
+	_check("a chunk of floor is soil and weighs what soil weighs", rock.piece.main_material == TerrainMaterials.SOIL and absf(rock.mass / removed - TerrainMaterials.density_of(TerrainMaterials.SOIL)) < 1.0, "%.1f kg/m³" % (rock.mass / maxf(removed, 0.0001)))
 	_check("extraction costs energy", magic.energy < energy_before, "energy %.1f -> %.1f" % [energy_before, magic.energy])
 	await _frames(60)
-	var rock := rock_ability.rock
 	var offset := rock.global_position - player.global_position
 	_check("the held rock floats in front of the player", offset.dot(player.get_facing_direction()) > 1.5 and rock.global_position.y > 0.8, "rock at %s" % rock.global_position)
-	_check("a quick pull gives a small, light rock", rock.mass < 20.0 and rock.size < 0.7, "mass %.1f kg, size %.2f m" % [rock.mass, rock.size])
+	_check("a quick pull gives a small, light rock", rock.mass < 20.0 and rock.size < 0.75, "mass %.1f kg, size %.2f m" % [rock.mass, rock.size])
 	await _shot("10_holding_small_rock.png")
 
 
@@ -347,8 +363,13 @@ func _test_rock_hits_dummy() -> void:
 		await physics_frame
 		defeated = defeated or dummy.is_dead
 	_check("the dummy is defeated at 0 health", defeated)
+	# Clear the post: chunks of earth stop where they land, and the one that hit the dummy can
+	# lie right where it respawns (it would be pushed aside, which isn't what this checks).
+	for child in main.world.spawned.get_children():
+		if child is Rock and (child as Rock).global_position.distance_to(dummy.spawn_position) < 1.5:
+			child.queue_free()
 	await _frames(int(dummy.respawn_delay * Engine.physics_ticks_per_second) + 10)
-	_check("the dummy respawns at its post with full health", not dummy.is_dead and is_equal_approx(dummy.health, dummy.max_health) and dummy.global_position.distance_to(dummy.spawn_position) < 0.1)
+	_check("the dummy respawns at its post with full health", not dummy.is_dead and is_equal_approx(dummy.health, dummy.max_health) and dummy.global_position.distance_to(dummy.spawn_position) < 0.1, "dead %s, health %.0f, at %s" % [dummy.is_dead, dummy.health, dummy.global_position])
 
 
 func _test_grab_drop_energy() -> void:
@@ -356,9 +377,10 @@ func _test_grab_drop_energy() -> void:
 	await _frames(5)
 	await _pull_rock(home + Vector3(0.0, 0.0, -5.0), 1)
 	var rock := rock_ability.rock
+	await _frames(40) # Let it settle at the hold point, so it drops straight down.
 	await _tap(&"ability_secondary")
-	await _frames(90)
-	await _aim_at(rock.global_position)
+	await _frames(120)
+	await _aim_at(rock.global_position + Vector3.UP * rock.get_radius() * 0.5)
 	var preview := magic.get_target_preview()
 	_check("aiming at a loose rock targets it", preview.get("kind") == &"grab" and preview.get("object") == rock)
 	await _shot("14_grab_target.png")
@@ -382,6 +404,152 @@ func _test_grab_drop_energy() -> void:
 	_check("energy regenerates", is_equal_approx(magic.energy, magic.max_energy), "energy %.1f" % magic.energy)
 
 
+## Digging: pulling again where a chunk was taken goes deeper, the ground below the soil is
+## heavier stone, and bedrock stops everything.
+func _test_digging() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	var depths: Array[float] = []
+	var materials: Array[int] = []
+	var densities: Array[float] = []
+	var reasons: Array[String] = []
+	for i in 2:
+		# Stand at the edge of the hole and look down into it.
+		await _teleport(DIG_SPOT + Vector3(0.0, 0.0, 1.8), 0.0)
+		magic.energy = magic.max_energy
+		await _aim_at(_lowest_point_near(DIG_SPOT))
+		var aimed := magic.get_target_preview()
+		reasons.append("%s %s %s" % [aimed.get("kind", &""), aimed.get("reason", ""), aimed.get("position", Vector3.INF)])
+		Input.action_press(&"ability_primary")
+		await _frames(75)
+		Input.action_release(&"ability_primary")
+		await _frames(55)
+		var chunk := rock_ability.rock
+		if chunk != null and chunk.piece != null:
+			materials.append(TerrainMaterials.STONE if chunk.piece.grid.material.has(TerrainMaterials.STONE) else chunk.piece.main_material)
+			densities.append(chunk.mass / chunk.piece.volume)
+		await _tap(&"ability_secondary")
+		await _frames(5)
+		if chunk != null:
+			chunk.queue_free() # Out of the way of the next pull.
+		depths.append(_lowest_point_near(DIG_SPOT).y)
+	_check("pulling again in the same hole digs deeper", depths.size() == 2 and depths[0] < -0.5 and depths[1] < depths[0] - 0.5, "hole bottom %s, targets %s" % [depths, reasons])
+	await _shot("15_dug_hole.png")
+	_check("deeper down the chunks hold stone, which is heavier", materials.size() == 2 and materials[0] == TerrainMaterials.SOIL and materials[1] == TerrainMaterials.STONE and densities[1] > densities[0] + 3.0, "materials %s, kg/m³ %s" % [materials, densities])
+	# Dig a shaft straight down to the bedrock (directly through the terrain).
+	var shaft := Vector3(-6.0, 0.0, 22.0)
+	for i in 8:
+		var depth := terrain.get_surface_height(shaft.x, shaft.z)
+		if depth <= Arena.BEDROCK_HEIGHT + 0.2:
+			break
+		terrain.extract(TerrainCarve.at_surface(Vector3(shaft.x, depth, shaft.z), Vector3.UP, 1.0, i), 0.25)
+	var floor_of_shaft := terrain.get_surface_height(shaft.x, shaft.z)
+	var at_bottom := Vector3(shaft.x, floor_of_shaft, shaft.z)
+	_check("digging stops on the bedrock", absf(floor_of_shaft - Arena.BEDROCK_HEIGHT) < 0.35 and terrain.material_at(at_bottom + Vector3.DOWN * 0.15) == TerrainMaterials.BEDROCK, "bottom at %.2f m" % floor_of_shaft)
+	var nothing := terrain.measure(TerrainCarve.at_surface(at_bottom, Vector3.UP, 0.8, 1))
+	_check("bedrock can't be pulled out", float(nothing["volume"]) < 0.02, "%.3f m³" % nothing["volume"])
+
+
+## Every part of the arena is earth: chunks come out of a column's side and a cliff face too.
+func _test_walls_and_cliffs() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	# The east column stands at (21, 0, 11) with a 1.1 m radius.
+	await _teleport(Vector3(16.5, 0.0, 11.0), -PI / 2.0)
+	var column_side := Vector3(19.95, 1.4, 11.0)
+	await _aim_at(column_side)
+	var preview := magic.get_target_preview()
+	var normal: Vector3 = preview.get("normal", Vector3.ZERO)
+	_check("a column's side can be targeted", preview.get("kind") == &"extract" and preview.get("valid", false) and normal.x < -0.6, "preview %s, reason '%s'" % [preview.get("kind"), preview.get("reason", "")])
+	var target: Vector3 = preview.get("position", column_side)
+	magic.energy = magic.max_energy
+	Input.action_press(&"ability_primary")
+	await _frames(45)
+	Input.action_release(&"ability_primary")
+	await _frames(40)
+	var chunk := rock_ability.rock
+	_check("a chunk comes out of the column, leaving a hole in it", chunk != null and chunk.holder == player and chunk.piece.main_material == TerrainMaterials.CUT_STONE and not terrain.is_solid(target - normal * 0.25), "chunk %s" % [chunk])
+	await _shot("16_column_chunk.png")
+	await _tap(&"ability_secondary")
+	# The north cliffs start about 30 m from the centre, behind the invisible boundary.
+	await _teleport(Vector3(2.0, 0.0, -25.0), 0.0)
+	await _aim_at(Vector3(2.0, 1.6, -31.0))
+	preview = magic.get_target_preview()
+	var cliff_point: Vector3 = preview.get("position", Vector3.ZERO)
+	_check("a cliff face can be targeted through the boundary", preview.get("kind") == &"extract" and preview.get("valid", false) and cliff_point.z < -29.9 and cliff_point.y > 0.8, "target %s, reason '%s'" % [cliff_point, preview.get("reason", "")])
+	magic.energy = magic.max_energy
+	Input.action_press(&"ability_primary")
+	await _frames(30)
+	Input.action_release(&"ability_primary")
+	await _frames(40)
+	chunk = rock_ability.rock
+	_check("a chunk of cliff rock comes out of the cliff", chunk != null and chunk.holder == player and chunk.piece.main_material == TerrainMaterials.CLIFF, "chunk %s" % [chunk])
+	await _tap(&"ability_secondary")
+	await _teleport(home, 0.0)
+
+
+## Cutting through a column's base: what was above has nothing holding it up and falls as one
+## heavy rock, too heavy to lift.
+func _test_collapse() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	var rocks_before: int = main.world.count_objects(&"rock")
+	var base := Vector3(21.0, 0.6, 11.0)
+	terrain.extract(TerrainCarve.at_surface(base, Vector3.UP, 1.0, 3), 0.3)
+	for i in 6:
+		var around := Vector3.RIGHT.rotated(Vector3.UP, TAU * i / 6.0)
+		terrain.extract(TerrainCarve.at_surface(base + around * 0.9, around, 0.95, i), 0.3)
+	await _frames(2)
+	var fallen: Rock = null
+	for child in main.world.spawned.get_children():
+		var candidate := child as Rock
+		if candidate != null and (fallen == null or candidate.mass > fallen.mass):
+			fallen = candidate
+	_check("a column cut at its base breaks off as one rock", main.world.count_objects(&"rock") == rocks_before + 1 and fallen != null and fallen.mass > 800.0 and not terrain.is_solid(Vector3(21.0, 4.5, 11.0)), "rock %s kg" % [fallen.mass if fallen else 0.0])
+	if fallen == null:
+		return
+	var top_before := fallen.global_position.y
+	for i in 120:
+		await physics_frame
+	_check("the broken-off column falls", fallen.global_position.y < top_before - 0.3, "centre %.2f -> %.2f m" % [top_before, fallen.global_position.y])
+	await _teleport(Vector3(14.0, 0.0, 11.0), -PI / 2.0)
+	var middle := fallen.to_global((fallen.piece.mesh as Mesh).get_aabb().get_center())
+	await _aim_at(middle)
+	await _shot("17_fallen_column.png")
+	var preview := magic.get_target_preview()
+	_check("it is too heavy to lift", preview.get("kind") == &"grab" and not preview.get("valid", true) and String(preview.get("reason", "")).begins_with("Too heavy"), "preview %s '%s' at %s, column middle %s" % [preview.get("kind"), preview.get("reason", ""), preview.get("position"), middle])
+	await _teleport(home, 0.0)
+
+
+## Matter is never lost: past the rock limit, the oldest rock lying still settles back into the
+## ground where it lies, adding its matter to the terrain there.
+func _test_settling() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	await _pull_rock(home + Vector3(-2.0, 0.0, -5.0), 75)
+	var chunk := rock_ability.rock
+	var volume := chunk.piece.volume
+	await _frames(40)
+	await _tap(&"ability_secondary")
+	for i in 360:
+		await physics_frame
+		if i > 60 and chunk.get_rest_time() > World.SETTLE_REST_TIME:
+			break
+	var around := AABB(chunk.global_position - Vector3(1.5, 1.5, 1.5), Vector3(3.0, 3.0, 3.0))
+	var volume_before := terrain.measure_volume(around)
+	var state := "rest %.2f s, speed %.2f, spin %.2f, at %s" % [chunk.get_rest_time(), chunk.linear_velocity.length(), chunk.angular_velocity.length(), chunk.global_position]
+	for i in World.OBJECT_LIMITS[&"rock"]:
+		var extra := Rock.new()
+		extra.build(Vector3.ONE * 0.4, i, 5.0)
+		extra.position = Vector3(-20.0 + i * 0.9, 1.0, 24.0)
+		main.world.spawn(extra, extra.kind)
+	await _frames(3)
+	var gained := terrain.measure_volume(around) - volume_before
+	var settled := not is_instance_valid(chunk) or chunk.is_queued_for_deletion()
+	_check("past the limit, the oldest resting rock settles back into the ground", settled and absf(gained - volume) < volume * 0.35, "settled %s, ground gained %.3f m³ for a %.3f m³ rock (%s)" % [settled, gained, volume, state])
+	await _shot("18_settled_rock.png")
+
+
 func _test_limits_and_reset() -> void:
 	for i in 26:
 		var extra := Rock.new()
@@ -393,7 +561,8 @@ func _test_limits_and_reset() -> void:
 	dummy.health = 30.0
 	await _tap(&"reset_arena")
 	await _frames(3)
-	_check("reset removes rocks and marks", main.world.count_objects(&"rock") == 0 and main.world.count_objects(&"mark") == 0 and main.world.get_spawned_count() == 0)
+	_check("reset removes the rocks", main.world.count_objects(&"rock") == 0 and main.world.get_spawned_count() == 0)
+	_check("reset restores the terrain (holes filled, the column standing again)", absf(terrain.get_surface_height(DIG_SPOT.x, DIG_SPOT.z)) < 0.02 and terrain.is_solid(Vector3(21.0, 5.0, 11.0)) and terrain.is_solid(Vector3(21.0, 0.6, 11.0)), "surface at the dig spot %.2f m" % terrain.get_surface_height(DIG_SPOT.x, DIG_SPOT.z))
 	_check("reset restores the dummy", is_equal_approx(dummy.health, dummy.max_health) and dummy.global_position.distance_to(dummy.spawn_position) < 0.1)
 
 
@@ -410,6 +579,26 @@ func _test_hud_and_pause() -> void:
 
 
 #region Helpers
+
+## The lowest point of the terrain's surface within 0.8 m of `spot` (the bottom of a hole).
+## Among points at about the same height, the one nearest to `spot`.
+func _lowest_point_near(spot: Vector3) -> Vector3:
+	var points: Array[Vector3] = []
+	var lowest := INF
+	for i in 9:
+		for j in 9:
+			var x := spot.x + (i - 4) * 0.2
+			var z := spot.z + (j - 4) * 0.2
+			var point := Vector3(x, terrain.get_surface_height(x, z), z)
+			points.append(point)
+			lowest = minf(lowest, point.y)
+	var best := Vector3(spot.x, INF, spot.z)
+	for point in points:
+		var flat := Vector2(point.x - spot.x, point.z - spot.z).length()
+		if point.y < lowest + 0.02 and (best.y == INF or flat < Vector2(best.x - spot.x, best.z - spot.z).length()):
+			best = point
+	return best
+
 
 ## Turns the camera so the crosshair points at `point`.
 func _aim_at(point: Vector3) -> void:
@@ -430,7 +619,7 @@ func _pull_rock(point: Vector3, pull_frames: int) -> void:
 	Input.action_press(&"ability_primary")
 	await _frames(pull_frames)
 	Input.action_release(&"ability_primary")
-	await _frames(40)
+	await _frames(55)
 
 
 ## Pulls a rock, throws it at the dummy (holding the throw for `charge_frames`) and measures

@@ -1,7 +1,8 @@
 class_name Vfx
 extends Node3D
-## Lightweight placeholder effects: dust while a rock is pulled out, a burst when it breaks free,
-## dust and chips on impacts (bigger for harder hits) and floating damage numbers.
+## Lightweight placeholder effects: dust while earth is gripped, a burst when a chunk is torn
+## out or matter breaks off, dust and chips on impacts (bigger for harder hits) and floating
+## damage numbers.
 ## It only listens to the World's presentation events and to characters being damaged:
 ## removing this node changes nothing in the game.
 
@@ -51,6 +52,13 @@ func _on_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
 			_dust_burst(at, int(4 + strength * 18.0), 0.35 + strength * 0.9, 1.5 + strength * 4.0, 0.9)
 			if momentum > 300.0:
 				_chips(at, int(3 + strength * 10.0), 3.0 + strength * 4.0)
+		&"terrain_broke_off":
+			var radius: float = details.get("radius", 0.5)
+			_dust_burst(at, int(10 + radius * 14.0), 0.7 + radius * 0.8, 2.0, 1.4)
+			_chips(at, int(5 + radius * 8.0), 3.5)
+		&"terrain_crumbled", &"rock_settled":
+			var radius: float = details.get("radius", 0.4)
+			_dust_burst(at, int(6 + radius * 10.0), 0.4 + radius, 1.2, 1.0)
 		&"rock_thrown", &"rock_grabbed", &"rock_dropped", &"object_dissolved":
 			_dust_burst(at, 5, 0.4, 1.2, 0.6)
 

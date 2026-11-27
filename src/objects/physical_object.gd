@@ -1,14 +1,15 @@
 class_name PhysicalObject
 extends RigidBody3D
-## A dynamic object that magic can create, move and throw: rocks now; debris, ice and more
-## later. It is shared by every magic system:
+## A dynamic object that magic can create, move and throw: rocks (including matter broken off
+## the terrain) now; ice and more later. It is shared by every magic system:
 ## - Manipulation: a holder gives it a target point and the object pushes itself towards it
 ##   with a limited force, so heavier objects respond more slowly. Anyone can grab a free
 ##   object, which is also how a thrown object can be caught.
 ## - Impacts: when it strikes something that can take a Hit (characters now, structures later),
 ##   it deals damage and knockback computed from its momentum (mass x closing speed).
 ## - Emerging: magic can raise it out of a surface before it becomes a free physical body.
-## - Lifetime: free objects resting for a long time dissolve; World also caps their number.
+## - Lifetime: free objects resting for `rest_lifetime` dissolve (rocks never do); World also
+##   caps their number.
 
 signal impacted(target: Node, hit: Hit)
 
@@ -41,11 +42,14 @@ const VELOCITY_HISTORY := 4
 @export var max_damage := 60.0
 ## Share of the impact momentum passed on to the target as knockback.
 @export var knockback_transfer := 0.6
+## Largest knockback (kg·m/s) one impact can give, so a falling column shoves rather than
+## launches whoever it lands on.
+@export var max_knockback := 2600.0
 ## Upward push added to a knockback, relative to its horizontal part.
 @export var knockback_lift := 0.3
 
 @export_group("Lifetime")
-## Seconds a free object may rest before it dissolves.
+## Seconds a free object may rest before it dissolves (INF: never).
 @export var rest_lifetime := 45.0
 
 ## The character currently controlling the object, or null when it is free.
@@ -75,7 +79,7 @@ var _world: World
 
 func _init() -> void:
 	collision_layer = PhysicsLayers.OBJECTS
-	collision_mask = PhysicsLayers.WORLD | PhysicsLayers.CHARACTERS | PhysicsLayers.STRUCTURES | PhysicsLayers.OBJECTS
+	collision_mask = PhysicsLayers.OBJECT_MASK
 	contact_monitor = true
 	max_contacts_reported = 4
 	continuous_cd = true
@@ -213,6 +217,11 @@ func is_emerging() -> bool:
 func is_dissolving() -> bool:
 	return _dissolve_time >= 0.0
 
+
+## Seconds it has been lying still (0 while it moves or is held).
+func get_rest_time() -> float:
+	return _rest_time
+
 #endregion
 
 ## Approximate radius (m). Subclasses with a real size override it.
@@ -267,7 +276,7 @@ func _strike(body: Node) -> void:
 	if closing_speed < min_impact_speed:
 		return
 	var momentum := mass * closing_speed
-	var impulse := relative.normalized() * momentum * knockback_transfer
+	var impulse := relative.normalized() * minf(momentum * knockback_transfer, max_knockback)
 	impulse.y = maxf(impulse.y, 0.0) + Vector2(impulse.x, impulse.z).length() * knockback_lift
 	var contact := global_position + toward.normalized() * minf(get_radius(), toward.length())
 	var hit := Hit.create(minf(momentum * damage_per_momentum, max_damage), impulse, contact, self)
