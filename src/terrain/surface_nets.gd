@@ -2,9 +2,15 @@
 class_name SurfaceNets
 extends RefCounted
 ## Turns a VoxelGrid into a triangle mesh with the "surface nets" method: one vertex in every
-## grid cell the surface passes through (the average of where the surface crosses the cell's
-## edges), and one quad around every grid edge the surface crosses. The shape is smooth, not
-## blocky, and the faces are flat-shaded to match the game's low-poly stone.
+## grid cell the surface passes through, and one quad around every grid edge the surface
+## crosses. The faces are flat-shaded to match the game's low-poly stone.
+##
+## A cell's vertex is where the surface's faces meet inside it ("dual contouring"): each place
+## the surface crosses one of the cell's edges gives a point and the way the surface faces
+## there (from the density, a signed distance), and the vertex is the point closest to all
+## those planes. Edges and corners (the rim of a hole, the corner of a wall) stay sharp instead
+## of being cut off by a cell. Where the planes nearly agree (a gentle curve, rough rock) the
+## vertex stays at the average of the crossings, so smooth surfaces stay smooth.
 ##
 ## Each face is coloured by the material on its solid side. UV and UV2 hold the offset that
 ## turns a vertex's position into the world position it had when it was built (the terrain
@@ -18,6 +24,17 @@ const _MIXED := 2
 ## Words stored per quad while collecting: its last cell, then its facing and material.
 const _QUAD_WORDS := 2
 const _FACINGS: Array[Vector3] = [Vector3.RIGHT, Vector3.LEFT, Vector3.UP, Vector3.DOWN, Vector3.BACK, Vector3.FORWARD]
+## The corner each of a cell's 12 edges starts from (bit 0 = +x, bit 1 = +y, bit 2 = +z): four
+## edges along x, then four along y, then four along z.
+const _EDGE_STARTS: Array[int] = [0, 2, 4, 6, 0, 1, 4, 5, 0, 1, 2, 3]
+## Below this (m per m of the cell) the density is linear in a cell: the surface is flat there.
+const _FLAT := 0.01
+## How strongly a vertex is held at the average of its crossings, against the planes pulling it
+## towards an edge or corner. Planes meeting at a clear angle win; nearly parallel ones (a
+## gentle curve, rough rock) do not, so noise in their directions never moves the vertex far.
+const _DAMPING := 0.02
+## Two estimates of the surface's slope (density change per spacing) closer than this agree.
+const _AGREE := 0.1
 
 
 ## Builds the surface of the cells from `cell_min` (inclusive) to `cell_max` (exclusive).
@@ -78,6 +95,10 @@ static func build(grid: VoxelGrid, cell_min: Vector3i, cell_max: Vector3i, offse
 			row_state[r] = _MIXED if first_change >= 0 else (_SOLID if previous else _EMPTY)
 
 	# Vertex pass: one vertex per cell crossed by the surface.
+	var size := grid.size
+	var strides := Vector3i(1, sy, nx)
+	# Index offsets of a cell's 8 corners from its corner (0, 0, 0) (bit 0 = +x, 1 = +y, 2 = +z).
+	var corners := PackedInt32Array([0, 1, sy, sy + 1, nx, nx + 1, sy + nx, sy + nx + 1])
 	var cell_vertex := PackedVector3Array()
 	cell_vertex.resize(lx * ly * (hi.z - lo.z))
 	var any := false
@@ -164,7 +185,13 @@ static func build(grid: VoxelGrid, cell_min: Vector3i, cell_max: Vector3i, offse
 					pz += d3 / (d3 - d7)
 					n += 1
 				var inv := 1.0 / float(n)
-				cell_vertex[out_row + cx] = origin + Vector3(cx + px * inv, cy + py * inv, cz + pz * inv) * spacing - offset
+				var local := Vector3(px * inv, py * inv, pz * inv)
+				# Where the density is linear in the cell (flat floors, walls, ramps), the surface
+				# is a plane and the average of its crossings already lies on it. Elsewhere an
+				# edge or a corner may run through the cell.
+				if absf(d0 - d1 - d2 + d3) + absf(d4 - d5 - d6 + d7) + absf(d0 - d1 - d4 + d5) + absf(d0 - d2 - d4 + d6) > _FLAT * spacing:
+					local = _sharpen(d, i, Vector3i(cx, cy, cz), size, strides, corners, spacing, local)
+				cell_vertex[out_row + cx] = origin + (Vector3(cx, cy, cz) + local) * spacing - offset
 				any = true
 	if not any:
 		return []
@@ -244,6 +271,138 @@ static func _merge(one: Vector2i, other: Vector2i) -> Vector2i:
 	if other.x >= other.y:
 		return one
 	return Vector2i(mini(one.x, other.x), maxi(one.y, other.y))
+
+
+## The vertex of the cell whose corner (0, 0, 0) is point `i` (at grid coordinates `cell`),
+## in the cell's own units (0..1 per axis): the point closest to the planes of the surface
+## where it crosses the cell's edges, held towards `mass` (the average of those crossings)
+## along directions the planes don't pin down. `strides` steps one point along x, y and z;
+## `corners` holds the index offsets of the cell's 8 corners.
+static func _sharpen(d: PackedFloat32Array, i: int, cell: Vector3i, size: Vector3i, strides: Vector3i, corners: PackedInt32Array, spacing: float, mass: Vector3) -> Vector3:
+	# Sums of n nᵀ (symmetric: six values) and of n (n · p) over the crossings.
+	var xx := 0.0
+	var xy := 0.0
+	var xz := 0.0
+	var yy := 0.0
+	var yz := 0.0
+	var zz := 0.0
+	var pull := Vector3.ZERO
+	var count := 0
+	for e in 12:
+		var start := _EDGE_STARTS[e]
+		var axis := e >> 2
+		var a := i + corners[start]
+		var b := i + corners[start | (1 << axis)]
+		var da := d[a]
+		var db := d[b]
+		if (da > 0.0) == (db > 0.0):
+			continue
+		var corner := Vector3i(start & 1, (start >> 1) & 1, start >> 2)
+		var t := da / (da - db)
+		# Which way the surface faces there: the density's slope, along the edge and across it.
+		var along := (db - da) / spacing
+		var side1 := (axis + 1) % 3
+		var side2 := (axis + 2) % 3
+		# Near an edge or a corner of the surface, a point can be nearer another face and hold
+		# its distance to that one. Across the edge, that makes the estimate on that face's side
+		# off, steeper more often than not: the gentler one is kept. Along the edge, if one end
+		# does, the change along it is too small and the crossing is in the wrong place (next
+		# to the rim of a hole, the ground just below it is nearer the wall than the ground
+		# surface). The slope of a signed distance is 1 long, so the change along the edge
+		# should be `expected`; when it is clearly less and one end's distance hardly grows
+		# one point further along the edge, unlike the other's, that end is measuring another
+		# face and the other end's distance alone places the crossing.
+		var slope := Vector2(_slope_across(d, a, b, t, corner[side1], cell[side1], size[side1], strides[side1], spacing),
+			_slope_across(d, a, b, t, corner[side2], cell[side2], size[side2], strides[side2], spacing))
+		var expected := sqrt(maxf(1.0 - slope.length_squared(), 0.0))
+		if absf(along) < expected * 0.9:
+			var step := strides[axis]
+			var solid_a := 1.0 if da > 0.0 else -1.0
+			var blind_a := cell[axis] > 0 and _growth(d, a, a - step, solid_a, spacing) < 0.4 * expected
+			var blind_b := cell[axis] + 2 < size[axis] and _growth(d, b, b + step, -solid_a, spacing) < 0.4 * expected
+			if blind_a != blind_b:
+				t = clampf(1.0 - absf(db) / (expected * spacing) if blind_a else absf(da) / (expected * spacing), 0.0, 1.0)
+				slope = Vector2(_slope_across(d, a, b, t, corner[side1], cell[side1], size[side1], strides[side1], spacing),
+					_slope_across(d, a, b, t, corner[side2], cell[side2], size[side2], strides[side2], spacing))
+				along = signf(db - da) * sqrt(maxf(1.0 - slope.length_squared(), 0.0))
+		var point := Vector3(corner)
+		point[axis] = t
+		var gradient := Vector3.ZERO
+		gradient[axis] = along
+		gradient[side1] = slope.x
+		gradient[side2] = slope.y
+		if gradient.length_squared() < 1e-8:
+			continue
+		var n := gradient.normalized()
+		xx += n.x * n.x
+		xy += n.x * n.y
+		xz += n.x * n.z
+		yy += n.y * n.y
+		yz += n.y * n.z
+		zz += n.z * n.z
+		pull += n * n.dot(point)
+		count += 1
+	if count == 0:
+		return mass
+	# Solve (Σ n nᵀ + damping) (mass + offset) = Σ n (n · p) + damping · mass for the offset.
+	var damping := _DAMPING * count
+	var m00 := xx + damping
+	var m11 := yy + damping
+	var m22 := zz + damping
+	var r := pull - Vector3(xx * mass.x + xy * mass.y + xz * mass.z, xy * mass.x + yy * mass.y + yz * mass.z, xz * mass.x + yz * mass.y + zz * mass.z)
+	var c00 := m11 * m22 - yz * yz
+	var c01 := xz * yz - xy * m22
+	var c02 := xy * yz - xz * m11
+	var c11 := m00 * m22 - xz * xz
+	var c12 := xy * xz - m00 * yz
+	var c22 := m00 * m11 - xy * xy
+	var det := m00 * c00 + xy * c01 + xz * c02
+	if det < 1e-12:
+		return mass
+	var offset := Vector3(c00 * r.x + c01 * r.y + c02 * r.z, c01 * r.x + c11 * r.y + c12 * r.z, c02 * r.x + c12 * r.y + c22 * r.z) / det
+	return (mass + offset).clamp(Vector3.ZERO, Vector3.ONE)
+
+
+## How fast (per spacing) the distance grows from point `end` (an end of an edge) to the next
+## point `beyond`, further along the edge, away from its crossing. `outside` is 1 if `end` is
+## solid, -1 if empty. INF when a value may have been clamped: then it can't be seen.
+static func _growth(d: PackedFloat32Array, end: int, beyond: int, outside: float, spacing: float) -> float:
+	var here := d[end]
+	var there := d[beyond]
+	var limit := spacing * 0.999
+	if absf(here) >= limit or absf(there) >= limit:
+		return INF
+	return (there - here) * outside / spacing
+
+
+## The density's slope (change per spacing) across an edge, along one of the other two axes,
+## at the crossing that lies `t` of the way from point `a` to point `b`. It is estimated one
+## spacing away on each side (the density is zero at the crossing): looking into the cell and
+## out of it. When they disagree, a nearby face is likely skewing one of them, more often
+## steeper, and the gentler one is kept. Values of a spacing or more may have been clamped by
+## the terrain: an estimate using them isn't trusted. `bit` is the side of the cell the edge
+## lies on along that axis, `cell_coord` the cell's grid coordinate on it, `count` how many
+## points the grid has on it and `step` one point along it.
+static func _slope_across(d: PackedFloat32Array, a: int, b: int, t: float, bit: int, cell_coord: int, count: int, step: int, spacing: float) -> float:
+	var inward := 1 - 2 * bit
+	var offset := inward * step
+	var limit := spacing * 0.999
+	var in_a := d[a + offset]
+	var in_b := d[b + offset]
+	var inner := float(inward) * lerpf(in_a, in_b, t) / spacing
+	var beyond := cell_coord + bit - inward
+	if beyond < 0 or beyond >= count:
+		return inner
+	var out_a := d[a - offset]
+	var out_b := d[b - offset]
+	var outer := -float(inward) * lerpf(out_a, out_b, t) / spacing
+	var inner_trusted := absf(in_a) < limit and absf(in_b) < limit
+	var outer_trusted := absf(out_a) < limit and absf(out_b) < limit
+	if inner_trusted != outer_trusted:
+		return inner if inner_trusted else outer
+	if not inner_trusted or absf(inner - outer) < _AGREE:
+		return (inner + outer) * 0.5
+	return inner if absf(inner) < absf(outer) else outer
 
 
 ## Turns the collected quads into flat-shaded triangles. Each quad joins the four cells around

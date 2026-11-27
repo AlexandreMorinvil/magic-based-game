@@ -14,15 +14,19 @@ extends AbilityDefinition
 @export_group("Pulling")
 ## Seconds of pulling to go from the smallest to the biggest chunk.
 @export var pull_time := 1.0
-## Radius (m) of the region of earth taken by the quickest pull and by a full pull. The chunk
-## is the matter that region really holds: open ground gives a full chunk, a thin wall or the
-## edge of a hole gives less, bedrock nothing.
-@export var min_chunk_radius := 0.34
-@export var max_chunk_radius := 0.82
+## Shape of the region of earth taken: BLOCK, a squared-off block cut out of the surface, or
+## LUMP, a rounded, irregular lump scooped out of it.
+@export var chunk_shape: TerrainCarve.Shape = TerrainCarve.Shape.BLOCK
+## Width (m) of the region taken by the quickest pull and by a full pull (a lump of the same
+## size holds about as much earth as the block). The chunk is the matter that region really
+## holds: open ground gives a full chunk, a thin wall or the edge of a hole gives less, bedrock
+## nothing.
+@export var min_chunk_size := 0.46
+@export var max_chunk_size := 1.18
 ## Below this much matter (m³) there is nothing worth pulling.
 @export var min_chunk_volume := 0.03
-## Detail of a chunk's shape: its radius divided by this gives the sampling step.
-@export var chunk_detail := 5.0
+## Detail of a chunk's shape: its size divided by this gives the sampling step.
+@export var chunk_detail := 8.0
 ## Energy cost of pulling a chunk: a base cost plus a cost per kilogram of matter.
 @export var pull_base_cost := 6.0
 @export var pull_cost_per_kg := 0.13

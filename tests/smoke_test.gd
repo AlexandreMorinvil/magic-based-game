@@ -2,8 +2,9 @@ extends SceneTree
 ## Automated smoke test. It loads the real main scene, drives it with simulated Input Map
 ## actions and mouse motion, and checks movement numbers, jumping, camera, damage, respawn,
 ## the arena reset, the terrain (real holes, matter that adds up, digging down to bedrock,
-## pulling from walls and cliffs, collapse, rocks settling back), and rock extraction and
-## manipulation against the training dummy.
+## pulling from walls and cliffs, collapse, rocks settling back), rock extraction (block-shaped
+## chunks by default leaving square-cornered pits, rounded lumps when chosen) and manipulation
+## against the training dummy.
 ## Prints one PASS/FAIL line per check.
 ##
 ## Run from the project folder (exit code 0 = all checks passed):
@@ -60,6 +61,8 @@ func _run() -> void:
 	await _test_rock_hits_dummy()
 	await _test_grab_drop_energy()
 	await _test_digging()
+	await _test_chunk_shapes()
+	await _test_pit_shape()
 	await _test_walls_and_cliffs()
 	await _test_collapse()
 	await _test_settling()
@@ -413,13 +416,16 @@ func _test_digging() -> void:
 	var materials: Array[int] = []
 	var densities: Array[float] = []
 	var reasons: Array[String] = []
+	var aim_spot := DIG_SPOT
 	for i in 2:
-		# Stand at the edge of the hole and look down into it.
+		# Stand beside the hole and look down into it. A pit has straight walls, so from here
+		# only the far half of its bottom is in sight: aim there.
 		await _teleport(DIG_SPOT + Vector3(0.0, 0.0, 1.8), 0.0)
 		magic.energy = magic.max_energy
-		await _aim_at(_lowest_point_near(DIG_SPOT))
+		await _aim_at(_lowest_point_near(aim_spot))
 		var aimed := magic.get_target_preview()
 		reasons.append("%s %s %s" % [aimed.get("kind", &""), aimed.get("reason", ""), aimed.get("position", Vector3.INF)])
+		aim_spot = aimed.get("position", DIG_SPOT) + Vector3(0.0, 0.0, -0.3)
 		Input.action_press(&"ability_primary")
 		await _frames(75)
 		Input.action_release(&"ability_primary")
@@ -442,12 +448,78 @@ func _test_digging() -> void:
 		var depth := terrain.get_surface_height(shaft.x, shaft.z)
 		if depth <= Arena.BEDROCK_HEIGHT + 0.2:
 			break
-		terrain.extract(TerrainCarve.at_surface(Vector3(shaft.x, depth, shaft.z), Vector3.UP, 1.0, i), 0.25)
+		terrain.extract(TerrainCarve.block(Vector3(shaft.x, depth, shaft.z), Vector3.UP, Vector3.BACK, 1.2, i), 0.25)
 	var floor_of_shaft := terrain.get_surface_height(shaft.x, shaft.z)
 	var at_bottom := Vector3(shaft.x, floor_of_shaft, shaft.z)
 	_check("digging stops on the bedrock", absf(floor_of_shaft - Arena.BEDROCK_HEIGHT) < 0.35 and terrain.material_at(at_bottom + Vector3.DOWN * 0.15) == TerrainMaterials.BEDROCK, "bottom at %.2f m" % floor_of_shaft)
-	var nothing := terrain.measure(TerrainCarve.at_surface(at_bottom, Vector3.UP, 0.8, 1))
+	var nothing := terrain.measure(TerrainCarve.block(at_bottom, Vector3.UP, Vector3.BACK, 0.8, 1))
 	_check("bedrock can't be pulled out", float(nothing["volume"]) < 0.02, "%.3f m³" % nothing["volume"])
+
+
+## By default a chunk comes out as a squared-off block of earth (marked by a square outline);
+## the ability can be set to pull rounded lumps instead, holding about as much earth.
+func _test_chunk_shapes() -> void:
+	var definition := rock_ability.data
+	var spot := home + Vector3(0.0, 0.0, -5.0)
+	var results := {}
+	for shape: TerrainCarve.Shape in [TerrainCarve.Shape.BLOCK, TerrainCarve.Shape.LUMP]:
+		definition.chunk_shape = shape
+		main.world.reset_arena()
+		await _frames(5)
+		await _teleport(home, 0.0)
+		await _aim_at(spot)
+		var outline: StringName = magic.get_target_preview().get("outline", &"")
+		await _pull_rock(spot, 75)
+		var chunk := rock_ability.rock
+		if chunk == null or chunk.piece == null:
+			results[shape] = {"outline": outline, "fill": 0.0, "mass": 0.0}
+			continue
+		# Facing the player straight down -z, a block's sides line up with the world axes, so it
+		# fills nearly all of its bounding box; a lump fills much less of it.
+		var mesh := chunk.piece.mesh
+		var box := mesh.get_aabb()
+		results[shape] = {"outline": outline, "fill": _mesh_volume(mesh) / (box.size.x * box.size.y * box.size.z), "mass": chunk.mass}
+		await _tap(&"ability_secondary")
+		await _frames(5)
+	definition.chunk_shape = TerrainCarve.Shape.BLOCK
+	var block: Dictionary = results.get(TerrainCarve.Shape.BLOCK, {})
+	var lump: Dictionary = results.get(TerrainCarve.Shape.LUMP, {})
+	_check("by default a chunk comes out as a squared-off block, marked by a square", block.get("outline") == &"square" and block.get("fill", 0.0) > 0.85, "outline %s, fills %.2f of its box" % [block.get("outline"), block.get("fill", 0.0)])
+	_check("set to lumps, the chunk comes out rounded, marked by a ring", lump.get("outline") == &"circle" and lump.get("fill", 1.0) < 0.72, "outline %s, fills %.2f of its box" % [lump.get("outline"), lump.get("fill", 0.0)])
+	var ratio: float = lump.get("mass", 0.0) / maxf(block.get("mass", 0.0), 0.001)
+	_check("a lump holds about as much earth as a block of the same size", ratio > 0.7 and ratio < 1.4, "block %.0f kg, lump %.0f kg" % [block.get("mass", 0.0), lump.get("mass", 0.0)])
+	main.world.reset_arena()
+	await _frames(5)
+
+
+## The hole a block leaves has the block's shape: straight walls and sharp corners, whichever
+## way the block faced, not a hole with rounded, bevelled corners. Checked on what is drawn and
+## collided with: rays cast down just inside each corner of the hole reach its floor, as deep
+## as in its middle.
+func _test_pit_shape() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	var space: PhysicsDirectSpaceState3D = main.world.get_world_3d().direct_space_state
+	var details: Array[String] = []
+	var all_deep := true
+	for pit: Array in [[Vector3(-4.0, 0.0, 9.0), 0.0], [Vector3(4.0, 0.0, 9.0), deg_to_rad(30.0)]]:
+		var middle: Vector3 = pit[0]
+		var carve := TerrainCarve.block(middle, Vector3.UP, Vector3(sin(pit[1]), 0.0, cos(pit[1])), 1.18, 3)
+		terrain.extract(carve, 0.15)
+		terrain.flush()
+		await _frames(3)
+		var floor_y := _floor_below(space, middle)
+		var inset := Vector3(carve.half_extents.x - 0.12, 0.0, carve.half_extents.z - 0.12)
+		var corners: Array[String] = []
+		for corner: Vector3 in [Vector3(1, 0, 1), Vector3(1, 0, -1), Vector3(-1, 0, 1), Vector3(-1, 0, -1)]:
+			var y := _floor_below(space, middle + carve.basis * (corner * inset))
+			all_deep = all_deep and floor_y < -0.7 and y < floor_y + 0.25
+			corners.append("%.2f" % y)
+		details.append("middle %.2f, corners %s" % [floor_y, ", ".join(corners)])
+	_check("a pit keeps the block's square corners, straight or turned", all_deep, "floor (m): %s" % [" / ".join(details)])
+	await _shot("19_pit_corners.png")
+	main.world.reset_arena()
+	await _frames(5)
 
 
 ## Every part of the arena is earth: chunks come out of a column's side and a cliff face too.
@@ -495,10 +567,11 @@ func _test_collapse() -> void:
 	await _frames(5)
 	var rocks_before: int = main.world.count_objects(&"rock")
 	var base := Vector3(21.0, 0.6, 11.0)
-	terrain.extract(TerrainCarve.at_surface(base, Vector3.UP, 1.0, 3), 0.3)
+	# Rounded lumps here, so that shape keeps being tested too.
+	terrain.extract(TerrainCarve.lump(base, Vector3.UP, 1.0, 3), 0.3)
 	for i in 6:
 		var around := Vector3.RIGHT.rotated(Vector3.UP, TAU * i / 6.0)
-		terrain.extract(TerrainCarve.at_surface(base + around * 0.9, around, 0.95, i), 0.3)
+		terrain.extract(TerrainCarve.lump(base + around * 0.9, around, 0.95, i), 0.3)
 	await _frames(2)
 	var fallen: Rock = null
 	for child in main.world.spawned.get_children():
@@ -598,6 +671,22 @@ func _lowest_point_near(spot: Vector3) -> Vector3:
 		if point.y < lowest + 0.02 and (best.y == INF or flat < Vector2(best.x - spot.x, best.z - spot.z).length()):
 			best = point
 	return best
+
+
+## Volume (m³) enclosed by a closed mesh.
+## Height of the first terrain surface straight below `at`, from 2 m above it (0 if none).
+func _floor_below(space: PhysicsDirectSpaceState3D, at: Vector3) -> float:
+	var ray := PhysicsRayQueryParameters3D.create(at + Vector3.UP * 2.0, at + Vector3.DOWN * 3.0, PhysicsLayers.WORLD)
+	var hit := space.intersect_ray(ray)
+	return hit["position"].y if not hit.is_empty() else 0.0
+
+
+func _mesh_volume(mesh: Mesh) -> float:
+	var faces := mesh.get_faces()
+	var total := 0.0
+	for i in range(0, faces.size(), 3):
+		total += faces[i].dot(faces[i + 1].cross(faces[i + 2]))
+	return absf(total) / 6.0
 
 
 ## Turns the camera so the crosshair points at `point`.

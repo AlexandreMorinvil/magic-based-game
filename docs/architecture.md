@@ -87,15 +87,29 @@ Arena (layout) ──fills──▶ VoxelGrid ◀──reads/writes── VoxelT
   much of its cell is filled; every volume and mass is measured that way, so what leaves the ground
   and what arrives elsewhere always adds up.
 - **`SurfaceNets`**: turns a range of the grid into a flat-shaded mesh (one vertex per cell the
-  surface crosses, one quad per grid edge it crosses). Each face is coloured by its material and
-  carries its original world position in its UVs, so floor markings and stone grain stay on a
-  chunk after it has been pulled out.
+  surface crosses, one quad per grid edge it crosses). A cell's vertex goes where the surface's
+  faces meet inside it (dual contouring): every edge crossing gives a point and the way the
+  surface faces there, read from the density (a signed distance), and the vertex is the point
+  closest to those planes. So the rim and corners of a pit, a wall or a step stay sharp instead
+  of being cut off by a cell, whichever way they are turned. Near an edge of the surface a grid
+  point holds its distance to the nearer face, which would skew the crossings and their facing:
+  the mesher spots this (estimates that disagree, a distance that stops growing) and relies on
+  the side that measures the right face. Cells where the density is linear (flat ground, plain
+  walls) skip all this, and nearly parallel planes (gentle curves, rough cliffs) leave the
+  vertex at the average of the crossings. Each face is coloured by its material and carries its
+  original world position in its UVs, so floor markings and stone grain stay on a chunk after
+  it has been pulled out.
 - **`VoxelTerrain`**: owns the grid and draws and collides it as 8 m chunks (24 cells), rebuilt
   when they change (the chunk where the change happened at once, the others within a small
   per-frame budget). It is the only thing that changes the grid:
-  - `extract(carve)` removes a `TerrainCarve` region (a lumpy ball sunk into the surface) and
-    returns what was really there as a `TerrainPiece`: its shape sampled finely, its mesh and
-    convex hull, and its volume and mass as measured from the grid. The hole and the piece match.
+  - `extract(carve)` removes a `TerrainCarve` region and returns what was really there as a
+    `TerrainPiece`: its shape sampled finely, its mesh and convex hull, and its volume and mass as
+    measured from the grid. The hole and the piece match. A carve is set against the surface and
+    comes in two shapes: `BLOCK`, a squared-off block cut straight in (what the rock ability pulls
+    by default, chosen by `RockManipulationDefinition.chunk_shape`), and `LUMP`, a lumpy ball sunk
+    into the surface that leaves a bowl, kept for abilities that scoop matter out. A carve changes
+    points up to one grid spacing outside its region (the surface lies between points), so those
+    are visited too.
   - After every removal it checks that the matter around the cut is still connected to bedrock or
     the edge of the map (a downward-first flood fill with a size cap). Anything that isn't breaks
     off as a piece (`piece_detached`): cut a column's base and the whole column falls.

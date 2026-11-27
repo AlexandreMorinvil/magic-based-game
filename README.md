@@ -71,12 +71,13 @@ use physical key positions, so they stay in the same place on AZERTY and other l
 
 ### Rock extraction and manipulation (Stage 2)
 
-1. **Tear a chunk out.** Aim at the floor: an orange ring marks the earth you will take (red with a
-   reason such as "Too close" when you can't). Hold the left mouse button: the ring grows while you hold
-   (the arc around the crosshair shows how much, the hint how many kilograms) and you raise your arms.
-   Release: that chunk of the floor is torn out, rises from its hole and floats to you. A quick click gives
-   a small chunk of about 10 kg; about a second gives a 140 kg block that costs more energy, follows your
-   aim slowly and slows you down. The chunk is the floor itself: its top still carries the painted grid.
+1. **Tear a chunk out.** Aim at the floor: an orange square marks the block of earth you will take (red
+   with a reason such as "Too close" when you can't). Hold the left mouse button: the square grows while you
+   hold (the arc around the crosshair shows how much, the hint how many kilograms) and you raise your arms.
+   Release: that block of the floor is cut out, rises from its pit and floats to you. On the floor one of its
+   sides faces you; on a wall its sides are level. A quick click gives a small block of about 10 kg; about a
+   second gives a 140 kg block that costs more energy, follows your aim slowly and slows you down. The chunk
+   is the floor itself: its top still carries the painted grid.
 2. **Move it.** Look around: the rock follows your aim. The mouse wheel pushes it away or pulls it closer.
    You can walk, run and jump while holding it. It is a physical object: it bumps into walls and the dummy
    (swing it into the dummy for a light hit).
@@ -95,9 +96,10 @@ use physical key positions, so they stay in the same place on AZERTY and other l
 
 ### The arena is matter (terrain step)
 
-1. **Real holes.** Look into the hole a chunk left: it has the chunk's shape and goes as deep as the chunk
-   did. Walk into it; throw rocks into it. Holes stay until you reset.
-2. **Dig.** Stand at the edge of a hole and pull again from its bottom: it gets deeper. The top 1.4 m is
+1. **Real holes.** Look into the hole a chunk left: a square pit with straight walls, the chunk's shape, as
+   deep as the chunk was. Walk into it; throw rocks into it. Holes stay until you reset.
+2. **Dig.** Stand a step back from a pit and pull again from its bottom (from beside it you see the far half
+   of the bottom, past the near wall): it gets deeper. The top 1.4 m is
    brown soil; below it is grey stone, which is heavier (the hint shows more kilograms for the same
    size). At 5.4 m you reach dark bedrock: "Bedrock is too hard to pull".
 3. **You get what is there.** The chunk is the matter the gripped region really holds. Pull from the edge
@@ -118,9 +120,10 @@ use physical key positions, so they stay in the same place on AZERTY and other l
 
 Most values are exported, so they can be changed in the Inspector:
 
-- **Rock ability:** open `data/magic/earth/rock_manipulation.tres` for range, pull time, the size of the region
-  gripped by a quick and a full pull, the minimum chunk, energy costs (base and per kg), the heaviest rock you
-  can lift, hold distance and force, throw energy, speeds and charge.
+- **Rock ability:** open `data/magic/earth/rock_manipulation.tres` for range, pull time, the chunk shape
+  (`Block`, the default, or `Lump`: the earlier rounded, irregular chunks that leave bowls), the size of the
+  region gripped by a quick and a full pull, the minimum chunk, energy costs (base and per kg), the heaviest
+  rock you can lift, hold distance and force, throw energy, speeds and charge.
 - **Terrain layout and depth:** constants at the top of `src/arena/arena.gd` (grid spacing, floor level, soil
   depth, bedrock height, extent). The shapes of the platform, steps, columns and cliffs are built in the same
   file.
@@ -141,8 +144,9 @@ Most values are exported, so they can be changed in the Inspector:
 damage, respawn, reset, terrain features, camera collision, the rock ability against the dummy (extraction,
 rock sizes, the wheel, throw accuracy, knockback versus mass and speed, grabbing, dropping, energy, object
 limits, the dummy's respawn) and the terrain itself: a real hole whose volume and mass match the chunk,
-digging deeper into stone, bedrock, chunks from a column and a cliff face, a column collapsing, a rock
-settling back into the ground, and the reset restoring everything (75 checks):
+digging deeper into stone, bedrock, block-shaped chunks by default and rounded lumps when chosen, pits that keep
+the block's square corners, chunks from a column and a cliff face, a column collapsing, a rock settling back into
+the ground, and the reset restoring everything (79 checks):
 
 ```bash
 godot --headless --path . --script tests/smoke_test.gd
@@ -205,12 +209,14 @@ are configured by data; and shared `PhysicalObject` / `Hit` / `World` types let 
 ## Known limitations
 
 - Placeholder art only (primitive shapes, procedural stone). No sound yet: sound hooks come in Stage 3.
-- The terrain has a resolution of 1/3 m: small chunks leave rough, roundish holes, and a rock that settles
-  back into the ground becomes a softer mound than the rock was.
+- The terrain has a resolution of 1/3 m. Its mesh keeps edges and corners sharp, so a pit has the block's square
+  shape, but where a pit is turned relative to the terrain grid its inside corners and bottom edges are a little
+  uneven (a few centimetres), a small block (under half a metre) still leaves a rougher hole than the block
+  itself, and a rock that settles back into the ground becomes a softer mound than the rock was.
 - You can dig a pit deeper than you can jump out of (1.5 m), and you can't pull from right under your feet,
   so once at the bottom you are stuck until you press R. Raising earth (pillars, Stage 3) will fix this.
-- Tearing out a chunk does about 15 ms of work on the frame you release (more in a browser): a small hitch.
-  Building the terrain adds about half a second to start-up on desktop.
+- Tearing out a chunk does about 18 ms of work on the frame you release (more in a browser): a small hitch.
+  Building the terrain adds about a second to start-up on desktop.
 - The web export hasn't been re-tested since the terrain was added. The terrain uses about 70 MB of memory
   (measured on desktop), mostly its grid, the copy kept for the reset, and its collision shapes.
 - You can dig into the cliffs but not walk into them: the invisible boundary stays at the arena's edge.

@@ -263,7 +263,9 @@ func _chunk_center(key: Vector3i) -> Vector3:
 
 ## Subtracts the region from the terrain (when `apply`) or only measures what that would remove.
 func _carve(carve: TerrainCarve, apply: bool) -> Dictionary:
-	var span := grid.point_range(carve.get_bounds())
+	# Points up to one spacing outside the region change too (the surface lies between points),
+	# so they must be visited, or the cut is shallower than the region and the chunk lighter.
+	var span := grid.point_range(carve.get_bounds().grow(grid.spacing))
 	var first: Vector3i = span[0]
 	var last: Vector3i = span[1]
 	var d := grid.density

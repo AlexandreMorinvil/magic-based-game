@@ -56,7 +56,9 @@ func get_hint() -> String:
 
 
 ## What the ability would affect right now, for the target marker. Keys: "kind"
-## (StringName), "position" (Vector3), "radius" (float), "valid" (bool), optionally "object".
+## (StringName), "position" (Vector3), "radius" (float), "valid" (bool), optionally "object",
+## and optionally the outline's shape: "outline" (&"square" or &"circle"), "normal" (Vector3),
+## "half_size" (Vector2) and "basis" (Basis), as TerrainCarve.get_opening() gives them.
 ## Empty when there is nothing to show.
 func get_target_preview() -> Dictionary:
 	return {}

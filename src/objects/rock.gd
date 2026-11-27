@@ -19,8 +19,8 @@ func _init() -> void:
 	super()
 	kind = &"rock"
 	material_kind = Surface.EARTH
-	# Chunks of earth often have a rounded underside: damp their spin so they settle instead
-	# of rocking for seconds after landing.
+	# Some chunks of earth (lumps, pieces that broke off) have a rounded underside: damp their
+	# spin so they settle instead of rocking for seconds after landing.
 	angular_damp = 1.8
 	# Rocks are part of the battlefield: they never vanish on their own. When there are too
 	# many, World puts the oldest resting one back into the ground.

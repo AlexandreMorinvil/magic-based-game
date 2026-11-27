@@ -5,9 +5,11 @@ extends Ability
 ## - Gather: aim at any earth (the floor, a cliff face, a column, the inside of a hole) and hold
 ##   the trigger. The earth there is gripped, and the longer you hold, the bigger the chunk
 ##   (as far as energy allows). Release: the chunk is torn out of the terrain for good, leaving
-##   a hole of the same shape, and rises to you. It is the matter that was there, so it weighs
-##   what that matter weighs: open ground gives a full chunk, a thin wall or the edge of a hole
-##   less, and bedrock nothing. Cutting through something's support makes it break off.
+##   a hole of the same shape, and rises to you. By default it is a squared-off block: on the
+##   floor one of its sides faces the caster, on a wall its sides are level. It is the matter
+##   that was there, so it weighs what that matter weighs: open ground gives a full chunk, a
+##   thin wall or the edge of a hole less, and bedrock nothing. Cutting through something's
+##   support makes it break off.
 ## - Manipulate: it levitates in front of you and follows your aim; `adjust` (mouse wheel)
 ##   pushes it away or pulls it closer. The caster's force is limited, so heavy rocks lag.
 ## - Accumulate and release: press the trigger to throw it at the crosshair; hold first to
@@ -25,8 +27,6 @@ const LIFT_TIME := 0.24
 ## How long the arms keep pointing at the target after a throw (s).
 const FOLLOW_THROUGH_TIME := 0.3
 const AIM_RAY_LENGTH := 150.0
-## Seed of the region shape used to preview a target (the real chunk gets its own).
-const PREVIEW_SEED := 1
 
 var data: RockManipulationDefinition
 var state := State.IDLE
@@ -38,9 +38,12 @@ var hold_distance := 2.8
 var _target: Dictionary = {}
 var _pull_point := Vector3.ZERO
 var _pull_normal := Vector3.UP
+var _pull_facing := Vector3.FORWARD
 var _pull_time := 0.0
 var _pull_amount := 0.0
 var _pull_seed := 0
+## Seed of the next chunk's shape, so the target preview shows the shape that will be pulled.
+var _next_seed := 0
 var _pull_id := 0
 ## What the current pull would take: {"volume", "mass", "material"}.
 var _pull_estimate: Dictionary = {}
@@ -62,8 +65,9 @@ func _init(ability_definition: AbilityDefinition, owner_magic: MagicSystem) -> v
 	data = ability_definition as RockManipulationDefinition
 	hold_distance = data.hold_distance
 	_rng.randomize()
+	_next_seed = _rng.randi()
 	var room := SphereShape3D.new()
-	room.radius = data.max_chunk_radius * 0.7
+	room.radius = data.max_chunk_size * 0.5
 	_room_query.shape = room
 	_room_query.collision_mask = PhysicsLayers.CHARACTERS | PhysicsLayers.STRUCTURES | PhysicsLayers.OBJECTS
 
@@ -152,7 +156,9 @@ func get_target_preview() -> Dictionary:
 		State.IDLE:
 			return _target
 		State.PULLING:
-			return {"kind": &"pulling", "position": _pull_point, "normal": _pull_normal, "radius": _surface_radius_for(_pull_amount), "valid": true}
+			var preview := {"kind": &"pulling", "position": _pull_point, "normal": _pull_normal, "valid": true}
+			preview.merge(_carve_for(_pull_amount, _pull_seed).get_opening())
+			return preview
 		State.LIFTING, State.HOLDING:
 			return {"kind": &"held", "object": rock, "valid": true}
 	return {}
@@ -199,9 +205,11 @@ func _begin_pull(point: Vector3, normal: Vector3) -> void:
 	state = State.PULLING
 	_pull_point = point
 	_pull_normal = normal
+	_pull_facing = _facing_for(point, normal)
 	_pull_time = 0.0
 	_pull_amount = 0.0
-	_pull_seed = _rng.randi()
+	_pull_seed = _next_seed
+	_next_seed = _rng.randi()
 	_pull_id = _rng.randi()
 	_pull_estimate = _measure(0.0)
 	_release_requested = false
@@ -234,7 +242,7 @@ func _tear_out() -> void:
 	var cost := _cost_for(estimate)
 	var piece: TerrainPiece = null
 	if float(estimate["volume"]) >= data.min_chunk_volume and magic.can_pay(cost):
-		piece = world.terrain.extract(carve, carve.radius / data.chunk_detail)
+		piece = world.terrain.extract(carve, _size_for(_pull_amount) / data.chunk_detail)
 	if piece == null:
 		# The earth changed under the grip (or energy ran out): nothing comes out.
 		world.emit_effect(&"rock_pull_cancelled", _pull_point, {"id": _pull_id})
@@ -430,6 +438,7 @@ func _update_target(intent: CharacterIntent) -> void:
 	var point: Vector3 = ground["position"]
 	var normal: Vector3 = ground["normal"]
 	var material := terrain.material_at(point - normal * 0.1)
+	var carve := _carve_at(point, normal, _facing_for(point, normal), data.min_chunk_size, _next_seed)
 	var estimate := {}
 	var reason := ""
 	if _too_close(point):
@@ -439,7 +448,7 @@ func _update_target(intent: CharacterIntent) -> void:
 	elif not _has_room(point, normal):
 		reason = "No room here"
 	else:
-		estimate = terrain.measure(_carve_at(point, normal, data.min_chunk_radius, PREVIEW_SEED))
+		estimate = terrain.measure(carve)
 		if float(estimate["volume"]) < data.min_chunk_volume:
 			reason = "Not enough earth here"
 		elif not magic.can_pay(_cost_for(estimate)):
@@ -448,11 +457,11 @@ func _update_target(intent: CharacterIntent) -> void:
 		"kind": &"extract",
 		"position": point,
 		"normal": normal,
-		"radius": _surface_radius_for(0.0),
 		"material": estimate.get("material", material),
 		"valid": reason == "",
 		"reason": reason,
 	}
+	_target.merge(carve.get_opening())
 
 
 ## Ground straight ahead along the aim: just before what the crosshair is on, or at the maximum
@@ -500,12 +509,26 @@ func _clear_state() -> void:
 	_pull_estimate = {}
 
 
+## The region the current pull grips at `amount` (0..1).
 func _carve_for(amount: float, seed_value: int) -> TerrainCarve:
-	return _carve_at(_pull_point, _pull_normal, lerpf(data.min_chunk_radius, data.max_chunk_radius, amount), seed_value)
+	return _carve_at(_pull_point, _pull_normal, _pull_facing, _size_for(amount), seed_value)
 
 
-func _carve_at(point: Vector3, normal: Vector3, radius: float, seed_value: int) -> TerrainCarve:
-	return TerrainCarve.at_surface(point, normal, radius, seed_value)
+func _carve_at(point: Vector3, normal: Vector3, facing: Vector3, size: float, seed_value: int) -> TerrainCarve:
+	return TerrainCarve.shaped(data.chunk_shape, point, normal, facing, size, seed_value)
+
+
+## Width (m) of the region gripped at `amount` (0..1).
+func _size_for(amount: float) -> float:
+	return lerpf(data.min_chunk_size, data.max_chunk_size, amount)
+
+
+## Which way a block's sides line up: on the floor (or a ceiling) one side faces the caster, on
+## a wall or a slope they are level.
+func _facing_for(point: Vector3, normal: Vector3) -> Vector3:
+	if absf(normal.y) > 0.7:
+		return caster.global_position - point
+	return Vector3.UP
 
 
 ## What the current pull would take at `amount` (0..1).
@@ -515,10 +538,6 @@ func _measure(amount: float) -> Dictionary:
 
 func _cost_for(estimate: Dictionary) -> float:
 	return data.pull_base_cost + data.pull_cost_per_kg * float(estimate.get("mass", 0.0))
-
-
-func _surface_radius_for(amount: float) -> float:
-	return lerpf(data.min_chunk_radius, data.max_chunk_radius, amount) * sqrt(1.0 - TerrainCarve.SINK * TerrainCarve.SINK)
 
 
 ## "45 kg of soil", for the hint.
