@@ -10,6 +10,9 @@ extends Node3D
 ## (boulders, a spire, a slab). All of it is matter that earth magic can pull out, dig into, cut
 ## free and break, and the changes last until reset(). The ground is layered: soil on top, stone
 ## under it, and bedrock at the bottom that nothing can remove.
+## Water lies on it (a WaterField): a pond in the south-west, a stone cistern held shut by a plug
+## of earth above a dry channel that runs down to the pond, and a rock pool in the north-east.
+## The water follows the terrain as it changes: dig beside the pond and it pours into the hole.
 ## Things created during a fight (rocks, pieces that broke off) are spawned into World/Spawned.
 ## Characters spawn wherever they are placed in main.tscn; keep the centre and the south side
 ## of the arena clear for them.
@@ -32,6 +35,39 @@ const FLOOR_LEVEL := 0.0
 const SOIL_DEPTH := 1.4
 const BEDROCK_HEIGHT := -5.4
 
+## The water covers x and z from -WATER_EXTENT to WATER_EXTENT (the playable area and a little more).
+const WATER_EXTENT := 32.0
+## The pond: centre (x, z), radii (m), turn (rad), water level (m) and greatest depth (m).
+const POND_CENTER := Vector2(-18.0, 21.0)
+const POND_RADII := Vector2(6.0, 4.2)
+const POND_YAW := 0.3
+const POND_LEVEL := -0.3
+const POND_DEPTH := 1.6
+## The cistern: a square stone tank (centre, half its outer width, wall thickness, height of the
+## wall tops and of its inside floor) full of water up to CISTERN_LEVEL. A plug of earth
+## PLUG_WIDTH wide closes the middle of its south wall: pull it out and the water pours out.
+const CISTERN_CENTER := Vector2(-26.4, 11.2)
+const CISTERN_HALF := 2.1
+const CISTERN_WALL := 0.7
+const CISTERN_TOP := 1.5
+const CISTERN_FLOOR := 0.25
+const CISTERN_LEVEL := 1.2
+const PLUG_WIDTH := 1.0
+## The dry channel from the plug down to the pond: a curve through these points. Its bed rises from
+## CHANNEL_START at the cistern to a sill (CHANNEL_SILL, above the pond's level, so the channel
+## stays dry) four fifths of the way along, and drops to CHANNEL_END in the pond.
+const CHANNEL_POINTS: Array[Vector2] = [Vector2(-26.4, 13.4), Vector2(-24.8, 16.2), Vector2(-20.9, 17.6)]
+const CHANNEL_START := -0.4
+const CHANNEL_SILL := -0.22
+const CHANNEL_END := -0.55
+const CHANNEL_HALF_WIDTH := 0.35
+const CHANNEL_SIDE := 0.45
+## The rock pool, north-east: centre, radius, water level and depth.
+const POOL_CENTER := Vector2(24.5, -10.5)
+const POOL_RADIUS := 2.3
+const POOL_LEVEL := -0.15
+const POOL_DEPTH := 0.7
+
 ## Seed of the cliff layout. Change it for a different look.
 @export var layout_seed := 7:
 	set(value):
@@ -40,16 +76,23 @@ const BEDROCK_HEIGHT := -5.4
 			_rebuild()
 
 var terrain: VoxelTerrain
+## The water lying on the terrain.
+var water: WaterField
+
+var _water_noise: FastNoiseLite
 
 
 func _ready() -> void:
 	_build()
 
 
-## Restores everything a fight changed in the arena: the terrain goes back to how it was built.
+## Restores everything a fight changed in the arena: the terrain goes back to how it was built,
+## and the water to where it was.
 func reset() -> void:
 	if terrain != null:
 		terrain.reset()
+	if water != null:
+		water.reset()
 
 
 func _build() -> void:
@@ -64,6 +107,7 @@ func _rebuild() -> void:
 		remove_child(child)
 		child.queue_free()
 	terrain = null
+	water = null
 	_build()
 
 
@@ -120,8 +164,10 @@ func _build_terrain() -> void:
 	var grid := VoxelGrid.new(count, origin, spacing)
 	_fill_ground(grid)
 	_add_cliffs(grid)
+	_add_basins(grid)
 	_add_features(grid)
 	_add_outcrops(grid)
+	_add_cistern(grid)
 
 	var material := GameMaterials.terrain()
 	material.set_shader_parameter(&"ring_radius", COMBAT_RING_RADIUS)
@@ -131,6 +177,7 @@ func _build_terrain() -> void:
 	terrain.name = "Terrain"
 	add_child(terrain)
 	terrain.setup(grid, BEDROCK_HEIGHT)
+	_build_water()
 
 
 ## The ground under the whole arena: soil, then stone, then bedrock. Filled a layer at a time.
@@ -399,6 +446,155 @@ func _cliff_blocks() -> Array[Dictionary]:
 			"top": rng.randf_range(7.5, 9.3),
 		})
 	return blocks
+
+#endregion
+
+#region Water
+
+## The water lying on the terrain, filling the pond (and the end of the channel), the cistern and
+## the pool, and what draws it.
+func _build_water() -> void:
+	water = WaterField.new()
+	water.name = "Water"
+	add_child(water)
+	water.setup(terrain, Rect2(-WATER_EXTENT, -WATER_EXTENT, WATER_EXTENT * 2.0, WATER_EXTENT * 2.0))
+	water.fill(Vector3(POND_CENTER.x, 0.0, POND_CENTER.y), POND_LEVEL)
+	water.fill(Vector3(CISTERN_CENTER.x, 0.0, CISTERN_CENTER.y), CISTERN_LEVEL)
+	water.fill(Vector3(POOL_CENTER.x, 0.0, POOL_CENTER.y), POOL_LEVEL)
+	water.mark_initial()
+	var surface := WaterSurface.new()
+	surface.name = "WaterSurface"
+	add_child(surface)
+	surface.setup(water)
+
+
+## Hollows in the floor for water: the pond, the channel down to it and the rock pool.
+func _add_basins(grid: VoxelGrid) -> void:
+	_water_noise = FastNoiseLite.new()
+	_water_noise.seed = layout_seed + 3
+	_water_noise.frequency = 0.5
+	var pond_reach := maxf(POND_RADII.x, POND_RADII.y) + 2.0
+	_lower_ground(grid, Rect2(POND_CENTER - Vector2.ONE * pond_reach, Vector2.ONE * pond_reach * 2.0), _pond_height)
+	var low := CHANNEL_POINTS[0].min(CHANNEL_POINTS[1]).min(CHANNEL_POINTS[2]) - Vector2.ONE * 1.2
+	var high := CHANNEL_POINTS[0].max(CHANNEL_POINTS[1]).max(CHANNEL_POINTS[2]) + Vector2.ONE * 1.2
+	_lower_ground(grid, Rect2(low, high - low), _channel_height)
+	var pool_reach := POOL_RADIUS + 1.5
+	_lower_ground(grid, Rect2(POOL_CENTER - Vector2.ONE * pool_reach, Vector2.ONE * pool_reach * 2.0), _pool_height)
+
+
+## Lowers the floor inside `area` (x, z) to the height `height` gives (a function of x and z, m);
+## where it gives the floor level or more, the ground is left as it is.
+func _lower_ground(grid: VoxelGrid, area: Rect2, height: Callable) -> void:
+	var spacing := grid.spacing
+	var first_x := maxi(ceili((area.position.x - grid.origin.x) / spacing), 0)
+	var last_x := mini(floori((area.end.x - grid.origin.x) / spacing), grid.size.x - 1)
+	var first_z := maxi(ceili((area.position.y - grid.origin.z) / spacing), 0)
+	var last_z := mini(floori((area.end.y - grid.origin.z) / spacing), grid.size.z - 1)
+	var d := grid.density
+	var top_y := mini(ceili((FLOOR_LEVEL + spacing * 2.0 - grid.origin.y) / spacing), grid.size.y - 1)
+	for z in range(first_z, last_z + 1):
+		var wz := grid.origin.z + z * spacing
+		for x in range(first_x, last_x + 1):
+			var wx := grid.origin.x + x * spacing
+			var h: float = height.call(wx, wz)
+			if h >= FLOOR_LEVEL - 0.0001:
+				continue
+			# The distance to a sloping surface is shorter than the height above it.
+			var slope := Vector2(float(height.call(wx + 0.1, wz)) - h, float(height.call(wx, wz + 0.1)) - h).length() / 0.1
+			var scale := 1.0 / sqrt(1.0 + slope * slope)
+			for y in range(maxi(floori((h - spacing * 2.0 - grid.origin.y) / spacing), 0), top_y + 1):
+				var value := clampf((h - (grid.origin.y + y * spacing)) * scale, -spacing, spacing)
+				var i := (y * grid.size.z + z) * grid.size.x + x
+				if value < d[i]:
+					d[i] = value
+
+
+func _pond_height(x: float, z: float) -> float:
+	return _basin_height(Vector2(x, z), POND_CENTER, POND_RADII, POND_YAW, POND_LEVEL, POND_DEPTH, 1.3, 0.07)
+
+
+func _pool_height(x: float, z: float) -> float:
+	return _basin_height(Vector2(x, z), POOL_CENTER, Vector2(POOL_RADIUS, POOL_RADIUS * 0.85), 0.6, POOL_LEVEL, POOL_DEPTH, 0.9, 0.1)
+
+
+## Height of the ground at `p` in an oval basin whose shoreline (where the ground meets `level`) has
+## the given radii, wavering by `waver` (share of the radius). Under the water the bed slopes gently
+## from the shore and flattens out `deepest` m below the level; out of it, a bank `bank` m wide
+## rises to the floor.
+func _basin_height(p: Vector2, center: Vector2, radii: Vector2, yaw: float, level: float, deepest: float, bank: float, waver: float) -> float:
+	var local := (p - center).rotated(-yaw)
+	var rho := (local / radii).length()
+	var distance := local.length()
+	var reach := distance / rho if rho > 0.0001 else minf(radii.x, radii.y)
+	if distance > 0.0001:
+		reach *= 1.0 + waver * _water_noise.get_noise_2d(local.x / distance * 3.0, local.y / distance * 3.0)
+	var inside := reach - distance
+	if inside < 0.0:
+		var u := -inside / bank
+		if u >= 1.0:
+			return FLOOR_LEVEL
+		return level + (FLOOR_LEVEL - level) * (1.5 * u - 0.5 * u * u * u)
+	# The bed falls at a gentle 0.3 from the shore, steepest half-way, and is flat at the bottom.
+	var flat := clampf(reach * 0.7, 1.0, 3.8)
+	var a := minf(0.3, 1.4 * deepest / flat)
+	var c := (a * flat - 2.0 * deepest) / (flat * flat * flat)
+	var b := (-a - 3.0 * c * flat * flat) / (2.0 * flat)
+	var s := minf(inside, flat)
+	var below := a * s + b * s * s + c * s * s * s
+	return level - below + _water_noise.get_noise_2dv(p * 1.7) * 0.07 * below / deepest
+
+
+## Height of the channel's bed at (x, z), or the floor level away from it. It starts at the
+## cistern's wall (nothing behind that) and ends in the pond.
+func _channel_height(x: float, z: float) -> float:
+	var p := Vector2(x, z)
+	var best := INF
+	var best_t := 0.0
+	const SAMPLES := 30
+	for k in SAMPLES + 1:
+		var t := float(k) / SAMPLES
+		var distance := p.distance_squared_to(_channel_point(t))
+		if distance < best:
+			best = distance
+			best_t = t
+	if best_t <= 0.0 and (p - CHANNEL_POINTS[0]).dot(CHANNEL_POINTS[1] - CHANNEL_POINTS[0]) < 0.0:
+		return FLOOR_LEVEL
+	var across := sqrt(best)
+	var bed := lerpf(CHANNEL_START, CHANNEL_SILL, best_t / 0.8) if best_t < 0.8 else lerpf(CHANNEL_SILL, CHANNEL_END, (best_t - 0.8) / 0.2)
+	if across <= CHANNEL_HALF_WIDTH:
+		return bed
+	var u := (across - CHANNEL_HALF_WIDTH) / CHANNEL_SIDE
+	if u >= 1.0:
+		return FLOOR_LEVEL
+	return lerpf(bed, FLOOR_LEVEL, smoothstep(0.0, 1.0, u))
+
+
+func _channel_point(t: float) -> Vector2:
+	var a := CHANNEL_POINTS[0].lerp(CHANNEL_POINTS[1], t)
+	var b := CHANNEL_POINTS[1].lerp(CHANNEL_POINTS[2], t)
+	return a.lerp(b, t)
+
+
+## The cistern: a square tank of cut stone, sunk a little into the ground, whose south wall is
+## closed in the middle by a plug of packed earth (soil), right where the channel starts.
+func _add_cistern(grid: VoxelGrid) -> void:
+	var center := Vector3(CISTERN_CENTER.x, FLOOR_LEVEL, CISTERN_CENTER.y)
+	var bottom := FLOOR_LEVEL - 0.6
+	var outer_center := Vector3(center.x, (CISTERN_TOP + bottom) * 0.5, center.z)
+	var outer_half := Vector3(CISTERN_HALF, (CISTERN_TOP - bottom) * 0.5, CISTERN_HALF)
+	var inner := CISTERN_HALF - CISTERN_WALL
+	var inner_center := Vector3(center.x, (CISTERN_FLOOR + CISTERN_TOP + 1.0) * 0.5, center.z)
+	var inner_half := Vector3(inner, (CISTERN_TOP + 1.0 - CISTERN_FLOOR) * 0.5, inner)
+	var plug_center := Vector3(center.x, outer_center.y, center.z + CISTERN_HALF - CISTERN_WALL * 0.5)
+	var plug_half := Vector3(PLUG_WIDTH * 0.5, outer_half.y, CISTERN_WALL * 0.5 + 0.05)
+	var reach := outer_half + Vector3.ONE * grid.spacing * 2.0
+	var bounds := AABB(outer_center - reach, reach * 2.0)
+	var tank := func(at: Vector3) -> float:
+		return maxf(_box_distance(at - outer_center, outer_half), -_box_distance(at - inner_center, inner_half))
+	grid.stamp(bounds, func(at: Vector3) -> float:
+		return -maxf(float(tank.call(at)), -_box_distance(at - plug_center, plug_half)), TerrainMaterials.CUT_STONE)
+	grid.stamp(bounds, func(at: Vector3) -> float:
+		return -maxf(float(tank.call(at)), _box_distance(at - plug_center, plug_half)), TerrainMaterials.SOIL)
 
 #endregion
 

@@ -5,7 +5,9 @@ extends Node3D
 ##   the ground giving way and a short crunch of earth), deeper, longer and louder for heavier
 ##   chunks; a rock cut free of the ground gets a deeper one still;
 ## - the grinding rumble of rock straining against the ground while it is being cut free or a
-##   heavy rock is being lifted, louder and higher as the effort builds.
+##   heavy rock is being lifted, louder and higher as the effort builds;
+## - splashes: a small plop and hiss for a chunk or a mass of water, a deep heavy one for a big
+##   rock or a character falling in.
 ## Like Vfx, it only listens to the World's presentation events: removing this node changes
 ## nothing in the game.
 
@@ -16,6 +18,8 @@ const VOICES := 6
 var _light_boom: AudioStreamWAV
 var _heavy_boom: AudioStreamWAV
 var _rumble: AudioStreamWAV
+var _small_splash: AudioStreamWAV
+var _big_splash: AudioStreamWAV
 var _voices: Array[AudioStreamPlayer3D] = []
 var _next_voice := 0
 var _rumble_voice: AudioStreamPlayer3D
@@ -32,6 +36,8 @@ func _ready() -> void:
 	_light_boom = _make_boom(150.0, 55.0, 0.07, 0.05, 0.4)
 	_heavy_boom = _make_boom(105.0, 36.0, 0.2, 0.16, 1.0)
 	_rumble = _make_rumble(2.0)
+	_small_splash = _make_splash(0.55, 520.0, 0.35, 3)
+	_big_splash = _make_splash(1.1, 260.0, 1.0, 5)
 	for i in VOICES:
 		var voice := AudioStreamPlayer3D.new()
 		voice.unit_size = 8.0
@@ -66,6 +72,14 @@ func _process(delta: float) -> void:
 
 func _on_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
 	match kind:
+		&"water_splash":
+			var strength := clampf(float(details.get("mass", 20.0)) * float(details.get("speed", 3.0)) / 1500.0, 0.0, 1.0)
+			if details.get("blob", false):
+				strength = clampf(float(details.get("volume", 0.05)) * 3.0, 0.0, 1.0)
+			if strength < 0.35:
+				_play(_small_splash, at, lerpf(-12.0, -2.0, strength / 0.35), lerpf(1.25, 0.95, strength / 0.35))
+			else:
+				_play(_big_splash, at, lerpf(-4.0, 3.0, (strength - 0.35) / 0.65), lerpf(1.1, 0.8, (strength - 0.35) / 0.65))
 		&"rock_extracted":
 			var heft := Rock.heft_of(details.get("mass", 50.0))
 			# The pitch scales both the pitch and the length: heavier is lower and longer.
@@ -183,6 +197,53 @@ static func _make_rumble(seconds: float) -> AudioStreamWAV:
 	for i in count:
 		samples[i] /= peak
 	return _to_wav(samples, 0.8, true)
+
+
+## A splash of `seconds`: a plop (a tone dropping fast to `plop_hz`, the air pocket closing), a
+## wash of noise that fades out (the water thrown up and falling back, darker and stronger with
+## `weight` 0..1) and a few bubbles bursting in its tail.
+static func _make_splash(seconds: float, plop_hz: float, weight: float, bubbles: int) -> AudioStreamWAV:
+	var count := int(seconds * MIX_RATE)
+	var samples := PackedFloat32Array()
+	samples.resize(count)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 23
+	var hiss_k := 1.0 - exp(-TAU * 5200.0 / MIX_RATE)
+	var wash_k := 1.0 - exp(-TAU * lerpf(1400.0, 500.0, weight) / MIX_RATE)
+	var hiss := 0.0
+	var wash := 0.0
+	var phase := 0.0
+	var bubble_phase := 0.0
+	var bubble_hz := 0.0
+	var bubble_start := -1.0
+	var next_bubble := seconds * 0.25
+	var peak := 0.001
+	for i in count:
+		var t := float(i) / MIX_RATE
+		var noise := rng.randf_range(-1.0, 1.0)
+		hiss += (noise - hiss) * hiss_k
+		wash += (noise - wash) * wash_k
+		var envelope := (1.0 - exp(-t / 0.006)) * exp(-t / (seconds * 0.3))
+		phase += TAU * lerpf(plop_hz, plop_hz * 3.0, exp(-t / 0.015)) / MIX_RATE
+		var plop := sin(phase) * exp(-t / 0.06)
+		if bubbles > 0 and t >= next_bubble:
+			bubble_start = t
+			bubble_hz = rng.randf_range(700.0, 1600.0)
+			next_bubble = t + rng.randf_range(0.05, seconds * 0.6 / bubbles)
+		var bubble := 0.0
+		if bubble_start >= 0.0:
+			var age := t - bubble_start
+			bubble_phase += TAU * bubble_hz * (1.0 + age * 6.0) / MIX_RATE
+			bubble = sin(bubble_phase) * exp(-age / 0.025) * exp(-t / seconds)
+		var value := tanh(1.6 * (0.6 * hiss * envelope + (1.5 + 2.0 * weight) * wash * envelope + 0.7 * plop + 0.25 * bubble))
+		samples[i] = value
+		peak = maxf(peak, absf(value))
+	var fade := int(0.03 * MIX_RATE)
+	for i in count:
+		samples[i] /= peak
+		if i > count - fade:
+			samples[i] *= float(count - i) / fade
+	return _to_wav(samples, 0.8, false)
 
 
 static func _to_wav(samples: PackedFloat32Array, gain: float, loop: bool) -> AudioStreamWAV:

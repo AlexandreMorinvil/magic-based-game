@@ -21,6 +21,9 @@ extends Node3D
 signal piece_detached(piece: TerrainPiece)
 ## Matter too small to become an object crumbled to dust (presentation only).
 signal crumbled(at: Vector3, volume: float)
+## The matter inside `bounds` (world space) changed: what rests on the ground there (water) must
+## look at it again.
+signal changed(bounds: AABB)
 
 ## Chunk size, in grid cells per side. Bigger chunks mean fewer draw calls but slower rebuilds.
 const CHUNK_CELLS := 24
@@ -116,6 +119,7 @@ func reset() -> void:
 		_dirty[key] = true
 	_modified.clear()
 	flush()
+	changed.emit(grid.get_bounds())
 
 
 #region Queries
@@ -944,6 +948,8 @@ func _mark_points(points: PackedInt32Array) -> void:
 ## is a corner of the cells on both sides of it, and a chunk also uses the cells just below its
 ## own range.
 func _mark_region(first: Vector3i, last: Vector3i) -> void:
+	var corner := grid.point_position(first.x, first.y, first.z)
+	changed.emit(AABB(corner, Vector3(last - first) * grid.spacing))
 	var low := (first - Vector3i.ONE).max(Vector3i.ZERO) / CHUNK_CELLS
 	var high := ((last + Vector3i.ONE) / CHUNK_CELLS).min(_chunk_count - Vector3i.ONE)
 	for y in range(low.y, high.y + 1):

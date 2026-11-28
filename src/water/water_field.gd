@@ -1,0 +1,1148 @@
+@tool
+class_name WaterField
+extends Node3D
+## Water lying on the terrain: ponds, pools, streams, puddles. One body of matter for the whole
+## arena, simulated cheaply enough that it can be splashed, drained and bent all the time.
+##
+## How it works (a "virtual pipes" shallow-water model, as in many terrain games):
+## - The arena is divided into columns, one per terrain grid column (1/3 m). Each column holds a
+##   depth of water resting on the ground (`ground`: the height of the terrain there, read from
+##   the VoxelTerrain). The water surface is the ground plus the depth.
+## - Between neighbouring columns, water flows through a "pipe" whose flow speeds up while one
+##   surface is higher than the other and keeps its momentum, so the water sloshes, makes waves
+##   and runs downhill. A column never gives more than it holds, and water only ever moves from
+##   one column to the next, so the total amount never changes: what drains out of a pond is in
+##   the hole it drained into.
+## - The columns are grouped in tiles of 16 x 16. A tile where the water has come to rest goes to
+##   sleep and costs nothing until something disturbs it (water added or taken, the ground dug
+##   under it, a rock falling in, water arriving from a neighbour). A pond at rest is free.
+## - The ground of a column follows the terrain as it is dug, filled and cut. A column can have
+##   gaps (a hole through a wall, the space under an overhang or, later, a tunnel): water reaching
+##   a gap from the side pours through it onto the floor below, while water coming from above
+##   rests on top.
+## - Rocks and characters in the water push it aside (they raise the water around them by what
+##   they displace) and make waves when they move. Rocks are held up a little (buoyancy: they
+##   sink more slowly) and slowed down (drag): see PhysicalObject. Characters wade and swim: see
+##   GameCharacter.
+##
+## Limits of the model: one water surface per column (no water under water, no water held up in
+## a tunnel's ceiling), and a waterfall is a steep slope of water rather than a falling sheet.
+##
+## Water taken out of it (by water magic, later) becomes a WaterBlob that carries its volume and
+## gives it back when it splashes down: see take() and add(). Presentation (WaterSurface, Vfx)
+## reads the field and its signals; it never changes it.
+
+## The water changed in these tiles (indices) since they were last drawn: they must be redrawn.
+signal stepped(tiles: PackedInt32Array)
+## Something hit the water or burst out of it (presentation only): where, and how hard.
+signal splashed(at: Vector3, details: Dictionary)
+
+## Mass of one cubic metre of water (kg/m³). A game value on the same scale as the terrain's
+## matter (TerrainMaterials.DENSITIES), which is far lighter than real rock: water is about 40%
+## as dense as the rock, as in reality, so rocks sink, a little lighter than in the air.
+const DENSITY := 40.0
+## Columns per side of a tile (the unit that sleeps and wakes).
+const TILE := 16
+## While water runs fast somewhere (a broken wall pouring out), it is simulated every physics tick
+## (60 times a second): with longer steps, fast water crosses too much of a column per step and
+## starts to tremble. Once no column's surface rises or falls faster than SLOW_RATE (m/s) (waves,
+## a slow trickle), it is simulated every other tick, with steps twice as long: half the cost.
+const SLOW_RATE := 0.25
+## It is redrawn every DRAW_TICKS ticks; the drawing blends between them.
+const DRAW_TICKS := 2
+const GRAVITY := 9.8
+## Share of its flow a pipe keeps after a second (the rest is lost to the water's own turbulence).
+const DAMPING := 0.6
+## The bed slows shallow water down: a pipe loses this much of its flow per second (m/s), divided by
+## the depth of the water in it. Thin sheets run slower than deep water.
+const FRICTION := 0.02
+## The flow through a pipe grows with the depth of the water in it, up to this depth (m). With
+## MAX_SPEED, it keeps the water from crossing more than a quarter of a column per step: beyond
+## that the simulation would start to tremble.
+const MAX_FLOW_DEPTH := 1.6
+## Fastest the water may run (m/s).
+const MAX_SPEED := 2.4
+## Surfaces closer than this (m) count as level: the water stops instead of trembling.
+const TENSION := 0.0004
+## A sheet of water shallower than FILM_DEPTH (m) clings to the ground: it only moves where the
+## surfaces differ by more than FILM_TENSION (m). A flood spread over flat ground comes to rest
+## instead of creeping on for minutes.
+const FILM_DEPTH := 0.03
+const FILM_TENSION := 0.004
+## A sleeping tile is only woken by a neighbour whose surface differs from its own by more than
+## this (m) somewhere along their border (or by water arriving onto dry ground): more than the
+## little differences tiles are left with when they fall asleep, or two neighbours would keep waking
+## each other up.
+const WAKE_HEAD := 0.005
+## Water doesn't spread onto dry ground unless its surface is this much higher (m): spilt water
+## stops as a puddle about a centimetre deep instead of thinning out forever.
+const PUDDLE_DEPTH := 0.012
+## Less water than this (m) in a column counts as none.
+const WET := 0.0002
+## Once no column of a tile rises or falls faster than SETTLE_RATE (m/s), its pipes between surfaces
+## less than SETTLE_HEAD (m) apart keep only SETTLE_KEEP of their flow after a second: the last
+## small ripples die out within a second instead of sloshing on for half a minute (the shader's
+## ripples keep the surface alive). Water running down a slope or out of a hole keeps going.
+const SETTLE_RATE := 0.03
+const SETTLE_HEAD := 0.006
+const SETTLE_KEEP := 0.002
+## In a settling tile, surfaces closer than this (m) count as level: a trickle over a sill or out of
+## a pond stops once there is almost nothing left to run, instead of dribbling on for minutes.
+const SETTLE_TENSION := 0.002
+## A tile goes to sleep after SLEEP_TIME seconds in which no column rose or fell faster than
+## SLEEP_RATE (m/s).
+const SLEEP_RATE := 0.01
+const SLEEP_TIME := 0.5
+## Gaps in a column thinner than this (m) are ignored: water can't get through.
+const MIN_GAP := 0.12
+## Ground height given to columns outside the water's area: a wall nothing flows into.
+const WALL := 10000.0
+## Most columns one fill() may flood (a basin that leaks into the whole arena is an error).
+const FILL_LIMIT := 40000
+## Rocks and characters falling into the water faster than this (m/s) splash.
+const SPLASH_SPEED := 2.0
+## Characters push water aside as a cylinder this wide (m radius) and tall (m).
+const CHARACTER_RADIUS := 0.3
+const CHARACTER_HEIGHT := 1.8
+
+## The terrain the water rests on.
+var terrain: VoxelTerrain
+## Columns along x and z, including a ring of wall columns all round.
+var size := Vector2i.ZERO
+## Tiles along x and z.
+var tiles := Vector2i.ZERO
+## World x and z of column (0, 0).
+var origin := Vector2.ZERO
+## Width of a column (m), the terrain's grid spacing.
+var cell_size := 1.0 / 3.0
+## Per column: height of the floor the water rests on (m), how deep the water is (m), and how much
+## of the water's height is taken by rocks or characters standing in it (m).
+var ground := PackedFloat32Array()
+var depth := PackedFloat64Array()
+var obstacle := PackedFloat32Array()
+## Flow (m³/s) from each column to its neighbour in +x and in +z.
+var flow_x := PackedFloat32Array()
+var flow_z := PackedFloat32Array()
+## Time the water took this physics tick (ms; 0 when it didn't step), and on average over the last
+## second or so.
+var tick_ms := 0.0
+var average_ms := 0.0
+
+var _area := 1.0 / 9.0
+## Per column: share (0..1) of its planned outflow it can afford this step.
+var _limit := PackedFloat32Array()
+## Columns whose terrain has gaps: their layers as [top 0, bottom 1, top 1, ...] (heights of the
+## top of each run of matter and of the bottom of the run above it, lowest first).
+var _layers: Dictionary[int, PackedFloat32Array] = {}
+## Per tile: its columns that have layers.
+var _tile_layered: Array[PackedInt32Array] = []
+## Per tile: 1 once its ground has been read from the terrain.
+var _tile_ready := PackedByteArray()
+var _awake := PackedByteArray()
+var _awake_list := PackedInt32Array()
+## Per tile: how long its water has been almost still (s).
+var _quiet := PackedFloat32Array()
+## Per tile: the fastest any of its columns rose or fell at the last step (m/s).
+var _motion := PackedFloat32Array()
+## Every awake tile is calm enough to be simulated every other tick.
+var _slow := false
+## Columns whose terrain changed since the last step.
+var _stale: Dictionary[int, bool] = {}
+## Terrain column of water column (0, 0).
+var _column_offset := Vector2i.ZERO
+var _bedrock_layer := 0
+var _initial_depth := PackedFloat64Array()
+var _total := 0.0
+var _tick := 0
+## Tiles that changed since they were last drawn.
+var _undrawn: Dictionary[int, bool] = {}
+var _last_motion: Dictionary[int, float] = {}
+## Columns where something stands in the water: column -> height it takes (m).
+var _obstacle_cells: Dictionary[int, float] = {}
+## The deepest each body (instance id) has been in the water since it went in (m, 0 while it is out
+## of it), and the height of its bottom at the last step (to know how fast it moves, even when
+## magic moves it).
+var _body_depths: Dictionary[int, float] = {}
+var _body_bottoms: Dictionary[int, float] = {}
+## The room each body (instance id) took in the water at the last step: [columns, heights]. A rock
+## lying still keeps it without being measured again.
+var _body_room: Dictionary[int, Array] = {}
+var _world: World
+
+
+func _enter_tree() -> void:
+	if not Engine.is_editor_hint():
+		_world = World.of(self)
+
+
+func _physics_process(_delta: float) -> void:
+	if Engine.is_editor_hint() or terrain == null:
+		return
+	_tick += 1
+	tick_ms = 0.0
+	if not _slow:
+		step(1.0 / Engine.physics_ticks_per_second)
+	elif _tick % 2 == 0:
+		step(2.0 / Engine.physics_ticks_per_second)
+	average_ms = lerpf(average_ms, tick_ms, 0.05)
+	if _tick % DRAW_TICKS == 0 and not _undrawn.is_empty():
+		var tile_list := PackedInt32Array(_undrawn.keys())
+		_undrawn.clear()
+		stepped.emit(tile_list)
+
+
+## Lays the water over `source`, covering the area `area` (world x and z, metres). It starts
+## dry: fill() floods basins.
+func setup(source: VoxelTerrain, area: Rect2) -> void:
+	terrain = source
+	var grid := terrain.grid
+	cell_size = grid.spacing
+	_area = cell_size * cell_size
+	_bedrock_layer = maxi(ceili((terrain.bedrock_height - grid.origin.y) / cell_size), 0)
+	# The water's columns are the terrain's grid columns inside the area, in whole tiles, with one
+	# more all round (walls).
+	var first := Vector2i(ceili((area.position.x - grid.origin.x) / cell_size), ceili((area.position.y - grid.origin.z) / cell_size))
+	first = first.max(Vector2i.ONE)
+	var wanted := Vector2i(ceili(area.size.x / cell_size), ceili(area.size.y / cell_size))
+	var room := Vector2i(grid.size.x - 1, grid.size.z - 1) - first
+	tiles = Vector2i(mini(ceili(wanted.x / float(TILE)), room.x / TILE), mini(ceili(wanted.y / float(TILE)), room.y / TILE))
+	size = tiles * TILE + Vector2i(2, 2)
+	_column_offset = first - Vector2i.ONE
+	origin = Vector2(grid.origin.x + _column_offset.x * cell_size, grid.origin.z + _column_offset.y * cell_size)
+	var count := size.x * size.y
+	ground = PackedFloat32Array()
+	ground.resize(count)
+	ground.fill(WALL)
+	depth = PackedFloat64Array()
+	depth.resize(count)
+	obstacle = PackedFloat32Array()
+	obstacle.resize(count)
+	flow_x = PackedFloat32Array()
+	flow_x.resize(count)
+	flow_z = PackedFloat32Array()
+	flow_z.resize(count)
+	_limit = PackedFloat32Array()
+	_limit.resize(count)
+	_limit.fill(1.0)
+	var tile_count := tiles.x * tiles.y
+	_tile_ready = PackedByteArray()
+	_tile_ready.resize(tile_count)
+	_awake = PackedByteArray()
+	_awake.resize(tile_count)
+	_quiet = PackedFloat32Array()
+	_quiet.resize(tile_count)
+	_motion = PackedFloat32Array()
+	_motion.resize(tile_count)
+	_tile_layered.clear()
+	_tile_layered.resize(tile_count)
+	for t in tile_count:
+		_tile_layered[t] = PackedInt32Array()
+	_awake_list.clear()
+	_layers.clear()
+	_stale.clear()
+	_obstacle_cells.clear()
+	_body_depths.clear()
+	_total = 0.0
+	if not terrain.changed.is_connected(_on_terrain_changed):
+		terrain.changed.connect(_on_terrain_changed)
+
+
+## Floods the basin around `at` with water up to `level` (m): every column connected to it whose
+## ground is below that level. Returns the volume added (m³).
+func fill(at: Vector3, level: float) -> float:
+	var start := cell_of(at)
+	if start < 0:
+		return 0.0
+	_ensure_ready(start)
+	if ground[start] >= level:
+		return 0.0
+	var seen: Dictionary[int, bool] = {start: true}
+	var stack := PackedInt32Array([start])
+	var flooded := PackedInt32Array()
+	while not stack.is_empty():
+		var c := stack[stack.size() - 1]
+		stack.resize(stack.size() - 1)
+		flooded.append(c)
+		if flooded.size() > FILL_LIMIT:
+			push_warning("WaterField.fill: the basin at %s leaks; nothing was filled." % at)
+			return 0.0
+		for n: int in [c - 1, c + 1, c - size.x, c + size.x]:
+			if seen.has(n):
+				continue
+			seen[n] = true
+			_ensure_ready(n)
+			if ground[n] < level:
+				stack.append(n)
+	var added := 0.0
+	for c in flooded:
+		var wanted := float(level - ground[c])
+		if wanted > depth[c]:
+			added += (wanted - depth[c]) * _area
+			depth[c] = wanted
+	_total += added
+	return added
+
+
+## Remembers the water as it is now: reset() returns to it.
+func mark_initial() -> void:
+	_initial_depth = depth.duplicate()
+
+
+## Restores the water as it was when mark_initial() was called, on the terrain as it is now
+## (reset the terrain first).
+func reset() -> void:
+	if terrain == null:
+		return
+	if _initial_depth.size() == depth.size():
+		depth = _initial_depth.duplicate()
+	else:
+		depth.fill(0.0)
+	flow_x.fill(0.0)
+	flow_z.fill(0.0)
+	obstacle.fill(0.0)
+	_limit.fill(1.0)
+	_obstacle_cells.clear()
+	_body_depths.clear()
+	_body_bottoms.clear()
+	_body_room.clear()
+	_stale.clear()
+	for t in _awake_list:
+		_awake[t] = 0
+		_quiet[t] = 0.0
+	_awake_list.clear()
+	_slow = false
+	_undrawn.clear()
+	var ready := ready_tiles()
+	for t in ready:
+		_read_tile_ground(t, true)
+	_total = measure_volume()
+	stepped.emit(ready)
+
+#region Queries
+
+## The water column at world point `at` (only x and z count), or -1 outside the water's area.
+func cell_of(at: Vector3) -> int:
+	var x := roundi((at.x - origin.x) / cell_size)
+	var z := roundi((at.z - origin.y) / cell_size)
+	if x < 1 or z < 1 or x > size.x - 2 or z > size.y - 2:
+		return -1
+	return z * size.x + x
+
+
+## World position of a column's centre, at the height of its water surface.
+func cell_position(c: int) -> Vector3:
+	var x := c % size.x
+	var z := c / size.x
+	return Vector3(origin.x + x * cell_size, surface_of(c), origin.y + z * cell_size)
+
+
+## Height of the water surface in a column (m), or -INF if it is dry.
+func surface_of(c: int) -> float:
+	if c < 0 or depth[c] <= WET:
+		return -INF
+	return ground[c] + obstacle[c] + depth[c]
+
+
+## Height of the water surface at (x, z) of `at` (m), or -INF where there is no water.
+func level_at(at: Vector3) -> float:
+	return surface_of(cell_of(at))
+
+
+## Depth of water at (x, z) of `at` (m), 0 where there is none.
+func depth_at(at: Vector3) -> float:
+	var c := cell_of(at)
+	return depth[c] if c >= 0 and depth[c] > WET else 0.0
+
+
+## Highest water surface (m) at the columns within `radius` of (x, z) of `at` (its centre and four
+## points around it), or -INF if they are all dry. What a body that far across is floating in.
+func level_near(at: Vector3, radius: float) -> float:
+	var best := level_at(at)
+	if radius > cell_size * 0.5:
+		for offset: Vector3 in [Vector3(radius, 0.0, 0.0), Vector3(-radius, 0.0, 0.0), Vector3(0.0, 0.0, radius), Vector3(0.0, 0.0, -radius)]:
+			best = maxf(best, level_at(at + offset))
+	return best
+
+
+## Highest water surface (m) at four points `radius` away from (x, z) of `at`, or at `at` itself if
+## those are all dry; -INF if there is no water. What a body that wide is standing or floating in:
+## the water right under it is lifted by the room the body takes in it.
+func level_around(at: Vector3, radius: float) -> float:
+	var best := -INF
+	for offset: Vector3 in [Vector3(radius, 0.0, 0.0), Vector3(-radius, 0.0, 0.0), Vector3(0.0, 0.0, radius), Vector3(0.0, 0.0, -radius)]:
+		best = maxf(best, level_at(at + offset))
+	return best if best > -INF else level_at(at)
+
+
+func is_underwater(at: Vector3) -> bool:
+	return at.y < level_at(at)
+
+
+## The first point where the segment from `from` to `to` meets the water surface from above:
+## {"position", "normal", "depth" (of the water there), "cell"}, or empty.
+func intersect_ray(from: Vector3, to: Vector3) -> Dictionary:
+	var length := from.distance_to(to)
+	if length < 0.001:
+		return {}
+	var step_length := cell_size * 0.5
+	var steps := ceili(length / step_length)
+	var previous := from
+	var was_above := from.y > level_at(from)
+	for i in range(1, steps + 1):
+		var point := from.lerp(to, float(i) / steps)
+		var above := point.y > level_at(point)
+		if was_above and not above:
+			# Narrow it down between the last point above the water and this one.
+			var low := previous
+			var high := point
+			for k in 6:
+				var middle := (low + high) * 0.5
+				if middle.y > level_at(middle):
+					low = middle
+				else:
+					high = middle
+			var c := cell_of(high)
+			var hit := Vector3(high.x, surface_of(c), high.z)
+			return {"position": hit, "normal": Vector3.UP, "depth": depth[c], "cell": c}
+		was_above = above
+		previous = point
+	return {}
+
+
+## Total volume of water in the field (m³), kept up to date as water is added and taken.
+func total_volume() -> float:
+	return _total
+
+
+## Total volume of water (m³), counted column by column (slower; for checks).
+func measure_volume() -> float:
+	var sum := 0.0
+	for value in depth:
+		sum += value
+	return sum * _area
+
+
+## Volume of water (m³) in the columns inside a box (x and z only).
+func volume_in(box: AABB) -> float:
+	var first := Vector2i(maxi(ceili((box.position.x - origin.x) / cell_size), 1), maxi(ceili((box.position.z - origin.y) / cell_size), 1))
+	var last := Vector2i(mini(floori((box.end.x - origin.x) / cell_size), size.x - 2), mini(floori((box.end.z - origin.y) / cell_size), size.y - 2))
+	var sum := 0.0
+	for z in range(first.y, last.y + 1):
+		for x in range(first.x, last.x + 1):
+			sum += depth[z * size.x + x]
+	return sum * _area
+
+
+## Volume (m³) of the water's room taken by rocks and characters standing in it.
+func displaced_volume() -> float:
+	var sum := 0.0
+	for c: int in _obstacle_cells:
+		sum += obstacle[c]
+	return sum * _area
+
+
+func awake_tile_count() -> int:
+	return _awake_list.size()
+
+
+## Tiles whose ground has been read from the terrain (all others are dry).
+func ready_tiles() -> PackedInt32Array:
+	var result := PackedInt32Array()
+	for t in _tile_ready.size():
+		if _tile_ready[t] == 1:
+			result.append(t)
+	return result
+
+
+## Share (0..1) of the way from the water as it was drawn before to as it was drawn last, for
+## drawing it between the two.
+func step_fraction() -> float:
+	var ticks := float(_tick % DRAW_TICKS) + Engine.get_physics_interpolation_fraction()
+	return clampf(ticks / DRAW_TICKS, 0.0, 1.0)
+
+
+## First and last column (x, z, inclusive) of a tile.
+func tile_columns(t: int) -> Rect2i:
+	var tx := t % tiles.x
+	var tz := t / tiles.x
+	return Rect2i(1 + tx * TILE, 1 + tz * TILE, TILE, TILE)
+
+#endregion
+
+#region Taking and adding water
+
+## Takes up to `volume` m³ of water from the columns within `radius` of (x, z) of `at`, more where
+## it is deeper and nearer the middle. Returns the volume really taken (less where there is less
+## water). The hole it leaves refills from around: a dip and waves.
+func take(at: Vector3, radius: float, volume: float) -> float:
+	if terrain == null or volume <= 0.0:
+		return 0.0
+	var cells := PackedInt32Array()
+	var weights := PackedFloat32Array()
+	var total_weight := 0.0
+	for c in _columns_within(at, radius):
+		if depth[c] <= WET:
+			continue
+		var offset := Vector2(cell_position(c).x - at.x, cell_position(c).z - at.z)
+		var weight := float(depth[c]) * (1.0 - minf(offset.length_squared() / (radius * radius), 0.95))
+		cells.append(c)
+		weights.append(weight)
+		total_weight += weight
+	if total_weight <= 0.0:
+		return 0.0
+	var taken := 0.0
+	for k in cells.size():
+		var c := cells[k]
+		var share := minf(volume * weights[k] / total_weight, float(depth[c]) * _area)
+		depth[c] -= share / _area
+		taken += share
+		_wake_cell(c)
+	_total -= taken
+	return taken
+
+
+## Pours `volume` m³ of water onto the ground around (x, z) of `at`, spread over `radius` m (more
+## in the middle). Columns whose ground is well above `at` (a wall it hit) get none. The water then
+## runs where the ground takes it: into a pond (waves), downhill, or it stays as a puddle.
+func add(at: Vector3, volume: float, radius: float) -> void:
+	if terrain == null or volume <= 0.0:
+		return
+	radius = maxf(radius, cell_size)
+	var cells := PackedInt32Array()
+	var weights := PackedFloat32Array()
+	var total_weight := 0.0
+	for c in _columns_within(at, radius):
+		if ground[c] + obstacle[c] > at.y + 0.4 and ground[c] < WALL:
+			continue
+		if ground[c] >= WALL:
+			continue
+		var position := cell_position(c)
+		var offset := Vector2(position.x - at.x, position.z - at.z)
+		var weight := 1.0 - minf(offset.length_squared() / (radius * radius), 0.9)
+		cells.append(c)
+		weights.append(weight)
+		total_weight += weight
+	if total_weight <= 0.0:
+		# Nowhere near: give it to the nearest column of the area.
+		var nearest := _nearest_cell(at)
+		_ensure_ready(nearest)
+		cells = PackedInt32Array([nearest])
+		weights = PackedFloat32Array([1.0])
+		total_weight = 1.0
+	for k in cells.size():
+		var c := cells[k]
+		depth[c] += volume * weights[k] / total_weight / _area
+		_wake_cell(c)
+	_total += volume
+
+
+## The columns of the area within `radius` of (x, z) of `at` (their ground read from the terrain).
+func _columns_within(at: Vector3, radius: float) -> PackedInt32Array:
+	var result := PackedInt32Array()
+	var reach := ceili(radius / cell_size)
+	var center_x := roundi((at.x - origin.x) / cell_size)
+	var center_z := roundi((at.z - origin.y) / cell_size)
+	var limit := (radius + cell_size * 0.5) * (radius + cell_size * 0.5)
+	for z in range(maxi(center_z - reach, 1), mini(center_z + reach, size.y - 2) + 1):
+		for x in range(maxi(center_x - reach, 1), mini(center_x + reach, size.x - 2) + 1):
+			var dx := origin.x + x * cell_size - at.x
+			var dz := origin.y + z * cell_size - at.z
+			if dx * dx + dz * dz <= limit:
+				var c := z * size.x + x
+				_ensure_ready(c)
+				result.append(c)
+	return result
+
+
+func _nearest_cell(at: Vector3) -> int:
+	var x := clampi(roundi((at.x - origin.x) / cell_size), 1, size.x - 2)
+	var z := clampi(roundi((at.z - origin.y) / cell_size), 1, size.y - 2)
+	return z * size.x + x
+
+#endregion
+
+#region Simulation
+
+## Advances the water by `dt` seconds.
+func step(dt: float) -> void:
+	var started := Time.get_ticks_usec()
+	_refresh_stale_ground()
+	_update_bodies(dt)
+	_wake_across_borders()
+	if _awake_list.is_empty():
+		tick_ms = (Time.get_ticks_usec() - started) / 1000.0
+		return
+	var active := _awake_list.duplicate()
+	for t in active:
+		_settle_layered(t)
+	for t in active:
+		_update_flow(t, dt)
+	for t in active:
+		_update_limit(t, dt)
+	var asleep := PackedInt32Array()
+	var fastest := 0.0
+	for t in active:
+		var rate := _transfer(t, dt) / dt
+		_last_motion[t] = rate
+		fastest = maxf(fastest, rate)
+		if rate < SLEEP_RATE:
+			_quiet[t] += dt
+			if _quiet[t] >= SLEEP_TIME:
+				asleep.append(t)
+		else:
+			_quiet[t] = 0.0
+	_slow = fastest < SLOW_RATE
+	for t in asleep:
+		_sleep(t)
+	for t in active:
+		_motion[t] = _last_motion.get(t, 0.0)
+	_last_motion.clear()
+	for t in active:
+		_undrawn[t] = true
+	tick_ms = (Time.get_ticks_usec() - started) / 1000.0
+
+
+## Pass 1: each pipe of the tile speeds up or slows down with the difference between the surfaces
+## at its two ends. Pipes to a sleeping tile stay shut (it is woken first if water would cross).
+func _update_flow(t: int, dt: float) -> void:
+	var tx := t % tiles.x
+	var tz := t / tiles.x
+	var x0 := 1 + tx * TILE
+	var z0 := 1 + tz * TILE
+	var x1 := x0 + TILE
+	var z1 := z0 + TILE
+	var x_pipes := x1 if tx + 1 < tiles.x and _awake[t + 1] == 1 else x1 - 1
+	var z_pipes := z1 if tz + 1 < tiles.y and _awake[t + tiles.x] == 1 else z1 - 1
+	var sx := size.x
+	var g := ground
+	var o := obstacle
+	var d := depth
+	var fx := flow_x
+	var fz := flow_z
+	var accel := dt * GRAVITY
+	var keep := pow(DAMPING, dt)
+	# In a settling tile, pipes between almost level surfaces lose their flow fast (the last ripples),
+	# and surfaces count as level sooner.
+	var settling := _motion[t] < SETTLE_RATE
+	var calm := pow(DAMPING * SETTLE_KEEP, dt) if settling else keep
+	var level := SETTLE_TENSION if settling else TENSION
+	var friction := dt * FRICTION
+	var speed_cap := MAX_SPEED * cell_size
+	for z in range(z0, z1):
+		var row := z * sx
+		for x in range(x0, x_pipes):
+			var a := row + x
+			var b := a + 1
+			var da := d[a]
+			var db := d[b]
+			if da <= WET and db <= WET:
+				fx[a] = 0.0
+				continue
+			var dh := (g[a] + o[a] + da) - (g[b] + o[b] + db)
+			var drop := absf(dh)
+			var downwind := db
+			if dh <= 0.0:
+				if db <= WET:
+					fx[a] = 0.0
+					continue
+				downwind = da
+			elif da <= WET:
+				fx[a] = 0.0
+				continue
+			var mean := (da + db) * 0.5
+			var q := fx[a] * (keep if drop > SETTLE_HEAD else calm) / (1.0 + friction / mean)
+			if drop > (PUDDLE_DEPTH if downwind <= WET else (level if mean > FILM_DEPTH else FILM_TENSION)):
+				q += accel * minf(mean, MAX_FLOW_DEPTH) * dh
+			var cap := speed_cap * mean
+			fx[a] = clampf(q, -cap, cap)
+		if z >= z_pipes:
+			continue
+		for x in range(x0, x1):
+			var a := row + x
+			var b := a + sx
+			var da := d[a]
+			var db := d[b]
+			if da <= WET and db <= WET:
+				fz[a] = 0.0
+				continue
+			var dh := (g[a] + o[a] + da) - (g[b] + o[b] + db)
+			var drop := absf(dh)
+			var downwind := db
+			if dh <= 0.0:
+				if db <= WET:
+					fz[a] = 0.0
+					continue
+				downwind = da
+			elif da <= WET:
+				fz[a] = 0.0
+				continue
+			var mean := (da + db) * 0.5
+			var q := fz[a] * (keep if drop > SETTLE_HEAD else calm) / (1.0 + friction / mean)
+			if drop > (PUDDLE_DEPTH if downwind <= WET else (level if mean > FILM_DEPTH else FILM_TENSION)):
+				q += accel * minf(mean, MAX_FLOW_DEPTH) * dh
+			var cap := speed_cap * mean
+			fz[a] = clampf(q, -cap, cap)
+
+
+## Pass 2: the share of its planned outflow each column can afford (it can't give more than it
+## holds).
+func _update_limit(t: int, dt: float) -> void:
+	var rect := tile_columns(t)
+	var sx := size.x
+	var d := depth
+	var fx := flow_x
+	var fz := flow_z
+	var k := _limit
+	var area := _area
+	for z in range(rect.position.y, rect.end.y):
+		var row := z * sx
+		for x in range(rect.position.x, rect.end.x):
+			var i := row + x
+			var have := d[i] * area
+			if have <= 0.0:
+				k[i] = 0.0 # Nothing to give.
+				continue
+			var out := (maxf(fx[i], 0.0) + maxf(fz[i], 0.0) - minf(fx[i - 1], 0.0) - minf(fz[i - sx], 0.0)) * dt
+			k[i] = 1.0 if out <= have else have / out
+	# (Column 0 and row 0 are walls: their pipes are always shut, so i - 1 and i - sx are safe.)
+
+
+## Pass 3: moves the water through the tile's pipes. Returns the most any column gained or lost
+## through them (m).
+func _transfer(t: int, dt: float) -> float:
+	var rect := tile_columns(t)
+	var sx := size.x
+	var d := depth
+	var fx := flow_x
+	var fz := flow_z
+	var k := _limit
+	var scale := dt / _area
+	var moved := 0.0
+	for z in range(rect.position.y, rect.end.y):
+		var row := z * sx
+		for x in range(rect.position.x, rect.end.x):
+			var i := row + x
+			var q := fx[i]
+			if q != 0.0:
+				q *= k[i] if q > 0.0 else k[i + 1]
+				fx[i] = q
+				var amount := q * scale
+				d[i] -= amount
+				d[i + 1] += amount
+				moved = maxf(moved, absf(amount))
+			q = fz[i]
+			if q != 0.0:
+				q *= k[i] if q > 0.0 else k[i + sx]
+				fz[i] = q
+				var amount := q * scale
+				d[i] -= amount
+				d[i + sx] += amount
+				moved = maxf(moved, absf(amount))
+	return moved
+
+
+## Wakes the sleeping tiles next to awake ones where water would cross between them.
+func _wake_across_borders() -> void:
+	var sx := size.x
+	for t in _awake_list.duplicate():
+		var rect := tile_columns(t)
+		var tx := t % tiles.x
+		var tz := t / tiles.x
+		if tx > 0 and _awake[t - 1] == 0 and _border_needs_flow(rect.position.y * sx + rect.position.x, sx, -1):
+			_wake(t - 1)
+		if tx + 1 < tiles.x and _awake[t + 1] == 0 and _border_needs_flow(rect.position.y * sx + rect.end.x - 1, sx, 1):
+			_wake(t + 1)
+		if tz > 0 and _awake[t - tiles.x] == 0 and _border_needs_flow(rect.position.y * sx + rect.position.x, 1, -sx):
+			_wake(t - tiles.x)
+		if tz + 1 < tiles.y and _awake[t + tiles.x] == 0 and _border_needs_flow((rect.end.y - 1) * sx + rect.position.x, 1, sx):
+			_wake(t + tiles.x)
+
+
+## True if water would flow across a tile border: TILE columns starting at `first`, `along` apart,
+## each facing its neighbour `across` away.
+func _border_needs_flow(first: int, along: int, across: int) -> bool:
+	var g := ground
+	var o := obstacle
+	var d := depth
+	for k in TILE:
+		var a := first + k * along
+		var b := a + across
+		var da := d[a]
+		var db := d[b]
+		if da <= WET and db <= WET:
+			continue
+		var dh := (g[a] + o[a] + da) - (g[b] + o[b] + db)
+		var mean := (da + db) * 0.5
+		if dh > 0.0 and da > WET and dh > maxf(_hold(mean, db), WAKE_HEAD):
+			return true
+		if dh < 0.0 and db > WET and -dh > maxf(_hold(mean, da), WAKE_HEAD):
+			return true
+	return false
+
+
+## How much higher (m) the water must stand on one side of a pipe to start flowing through it, for
+## water `mean` m deep in the pipe running into a column holding `downwind` m. (_update_flow() has
+## the same rule written out, for speed.)
+static func _hold(mean: float, downwind: float) -> float:
+	if downwind <= WET:
+		return PUDDLE_DEPTH # Onto dry ground.
+	return TENSION if mean > FILM_DEPTH else FILM_TENSION
+
+
+func _wake_cell(c: int) -> void:
+	var x := c % size.x
+	var z := c / size.x
+	if x < 1 or z < 1 or x > size.x - 2 or z > size.y - 2:
+		return
+	_wake((z - 1) / TILE * tiles.x + (x - 1) / TILE)
+
+
+func _wake(t: int) -> void:
+	_slow = false # Something happened: it may run fast.
+	if _awake[t] == 1:
+		_quiet[t] = 0.0
+		_motion[t] = SETTLE_RATE # Disturbed: let its waves run freely again.
+		return
+	_ready_around(t)
+	_awake[t] = 1
+	_quiet[t] = 0.0
+	_motion[t] = SETTLE_RATE
+	_awake_list.append(t)
+
+
+## Puts a tile to sleep: its water is at rest, and every pipe into or out of it is shut.
+func _sleep(t: int) -> void:
+	var rect := tile_columns(t)
+	var sx := size.x
+	for z in range(rect.position.y, rect.end.y):
+		var row := z * sx
+		for x in range(rect.position.x, rect.end.x):
+			flow_x[row + x] = 0.0
+			flow_z[row + x] = 0.0
+		flow_x[row + rect.position.x - 1] = 0.0
+	for x in range(rect.position.x, rect.end.x):
+		flow_z[(rect.position.y - 1) * sx + x] = 0.0
+	_awake[t] = 0
+	_quiet[t] = 0.0
+	var index := _awake_list.find(t)
+	if index >= 0:
+		_awake_list.remove_at(index)
+
+#endregion
+
+#region Ground
+
+## Reads the ground of the column `c`'s tile (and its neighbours') from the terrain, if not done.
+func _ensure_ready(c: int) -> void:
+	var x := c % size.x
+	var z := c / size.x
+	if x < 1 or z < 1 or x > size.x - 2 or z > size.y - 2:
+		return
+	_ready_around((z - 1) / TILE * tiles.x + (x - 1) / TILE)
+
+
+func _ready_around(t: int) -> void:
+	var tx := t % tiles.x
+	var tz := t / tiles.x
+	for nz in range(maxi(tz - 1, 0), mini(tz + 1, tiles.y - 1) + 1):
+		for nx in range(maxi(tx - 1, 0), mini(tx + 1, tiles.x - 1) + 1):
+			var n := nz * tiles.x + nx
+			if _tile_ready[n] == 0:
+				_tile_ready[n] = 1
+				_read_tile_ground(n)
+
+
+## Reads the ground of a tile's columns from the terrain. `fresh`: as if they were dry (columns
+## with gaps take their topmost floor), which is how fill() saw them.
+func _read_tile_ground(t: int, fresh := false) -> void:
+	var rect := tile_columns(t)
+	_tile_layered[t] = PackedInt32Array()
+	for z in range(rect.position.y, rect.end.y):
+		for x in range(rect.position.x, rect.end.x):
+			_read_column(z * size.x + x, t, fresh)
+
+
+## Reads a column's ground from the terrain. Water already in it stays on the floor it was on, or
+## on the floor that is now under it (unless `fresh`: see _read_tile_ground()).
+func _read_column(c: int, t: int, fresh := false) -> void:
+	var x := c % size.x
+	var z := c / size.x
+	var layers := _scan_column(x + _column_offset.x, z + _column_offset.y)
+	var listed := _tile_layered[t]
+	if layers.size() == 1:
+		_layers.erase(c)
+		var index := listed.find(c)
+		if index >= 0:
+			listed.remove_at(index)
+		ground[c] = layers[0]
+		return
+	_layers[c] = layers
+	if not listed.has(c):
+		listed.append(c)
+	if depth[c] > WET and not fresh:
+		ground[c] = _floor_for(layers, ground[c], ground[c] + depth[c])
+	else:
+		ground[c] = layers[layers.size() - 1]
+
+
+## The runs of matter in a terrain column, as [top 0, bottom 1, top 1, ..., bottom n, top n]
+## (heights in m, lowest first). Most columns have one run: [top].
+func _scan_column(gx: int, gz: int) -> PackedFloat32Array:
+	var grid := terrain.grid
+	var d := grid.density
+	var spacing := grid.spacing
+	var layer := grid.size.x * grid.size.z
+	var y := grid.size.y - 1
+	var i := (y * grid.size.z + gz) * grid.size.x + gx
+	var above := d[i]
+	var crossings := PackedFloat32Array()
+	if above > 0.0:
+		crossings.append(grid.origin.y + y * spacing) # Matter right to the top of the grid.
+	y -= 1
+	i -= layer
+	while y >= _bedrock_layer:
+		var value := d[i]
+		if (value > 0.0) != (above > 0.0):
+			crossings.append(grid.origin.y + (y + value / (value - above)) * spacing)
+		above = value
+		y -= 1
+		i -= layer
+	if above <= 0.0:
+		crossings.append(grid.origin.y + _bedrock_layer * spacing) # Can't happen: bedrock stays.
+	crossings.reverse()
+	# Close gaps too thin for water to get through.
+	var k := 0
+	while 2 * k + 2 < crossings.size():
+		if crossings[2 * k + 1] - crossings[2 * k] < MIN_GAP:
+			crossings.remove_at(2 * k)
+			crossings.remove_at(2 * k)
+		else:
+			k += 1
+	return crossings
+
+
+## The floor water spanning heights `low` to `high` rests on in a column with these layers: the
+## top of the run under the lowest gap the water reaches. If it reaches no gap (the matter there
+## is solid all through those heights), it is pushed up onto the run it is in.
+func _floor_for(layers: PackedFloat32Array, low: float, high: float) -> float:
+	var runs := (layers.size() + 1) / 2
+	for k in runs:
+		var top := layers[2 * k]
+		var gap_top := layers[2 * k + 1] if 2 * k + 1 < layers.size() else INF
+		if top < high and gap_top > low:
+			return top
+	for k in runs:
+		var top := layers[2 * k]
+		var bottom := -INF if k == 0 else layers[2 * k - 1]
+		if high >= bottom and high <= top:
+			return top
+	return layers[layers.size() - 1]
+
+
+## In a tile's columns with gaps, dry columns take the floor that the water next to them would
+## reach: through a hole in a wall, under an overhang. Water arriving from above rests on top.
+func _settle_layered(t: int) -> void:
+	var listed := _tile_layered[t]
+	if listed.is_empty():
+		return
+	var sx := size.x
+	for c in listed:
+		if depth[c] > WET:
+			continue
+		var low := INF
+		var high := -INF
+		for n: int in [c - 1, c + 1, c - sx, c + sx]:
+			if depth[n] > WET:
+				low = minf(low, ground[n])
+				high = maxf(high, ground[n] + depth[n])
+		var layers: PackedFloat32Array = _layers[c]
+		ground[c] = _floor_for(layers, low, high) if high > -INF else layers[layers.size() - 1]
+
+
+func _on_terrain_changed(bounds: AABB) -> void:
+	if size == Vector2i.ZERO:
+		return
+	var first_x := maxi(floori((bounds.position.x - origin.x) / cell_size), 1)
+	var first_z := maxi(floori((bounds.position.z - origin.y) / cell_size), 1)
+	var last_x := mini(ceili((bounds.end.x - origin.x) / cell_size), size.x - 2)
+	var last_z := mini(ceili((bounds.end.z - origin.y) / cell_size), size.y - 2)
+	for z in range(first_z, last_z + 1):
+		var tz := (z - 1) / TILE
+		for x in range(first_x, last_x + 1):
+			if _tile_ready[tz * tiles.x + (x - 1) / TILE] == 1:
+				_stale[z * size.x + x] = true
+
+
+func _refresh_stale_ground() -> void:
+	if _stale.is_empty():
+		return
+	for c: int in _stale:
+		var x := c % size.x
+		var z := c / size.x
+		var t := (z - 1) / TILE * tiles.x + (x - 1) / TILE
+		_read_column(c, t)
+		_wake(t)
+	_stale.clear()
+
+#endregion
+
+#region Bodies in the water
+
+## Rocks and characters standing or moving in the water take room in it (it rises around them),
+## and splash when they fall in or burst out.
+func _update_bodies(dt: float) -> void:
+	if _world == null:
+		return
+	var taken: Dictionary[int, float] = {}
+	var present: Dictionary[int, bool] = {}
+	for child in _world.spawned.get_children():
+		var object := child as PhysicalObject
+		if object == null or object is WaterBlob or object.is_dissolving() or object.is_queued_for_deletion():
+			continue
+		var id := object.get_instance_id()
+		if object.sleeping and _body_room.has(id):
+			# Lying still: it takes the same room as before.
+			present[id] = true
+			var room: Array = _body_room[id]
+			var cells: PackedInt32Array = room[0]
+			var heights: PackedFloat32Array = room[1]
+			for k in cells.size():
+				taken[cells[k]] = taken.get(cells[k], 0.0) + heights[k]
+			continue
+		var bounds: AABB
+		var rock := object as Rock
+		if rock != null:
+			bounds = rock.get_world_bounds()
+		else:
+			var r := object.get_radius()
+			bounds = AABB(object.global_position - Vector3.ONE * r, Vector3.ONE * r * 2.0)
+		_add_body(id, bounds, object.get_volume(), false, object.linear_velocity, object.mass, dt, taken, present)
+	for child in _world.characters.get_children():
+		var character := child as GameCharacter
+		if character == null or character.is_dead:
+			continue
+		var feet := character.global_position
+		var bounds := AABB(feet - Vector3(CHARACTER_RADIUS, 0.0, CHARACTER_RADIUS), Vector3(CHARACTER_RADIUS * 2.0, CHARACTER_HEIGHT, CHARACTER_RADIUS * 2.0))
+		_add_body(character.get_instance_id(), bounds, PI * CHARACTER_RADIUS * CHARACTER_RADIUS * CHARACTER_HEIGHT, true, character.velocity, character.mass, dt, taken, present)
+	for c: int in _obstacle_cells:
+		if not taken.has(c):
+			obstacle[c] = 0.0
+			_wake_cell(c)
+	for c: int in taken:
+		var value: float = taken[c]
+		if absf(obstacle[c] - value) > 0.002:
+			obstacle[c] = value
+			_wake_cell(c)
+		else:
+			taken[c] = obstacle[c] # Small changes (a rock rocking gently) don't wake the water.
+	_obstacle_cells = taken
+	for id: int in _body_depths.keys():
+		if not present.has(id):
+			_body_depths.erase(id)
+			_body_bottoms.erase(id)
+			_body_room.erase(id)
+
+
+## Makes room in the water for a body filling `bounds` (an ellipsoid in it, or an upright cylinder
+## for a character) of `volume` m³, and splashes when it falls in or bursts out.
+func _add_body(id: int, bounds: AABB, volume: float, upright: bool, velocity: Vector3, mass: float, dt: float, taken: Dictionary[int, float], present: Dictionary[int, bool]) -> void:
+	var center := bounds.get_center()
+	var half := bounds.size * 0.5
+	# The water around it: the highest surface over and just around it.
+	var first_x := maxi(floori((center.x - maxf(half.x, cell_size * 1.05) - origin.x) / cell_size), 1)
+	var first_z := maxi(floori((center.z - maxf(half.z, cell_size * 1.05) - origin.y) / cell_size), 1)
+	var last_x := mini(ceili((center.x + maxf(half.x, cell_size * 1.05) - origin.x) / cell_size), size.x - 2)
+	var last_z := mini(ceili((center.z + maxf(half.z, cell_size * 1.05) - origin.y) / cell_size), size.y - 2)
+	if last_x < first_x or last_z < first_z:
+		return
+	present[id] = true
+	# Far from any water (most of the time): nothing to do.
+	if not _body_depths.has(id) or _body_depths[id] <= 0.0:
+		var wet := false
+		for c: int in [first_z * size.x + first_x, first_z * size.x + last_x, last_z * size.x + first_x, last_z * size.x + last_x, roundi((center.z - origin.y) / cell_size) * size.x + roundi((center.x - origin.x) / cell_size)]:
+			if depth[c] > WET:
+				wet = true
+				break
+		if not wet and last_x - first_x < 6 and last_z - first_z < 6:
+			_body_depths[id] = 0.0
+			_body_bottoms[id] = bounds.position.y
+			_body_room.erase(id)
+			return
+	# The water around it: the highest surface just around it (under it, the water is lifted by the
+	# room it takes itself), or else under it. A body narrower than a column takes its room in the
+	# column and its four neighbours.
+	var radius_x := maxf(half.x, cell_size * 1.05)
+	var radius_z := maxf(half.z, cell_size * 1.05)
+	var level := -INF
+	var under := -INF
+	for z in range(maxi(first_z - 1, 1), mini(last_z + 1, size.y - 2) + 1):
+		var dz := (origin.y + z * cell_size - center.z) / radius_z
+		for x in range(maxi(first_x - 1, 1), mini(last_x + 1, size.x - 2) + 1):
+			var c := z * size.x + x
+			if depth[c] <= WET:
+				continue
+			var dx := (origin.x + x * cell_size - center.x) / radius_x
+			if dx * dx + dz * dz >= 1.0:
+				level = maxf(level, ground[c] + obstacle[c] + depth[c])
+			else:
+				under = maxf(under, ground[c] + depth[c])
+	if level == -INF:
+		level = under
+	var bottom := bounds.position.y
+	var submerged := maxf(level - bottom, 0.0) if level > -INF else 0.0
+	var deepest: float = _body_depths.get(id, 0.0)
+	# Magic moves some bodies without giving them a velocity (a chunk bursting out of the ground):
+	# their speed is how far they moved.
+	if _body_bottoms.has(id):
+		var moved := (bottom - float(_body_bottoms[id])) / dt
+		if absf(moved) > absf(velocity.y):
+			velocity.y = moved
+	_body_bottoms[id] = bottom
+	if submerged > 0.0:
+		if deepest <= 0.0 and velocity.y < -SPLASH_SPEED:
+			splashed.emit(Vector3(center.x, level, center.z), {"speed": -velocity.y, "mass": mass, "radius": maxf(half.x, half.z), "volume": volume})
+		_body_depths[id] = maxf(deepest, submerged)
+	else:
+		if deepest > 0.05 and velocity.y > SPLASH_SPEED:
+			splashed.emit(Vector3(center.x, bottom - 0.05, center.z), {"speed": velocity.y, "mass": mass, "radius": maxf(half.x, half.z), "volume": volume, "rising": true})
+		_body_depths[id] = 0.0
+		_body_room.erase(id)
+		return
+	# The room it takes in each column under it, so that what it pushes aside adds up to the part
+	# of it under the water.
+	var cells := PackedInt32Array()
+	var heights := PackedFloat32Array()
+	var displaced := 0.0
+	for z in range(first_z, last_z + 1):
+		var dz := (origin.y + z * cell_size - center.z) / radius_z
+		for x in range(first_x, last_x + 1):
+			var dx := (origin.x + x * cell_size - center.x) / radius_x
+			var reach := dx * dx + dz * dz
+			if reach >= 1.0:
+				continue
+			var c := z * size.x + x
+			var low := bottom
+			var high := bounds.end.y
+			if not upright:
+				var chord := half.y * sqrt(1.0 - reach)
+				low = center.y - chord
+				high = center.y + chord
+			var height := minf(high, level) - maxf(low, ground[c])
+			if height <= 0.0:
+				continue
+			cells.append(c)
+			heights.append(height)
+			displaced += height * _area
+	if displaced <= 0.0:
+		_body_room.erase(id)
+		return
+	# Scale to the body's real volume under the water (rocks aren't ellipsoids).
+	var underwater_share := clampf(submerged / maxf(bounds.size.y, 0.01), 0.0, 1.0)
+	var wanted := volume * underwater_share
+	var scale := clampf(wanted / displaced, 0.15, 1.5)
+	for k in cells.size():
+		heights[k] *= scale
+		taken[cells[k]] = taken.get(cells[k], 0.0) + heights[k]
+	_body_room[id] = [cells, heights]
+
+#endregion

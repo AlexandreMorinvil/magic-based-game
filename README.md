@@ -9,13 +9,18 @@ solid can be dug into, pulled apart and broken, and every change stays until the
 that sticks out of the ground (a column, a boulder, a step) can be cut free whole and lifted, as far as
 the earth bender's mastery allows.
 
+Water lies on that terrain and follows it: a pond, a stone cistern above a dry channel, a rock pool.
+It flows downhill, makes waves, pours into the holes you dig and out of the walls you break, and its
+amount never changes. It is built to be bent: water can be taken out as a mass that carries its
+volume and splashes back where it lands (the waterbender comes next).
+
 - Long-term vision: [`docs/game_design.md`](docs/game_design.md)
 - Current milestone brief: [`docs/milestone_1.md`](docs/milestone_1.md)
 - How the code is organised and why: [`docs/architecture.md`](docs/architecture.md)
 
 ## Status
 
-**Milestone 1 (earth combat prototype), Stage 2 of 3 done, plus the terrain step.**
+**Milestone 1 (earth combat prototype), Stage 2 of 3 done, plus the terrain step, big rocks and water.**
 
 | Stage | Content | State |
 | --- | --- | --- |
@@ -23,6 +28,7 @@ the earth bender's mastery allows.
 | 2. First ability | Magic and ability system, rock extraction and manipulation, training dummy | Done |
 | Terrain | The whole arena is matter: real holes, digging down to bedrock, chunks from any surface, collapse, nothing vanishes | Done |
 | Big rocks | Cut rock that sticks out of the ground free and lift it whole; charge time, weight limit and energy drain set by mastery | Done |
+| Water | Water lying on the terrain (pond, cistern, rock pool) that flows, makes waves and splashes, follows the terrain as it is dug, lets you wade and swim, and never gains or loses a drop; ready to be bent | Done |
 | 3. Complete milestone | Earth wall, pillar, turret mode, HUD and feedback polish, sound hooks, web export | Next |
 
 ## Running the game
@@ -57,7 +63,7 @@ use physical key positions, so they stay in the same place on AZERTY and other l
 | **Rock: push it away / pull it closer** (while holding it) | Mouse wheel |
 | Reset the arena | R |
 | Show or hide the controls panel | H (or F1) |
-| Debug info (FPS, speed, draw calls, renderer, physics engine) | F3 |
+| Debug info (FPS, speed, draw calls, renderer, physics engine, water) | F3 |
 | Test: hit yourself (10 damage, knockback) | K |
 | Test: change the earth mastery level (1 → 2 → 3 → 4 → 1) | M |
 | Pause and free the mouse | Esc |
@@ -165,6 +171,36 @@ too big to be taken whole.
 
 9. **You can't cut free what you stand on** ("You're standing on it"): try it on the platform at mastery 4.
 
+### Water
+
+There are no new controls yet: the water reacts to what earth magic and bodies do to it. Press F3 to
+watch it: the total volume of water in the arena (77.22 m³), how many tiles of it are moving, and what
+it costs per frame.
+
+1. **The pond**, south-west (from the start, turn left and look behind you): clear at its edges, dark
+   in the middle (1.6 m deep), small ripples, the sun glinting, a broken line of foam along the shore.
+   Still water costs nothing: F3 says "0 tiles moving".
+2. **Throw a rock in.** It splashes (a plume and a ring of spray, a plop or a heavy splash), sends
+   waves out that bounce off the banks, and sinks slowly to the bottom: the water holds it up and
+   slows it down. Lying there, it pushes the water aside: the pond rises by what it displaces. About
+   8 seconds later the pond is still again.
+3. **Wade and swim.** Walk in from the shore: you slow down as the water gets deeper, and you push
+   waves in front of you. In the middle you swim with your head out of the water (Space kicks you up,
+   enough to climb out onto a low bank). Jump in from the bank for a splash. The camera never goes
+   under the surface.
+4. **Dig beside the pond.** Tear chunks out of its bank: the water pours into the hole and the pond
+   goes down a little. Aim at the pond: the target is its bed, under the water. A chunk pulled out of
+   the bed bursts out of the water with a splash, and the water fills the hole it left.
+5. **The cistern**, west, beside the column: a stone tank full of water. The lighter, earth-coloured
+   block in the middle of its south wall is a plug of soil, and a dry channel runs from it down to the
+   pond. Stand in front of it and tear a chunk out of the plug about half-way up: the water pours out
+   through the hole (even with the top of the wall still over it), foaming, fills the ditch, floods the
+   floor around and runs down the channel into the pond. Or hold the button on the cistern to cut the
+   whole of it free (1.7 t, mastery 2): its water drops out of it onto the floor.
+6. **The rock pool**, north-east, past the tor: a small, shallow one.
+7. **Nothing is lost.** Whatever you do, the total in F3 doesn't change: water that leaves a pond is in
+   a hole, the channel or a puddle. R puts every drop back where it was.
+
 ## Tuning
 
 Most values are exported, so they can be changed in the Inspector:
@@ -181,6 +217,17 @@ Most values are exported, so they can be changed in the Inspector:
   chips in `vfx.gd`; the boom and the rumble in `src/audio/sfx.gd`.
 - **Finding rock that sticks out:** constants at the top of `src/terrain/voxel_terrain.gd` (`OUTCROP_...`:
   how far it may reach, how sudden a widening marks the ground, the smallest piece worth taking whole).
+- **Water:** how it moves is set by the constants at the top of `src/water/water_field.gd`: how fast
+  waves die down (`DAMPING`) and the last ripples (`SETTLE_...`), the fastest it runs, how deep a
+  puddle stays (`PUDDLE_DEPTH`), when a sheet clings to the ground (`FILM_...`), when a tile of it falls
+  asleep and wakes (`SLEEP_...`, `WAKE_HEAD`), when it is simulated at 60 or 30 steps a second
+  (`SLOW_RATE`), and its mass per cubic metre (`DENSITY`). Where the water is and how much: the
+  `POND_...`, `CISTERN_...`, `PLUG_WIDTH`, `CHANNEL_...` and `POOL_...` constants in
+  `src/arena/arena.gd`. Its look (colours, clarity, ripples, foam, sky reflection): the uniforms of
+  `assets/shaders/water.gdshader` (and `water_blob.gdshader` for a mass of water in the air). How the
+  water holds up and slows rocks: `WATER_DRAG...` in `src/objects/physical_object.gd`. Wading and
+  swimming: the `Water` group of the `Player` node. The splash: `_splash()` in `vfx.gd` and
+  `_make_splash()` in `sfx.gd`.
 - **Terrain layout and depth:** constants at the top of `src/arena/arena.gd` (grid spacing, floor level, soil
   depth, bedrock height, extent). The shapes of the platform, steps, columns, cliffs and natural outcrops
   (`_add_outcrops()`: where they are, their size, how deep they sit) are built in the same file.
@@ -209,7 +256,14 @@ found whole and cut level with the floor (and the floor and cliffs not), a colum
 matches its weight, weighing what was shown and leaving the floor flat, a hold that lets go early changing
 nothing, a click still tearing a chunk out, the wheel raising the cut, energy draining while holding until the
 rock slips, the camera stepping back, the limits of each mastery level and the test key, lifting a fallen
-column by holding, and refusing to cut free what you stand on (117 checks):
+column by holding, and refusing to cut free what you stand on. And the water: the pond, the cistern
+and the pool at their levels and costing nothing at rest, a trench dug from the pond filling while the
+pond goes down, the cistern's plug pulled out (a hole under the top of its wall) pouring down the
+channel into the pond, a rock splashing in, sinking slowly, taking as much room in the water as it fills
+and the pond calming down again, what a disturbed pond and a flood cost, wading and swimming with the
+camera kept above the water, a mass of water taken out and splashing back into a puddle, a chunk pulled
+out of the pond's bed bursting out with a splash, not a drop lost or made at any point, and the reset
+putting all the water back (142 checks):
 
 ```bash
 godot --headless --path . --script tests/smoke_test.gd
@@ -247,11 +301,14 @@ src/
                                reset, effect events), game_actions.gd, physics_layers.gd, hit.gd, surface.gd,
                                ballistics.gd
   arena/arena.gd               Builds the arena: the terrain's layout (floor layers, cliffs, platform, ramp,
-                               steps, cover, columns, natural outcrops), the invisible boundary, sky, sun and
-                               backdrop
+                               steps, cover, columns, natural outcrops, the pond, cistern, channel and pool),
+                               its water, the invisible boundary, sky, sun and backdrop
   terrain/                     voxel_terrain.gd (chunks, extract, collapse, deposit, outcrops and cutting them
                                free, reset), voxel_grid.gd, surface_nets.gd (meshing), terrain_carve.gd,
                                terrain_piece.gd, terrain_outcrop.gd, terrain_materials.gd
+  water/                       water_field.gd (the water lying on the terrain: simulation, ground, bodies in
+                               it, taking and adding water), water_surface.gd (draws it), water_blob.gd (a
+                               mass of water out of its pond)
   characters/                  game_character.gd (movement, health, knockback), character_intent.gd,
                                intent_button.gd, character_controller.gd, player_input.gd, character_visual.gd,
                                training_dummy_controller.gd, training_dummy_visual.gd
@@ -263,8 +320,9 @@ src/
   ui/                          hud.gd (bars, abilities, hints, controls, pause screen), crosshair.gd
   visuals/                     vfx.gd, target_marker.gd, health_bar_3d.gd, rock_mesh.gd, game_materials.gd
   audio/sfx.gd                 Placeholder sounds synthesised in code (the boom of a chunk torn out or a rock
-                               cut free, the rumble of rock straining against the ground)
-assets/shaders/                terrain, stone, highlight, outcrop glow and outline, and health bar shaders
+                               cut free, the rumble of rock straining against the ground, splashes)
+assets/shaders/                terrain, water, water blob, stone, highlight, outcrop glow and outline, and health
+                               bar shaders
 tests/smoke_test.gd            Automated checks (not included in exports)
 docs/                          Design vision, milestone brief, architecture
 ```
@@ -274,6 +332,33 @@ input and presentation; `MagicSystem` is a generic contract and elemental magic 
 are configured by data; and shared `PhysicalObject` / `Hit` / `World` types let everything interact.
 
 ## Known limitations
+
+Water:
+
+- The water is a height field: one water surface per column of the terrain grid (1/3 m). Water can't
+  lie under other water or be held up under a ceiling, and water pouring off an edge is drawn as a
+  steep slope of water with foam rather than a falling sheet. Water does pour through a hole in a wall
+  and under an overhang. Tunnels dug later will need the model extended.
+- Cost: still water costs nothing (checking the bodies near it is about 0.05 ms per frame). After a
+  rock splashes into the pond, about 0.3 ms per frame (in the game window) for the 8 seconds until it
+  is still again. Emptying the cistern is the heaviest case: about 1 to 1.5 ms per frame for the
+  first half minute, then a few tenths of a millisecond while the last sheets on the floor drain into
+  the channel, which can take a few minutes. Headless runs of the smoke test measure about three times
+  more (Windows slows background processes).
+- Spilt water stays: on flat ground it spreads into a sheet one to three centimetres deep and stops
+  there. Nothing soaks into the soil or dries up yet.
+- Every rock is heavier than water, so nothing floats; things only sink more slowly. Rocks and
+  characters push the water aside as simple shapes (rocks as the oval that fits their box, characters
+  as a cylinder).
+- Swimming is basic: no diving, and you swim at the surface wherever the water is deeper than about
+  1.35 m.
+- A rock or a cistern lifted out of the water doesn't carry water with it: lift the cistern whole and
+  its water spills.
+- There is no refraction: the bottom is seen through the water straight, tinted by its depth.
+- The water uses float textures (drawn by the vertex shader); it hasn't been tried in the web export
+  yet.
+
+Earth and the rest:
 
 - Placeholder art only (primitive shapes, procedural stone). The only sounds are placeholders generated in
   code: a boom when a chunk is torn out or a rock is cut free, and a rumble while one is being cut free;

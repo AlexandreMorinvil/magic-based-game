@@ -1,11 +1,13 @@
 class_name World
 extends Node3D
-## Owns everything that exists in the arena: the arena and its terrain, the characters, and the
-## objects created during play. Provides spawning (with per-kind limits), the arena reset,
-## and an event channel that presentation (effects, sound) listens to.
+## Owns everything that exists in the arena: the arena with its terrain and water, the
+## characters, and the objects created during play. Provides spawning (with per-kind limits), the
+## arena reset, and an event channel that presentation (effects, sound) listens to.
 ##
 ## Matter is kept, not deleted: pieces of terrain that break off become rocks, and when there
 ## are too many rocks the oldest one lying still settles back into the ground where it lies.
+## Water is kept too: a mass of water out of its pond (a WaterBlob) splashes back into the water
+## lying on the terrain rather than vanishing.
 
 signal reset_performed
 ## Something happened that effects or sound may want to show, e.g. &"impact" or
@@ -18,6 +20,7 @@ signal effect_requested(kind: StringName, at: Vector3, details: Dictionary)
 const OBJECT_LIMITS: Dictionary[StringName, int] = {
 	&"rock": 20,
 	&"fragment": 30,
+	&"water": 12,
 }
 ## A rock must have lain still this long (s) to settle into the ground.
 const SETTLE_REST_TIME := 0.5
@@ -33,6 +36,10 @@ const SETTLE_REST_TIME := 0.5
 var terrain: VoxelTerrain:
 	get:
 		return arena.terrain if arena != null else null
+## The water lying on the terrain: ponds, pools, puddles.
+var water: WaterField:
+	get:
+		return arena.water if arena != null else null
 
 var _objects_by_kind: Dictionary[StringName, Array] = {}
 
@@ -45,6 +52,8 @@ func _ready() -> void:
 	if terrain != null:
 		terrain.piece_detached.connect(_on_terrain_piece_detached)
 		terrain.crumbled.connect(_on_terrain_crumbled)
+	if water != null:
+		water.splashed.connect(_on_water_splashed)
 
 
 ## The World a node belongs to (searching up the tree), or null.
@@ -94,6 +103,17 @@ func reset_arena() -> void:
 
 func get_spawned_count() -> int:
 	return spawned.get_child_count()
+
+
+## All the water in the arena (m³): what lies on the terrain and every mass of it out of its pond.
+## It only changes when water is added from outside the arena (nothing does, yet).
+func total_water_volume() -> float:
+	var total := water.total_volume() if water != null else 0.0
+	for child in spawned.get_children():
+		var blob := child as WaterBlob
+		if blob != null and not blob.is_queued_for_deletion():
+			total += blob.volume
+	return total
 
 
 ## Number of live objects of a kind (as counted for OBJECT_LIMITS).
@@ -190,3 +210,7 @@ func _on_terrain_piece_detached(piece: TerrainPiece) -> void:
 
 func _on_terrain_crumbled(at: Vector3, volume: float) -> void:
 	emit_effect(&"terrain_crumbled", at, {"radius": clampf(pow(volume, 1.0 / 3.0), 0.2, 0.6)})
+
+
+func _on_water_splashed(at: Vector3, details: Dictionary) -> void:
+	emit_effect(&"water_splash", at, details)

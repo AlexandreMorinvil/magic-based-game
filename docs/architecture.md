@@ -1,8 +1,9 @@
 # Architecture
 
 How the code is organised and why. It covers what exists after Milestone 1, Stage 2, the
-terrain step that made the whole arena out of matter, and big rocks (cutting rock that sticks out
-of the ground free and lifting it whole, limited by mastery). The long-term design is in
+terrain step that made the whole arena out of matter, big rocks (cutting rock that sticks out
+of the ground free and lifting it whole, limited by mastery), and water (lying on the terrain,
+flowing, and ready to be bent). The long-term design is in
 [`game_design.md`](game_design.md).
 
 ## Three layers
@@ -156,12 +157,73 @@ Arena (layout) ──fills──▶ VoxelGrid ◀──reads/writes── VoxelT
   loose but is joined to the ground: a half-sunk boulder, a big tor, a leaning spire and a slab on
   edge, each a different weight so every mastery level has something to lift.
 
+## Water: lying on the terrain, ready to be bent
+
+Water is matter too, and its amount is kept exactly: it is never created or destroyed by accident,
+only moved.
+
+```
+VoxelTerrain ──changed(box)──▶ WaterField ◀── bodies (World): rocks, characters ──▶ splashed ─▶ World ─▶ Vfx / Sfx
+ (ground under the water)      depth per column (1/3 m)                                    effect "water_splash"
+                               flow per pipe, tiles that sleep ──stepped(tiles)──▶ WaterSurface (texture, tiles)
+                               take() ─▶ WaterBlob (a PhysicalObject carrying a volume) ─splash─▶ add()
+```
+
+- **`WaterField`** is a height field over the arena: one column per terrain grid column, each with
+  the height of the ground under the water and the depth of the water on it. Between neighbouring
+  columns, water flows through "pipes" that speed up while one surface is higher than the other and
+  keep their momentum (the virtual-pipes shallow-water model): it runs downhill, sloshes and makes
+  waves. Water only ever moves from a column to its neighbour, and never more than a column holds, so
+  the total stays exactly the same (it is stored in double precision, and the smoke test checks it to
+  a millionth of a cubic metre).
+- **Cheap at rest.** The columns are grouped in tiles of 16 x 16; a tile whose water has come to rest
+  sleeps and costs nothing. Anything that disturbs it wakes it: water added or taken, the ground
+  changing under it, a body moving in it, or a neighbour whose surface differs from its own by more
+  than a few millimetres (a larger difference than tiles are left with when they fall asleep, so
+  neighbours don't keep waking each other). While water runs fast somewhere it is simulated 60 times
+  a second (longer steps would make fast water tremble); otherwise 30 times a second. Small ripples
+  are damped hard once a tile is almost still, thin sheets cling to the ground, and spilt water stops
+  as a puddle about a centimetre deep instead of spreading forever: so a disturbed pond goes back to
+  sleep within seconds.
+- **It follows the terrain.** `VoxelTerrain` announces every change (`changed`); the water reads the
+  columns there again on its next step and wakes. Removing ground under water lowers its surface (it
+  flows in from around: dig beside the pond and the pond drains into the hole); adding ground under it
+  raises it (it flows away). A column can have gaps: each column keeps the runs of matter in it, and
+  water reaching a gap from the side (a hole through a wall, the space under an overhang) pours
+  through it onto the floor below, while water coming from above rests on top.
+- **Bodies in it.** Every physics tick, the field looks at the rocks and characters in the water.
+  Each takes room in the water columns under it (as much as the part of it under the surface), which
+  raises the water around it and makes waves as it moves; a resting rock keeps its room without being
+  measured again. Falling in fast or bursting out makes a `splashed` signal, which `World` passes on
+  as a `water_splash` effect. `PhysicalObject` reads the surface around itself to be held up by the
+  water it displaces and slowed down (water is 40 kg/m³ on the game's scale, about 40% of rock, as in
+  reality). `GameCharacter` wades (slower the deeper it is) and swims with its head out where it is
+  too deep to stand; `CameraRig` stays above the surface.
+- **Ready to be bent.** `take()` removes water from the columns around a point (a dip that refills,
+  waves); a `WaterBlob` carries it: a `PhysicalObject` that any magic can hold, move and throw, weighing
+  what its water weighs. When it touches something while free, or falls back into water, it splashes:
+  `add()` pours its volume onto the ground where it landed, where it runs into a pond, down a slope or
+  stays as a puddle. `World` caps blobs like other objects but splashes the oldest instead of removing
+  it, and `World.total_water_volume()` (the field plus every blob) never changes. `intersect_ray()`
+  finds where an aim meets the water's surface, for water magic to target it.
+- **Drawn on the GPU.** `WaterSurface` keeps one texture of the whole field (surface height, ground
+  height, speed of the water) and updates it from the tiles that changed; the tiles with water are
+  flat grids of vertices that the water shader lifts to their surface, blending between two textures
+  so the water moves smoothly between steps. Next to the water, dry columns take the water's height,
+  so the surface reaches under the bank and the bank cuts it: the shoreline follows the real ground.
+  The shader turns depth into colour and clarity and the shoreline into a fade, adds ripples, a sky
+  reflection and the sun's glint, and foam where the water runs fast or pours down a slope. No screen
+  or depth texture is read, so it looks the same on the web.
+- **Limits.** One surface per column (no water under water; a waterfall is a steep slope). Tunnels dug
+  later will need water that can lie at more than one height in a column.
+
 ## Shared physical vocabulary
 
 What lets abilities, objects and, later, different kinds of magic interact without pairwise rules:
 
 - **`PhysicalObject`** (a `RigidBody3D`): anything magic can hold, move and throw. Rocks (chunks
-  pulled out of the terrain and pieces that broke off it) now; ice and debris later.
+  pulled out of the terrain and pieces that broke off it) and masses of water (`WaterBlob`) now; ice
+  and debris later. In water, a free one is held up by the water it displaces and slowed down.
   - *Holding:* the holder gives it a target point and it pushes itself there with a **limited
     force**, so heavy objects follow more slowly. Anyone can grab a free object, which is how a
     thrown rock can be caught or re-thrown. The rock ability gives big rock a force that grows
@@ -177,9 +239,9 @@ What lets abilities, objects and, later, different kinds of magic interact witho
 - **`Surface`** tags what static bodies are made of: the terrain's chunk bodies are extractable
   earth (the exact material at a point comes from the terrain).
 - **`World`** owns the arena and its terrain, the characters and everything created during play.
-  It spawns objects with **per-kind limits** (20 rocks, 30 fragments). Beyond a limit, the oldest
-  rock lying still settles back into the ground; failing that, the oldest object nobody holds
-  dissolves. It turns pieces that break off the terrain into rocks, runs the arena reset and the
+  It spawns objects with **per-kind limits** (20 rocks, 30 fragments, 12 masses of water). Beyond a
+  limit, the oldest rock lying still settles back into the ground, the oldest mass of water splashes
+  back into the water; failing that, the oldest object nobody holds dissolves. It turns pieces that break off the terrain into rocks, runs the arena reset and the
   presentation event channel.
 
 ## Rules followed

@@ -59,6 +59,10 @@ func get_radius() -> float:
 	return size * 0.5
 
 
+func get_volume() -> float:
+	return piece.volume if piece != null else super()
+
+
 ## How heavy rock of `mass` kg is on the scale earth magic works with, from 0 (a small chunk) to
 ## 1 (the heaviest piece it can lift), growing with the logarithm of the mass. Sounds, shakes and
 ## dust scale with it, so a tonne sounds clearly heavier than 100 kg, and 20 t heavier still.

@@ -405,6 +405,9 @@ func _update_debug_text() -> void:
 		lines.append("Position: %.1f, %.1f, %.1f" % [at.x, at.y, at.z])
 	if _world != null:
 		lines.append("Objects created: %d" % _world.get_spawned_count())
+		var water := _world.water
+		if water != null:
+			lines.append("Water: %.2f m³  ·  %d tiles moving  ·  %.2f ms per frame" % [_world.total_water_volume(), water.awake_tile_count(), water.average_ms])
 	_debug_label.text = "\n".join(lines)
 
 

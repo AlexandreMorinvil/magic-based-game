@@ -7,8 +7,9 @@ extends RefCounted
 const META_MATERIAL := &"surface_material"
 const META_EXTRACTABLE := &"surface_extractable"
 
-## Material kinds. More will come with other elements (water sources, wood...).
+## Material kinds. More will come with other elements (wood...).
 const EARTH := &"earth"
+const WATER := &"water"
 
 
 static func tag(body: Object, material: StringName, extractable: bool = false) -> void:

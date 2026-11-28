@@ -6,6 +6,8 @@ extends RefCounted
 const TERRAIN_SHADER := preload("res://assets/shaders/terrain.gdshader")
 const STONE_SHADER := preload("res://assets/shaders/stone.gdshader")
 const HIGHLIGHT_SHADER := preload("res://assets/shaders/highlight.gdshader")
+const WATER_SHADER := preload("res://assets/shaders/water.gdshader")
+const WATER_BLOB_SHADER := preload("res://assets/shaders/water_blob.gdshader")
 
 static var _cache := {}
 
@@ -18,6 +20,26 @@ static func terrain() -> ShaderMaterial:
 		material.shader = TERRAIN_SHADER
 		_cache[&"terrain"] = material
 	return _cache[&"terrain"]
+
+
+## The surface of the water lying on the terrain (WaterSurface sets the field textures).
+static func water() -> ShaderMaterial:
+	if not _cache.has(&"water"):
+		var material := ShaderMaterial.new()
+		material.shader = WATER_SHADER
+		# Drawn before other see-through things (spray, dust), so it never covers them.
+		material.render_priority = -1
+		_cache[&"water"] = material
+	return _cache[&"water"]
+
+
+## A mass of water out of its pond (WaterBlob): a wobbling ball of the same water.
+static func water_blob() -> ShaderMaterial:
+	if not _cache.has(&"water_blob"):
+		var material := ShaderMaterial.new()
+		material.shader = WATER_BLOB_SHADER
+		_cache[&"water_blob"] = material
+	return _cache[&"water_blob"]
 
 
 ## Procedural rocks that don't come from the terrain, and impact chips.

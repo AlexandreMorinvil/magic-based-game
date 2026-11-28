@@ -3,13 +3,15 @@ extends Node3D
 ## Lightweight placeholder effects: a dry blast of dust and chips when a chunk is torn out or a
 ## rock is cut free, dust trickling from the cut while it is being cut (or from under a heavy rock
 ## being lifted), a burst when matter breaks off, dust and chips on impacts (bigger for harder
-## hits) and floating damage numbers.
+## hits), splashes of water (rocks and characters falling in or bursting out, masses of water
+## landing) and floating damage numbers. Under water there is no dust.
 ## It only listens to the World's presentation events and to characters being damaged:
 ## removing this node changes nothing in the game.
 
 ## Effects beyond this many are skipped (performance budget for the browser).
 const MAX_LIVE_EFFECTS := 40
 const DUST_COLOR := Color(0.88, 0.8, 0.68, 0.9)
+const SPRAY_COLOR := Color(0.86, 0.93, 0.97, 0.85)
 
 var _world: World
 ## Dust trickling while someone strains at a rock, by who strains (an instance id).
@@ -37,6 +39,13 @@ func setup(world: World) -> void:
 
 
 func _on_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
+	if kind == &"water_splash":
+		_splash(at, details)
+		return
+	if _is_underwater(at):
+		return # No dust in the water: the water's own splashes and waves show it.
+	if kind == &"impact" and details.get("material", &"") == Surface.WATER:
+		return # A mass of water hitting something: it splashes (water_splash).
 	match kind:
 		&"rock_extracted":
 			_extraction_blast(at, details.get("normal", Vector3.UP), details.get("radius", 0.4), details.get("mass", 50.0))
@@ -64,6 +73,57 @@ func _on_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
 			_dust_burst(at, int(6 + radius * 10.0), 0.4 + radius, 1.2, 1.0)
 		&"rock_thrown", &"rock_grabbed", &"rock_dropped", &"object_dissolved":
 			_dust_burst(at, 5, 0.4, 1.2, 0.6)
+
+
+## Water thrown up where something hit the water or burst out of it, or where a mass of water
+## landed: drops flying up and falling back, and a ring of spray. Bigger for heavier, faster
+## things and for more water.
+func _splash(at: Vector3, details: Dictionary) -> void:
+	if get_child_count() >= MAX_LIVE_EFFECTS - 3:
+		return
+	var speed: float = details.get("speed", 3.0)
+	var strength := clampf(float(details.get("mass", 20.0)) * speed / 1200.0, 0.0, 1.0)
+	if details.get("blob", false):
+		strength = clampf(float(details.get("volume", 0.05)) * 3.0 + 0.1, 0.1, 1.0)
+	var size := clampf(float(details.get("radius", 0.3)), 0.15, 1.5)
+	var rising: bool = details.get("rising", false)
+	# Drops thrown up and out, falling back.
+	var drops := _make_dust(at, int(16 + strength * 50.0), 0.22 + size * 0.2, 3.5 + strength * 7.0, 1.0)
+	drops.color = SPRAY_COLOR
+	drops.gravity = Vector3(0.0, -14.0, 0.0)
+	drops.damping_min = 0.2
+	drops.damping_max = 0.6
+	drops.spread = 25.0 if rising else 40.0
+	drops.emission_sphere_radius = size * 0.7
+	drops.scale_amount_curve = _shrink_curve
+	drops.global_position = at + Vector3.UP * 0.05
+	drops.finished.connect(drops.queue_free)
+	drops.emitting = true
+	# A ring of spray running out along the surface.
+	var ring := _make_dust(at, int(10 + strength * 20.0), 0.5 + size * 0.7, 2.0 + strength * 3.5, 0.8)
+	ring.color = SPRAY_COLOR
+	ring.gravity = Vector3(0.0, -2.0, 0.0)
+	ring.spread = 88.0
+	ring.emission_sphere_radius = size
+	ring.global_position = at + Vector3.UP * 0.1
+	ring.finished.connect(ring.queue_free)
+	ring.emitting = true
+	# Something heavy or fast going in throws up a column of water.
+	if strength > 0.25 and not rising:
+		var column := _make_dust(at, int(8 + strength * 16.0), 0.35 + size * 0.4, 5.0 + strength * 6.0, 0.9)
+		column.color = SPRAY_COLOR
+		column.gravity = Vector3(0.0, -12.0, 0.0)
+		column.spread = 8.0
+		column.emission_sphere_radius = size * 0.3
+		column.initial_velocity_min = column.initial_velocity_max * 0.5
+		column.global_position = at
+		column.finished.connect(column.queue_free)
+		column.emitting = true
+
+
+func _is_underwater(at: Vector3) -> bool:
+	var water := _world.water if _world != null else null
+	return water != null and water.level_at(at) > at.y + 0.05
 
 
 func _on_character_damaged(hit: Hit, _character: GameCharacter) -> void:
@@ -150,6 +210,9 @@ func _dust_burst(at: Vector3, amount: int, size: float, speed: float, lifetime: 
 
 func _make_dust(at: Vector3, amount: int, size: float, speed: float, lifetime: float, normal := Vector3.UP) -> CPUParticles3D:
 	var dust := CPUParticles3D.new()
+	# Particles live in the emitter's space: in world space they would all be emitted at the
+	# world's origin (where the training dummy stands) instead of where the effect happens.
+	dust.local_coords = true
 	dust.mesh = _dust_mesh
 	dust.amount = maxi(amount, 1)
 	dust.lifetime = lifetime
@@ -179,6 +242,7 @@ func _chips(at: Vector3, amount: int, speed: float, normal := Vector3.UP) -> voi
 	if get_child_count() >= MAX_LIVE_EFFECTS:
 		return
 	var chips := CPUParticles3D.new()
+	chips.local_coords = true # See _make_dust().
 	chips.mesh = _chip_mesh
 	chips.material_override = GameMaterials.rock()
 	chips.amount = maxi(amount, 1)

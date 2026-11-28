@@ -10,6 +10,8 @@ extends RigidBody3D
 ## - Emerging: magic can raise it out of a surface before it becomes a free physical body.
 ## - Lifetime: free objects resting for `rest_lifetime` dissolve (rocks never do); World also
 ##   caps their number.
+## - Water: in the water a free object is pushed up by what it displaces (buoyancy: it sinks more
+##   slowly, as rock is heavier than water) and slowed down (drag).
 
 signal impacted(target: Node, hit: Hit)
 
@@ -23,6 +25,11 @@ const HIT_COOLDOWN := 0.5
 const DISSOLVE_TIME := 0.8
 ## Objects falling below this height are removed.
 const FALL_LIMIT := -25.0
+## How quickly water slows an object in it (1/s), plus this much more per m/s of speed, and how
+## quickly it stops its spin (1/s).
+const WATER_DRAG := 2.0
+const WATER_SPEED_DRAG := 0.8
+const WATER_SPIN_DRAG := 2.5
 ## Physics steps of velocity history kept to measure impacts. Contacts are reported a step
 ## after the collision response, so the velocity just before the impact is a step or two old.
 const VELOCITY_HISTORY := 4
@@ -105,6 +112,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	_history_index = (_history_index + 1) % VELOCITY_HISTORY
 	_velocity_history[_history_index] = state.linear_velocity
 	if holder == null:
+		_float(state)
 		return
 	var to_target := _hold_target - state.transform.origin
 	var desired := _hold_velocity + (to_target * HOLD_STIFFNESS).limit_length(HOLD_MAX_SPEED)
@@ -229,6 +237,13 @@ func get_radius() -> float:
 	return 0.5
 
 
+## Approximate volume of matter (m³): what it displaces in water. Subclasses with a real shape
+## override it.
+func get_volume() -> float:
+	var r := get_radius()
+	return 4.0 / 3.0 * PI * r * r * r * 0.6
+
+
 ## Gravity (m/s²) pulling on the object while it is free.
 func get_free_gravity() -> float:
 	return float(ProjectSettings.get_setting("physics/3d/default_gravity", 9.8)) * free_gravity_scale
@@ -247,6 +262,26 @@ func set_highlight(mode: StringName) -> void:
 		var mesh_instance := node as MeshInstance3D
 		if mesh_instance != null:
 			mesh_instance.material_overlay = overlay
+
+
+## In the water: pushed up by the water it displaces and slowed down.
+func _float(state: PhysicsDirectBodyState3D) -> void:
+	var water := _world.water if _world != null else null
+	if water == null:
+		return
+	var at := state.transform.origin
+	var r := get_radius()
+	var level := water.level_around(at, r + 0.35)
+	if level <= at.y - r:
+		return
+	if state.linear_velocity.length_squared() < 0.01 and state.angular_velocity.length_squared() < 0.01 and state.get_contact_count() > 0:
+		return # Lying still on the bottom: touching its velocity would keep it from ever resting.
+	var share := clampf((level - (at.y - r)) / (2.0 * r), 0.0, 1.0)
+	var lift := WaterField.DENSITY * get_volume() * share * get_free_gravity() / maxf(mass, 0.1)
+	state.linear_velocity += Vector3.UP * lift * state.step
+	var drag := (WATER_DRAG + WATER_SPEED_DRAG * state.linear_velocity.length()) * share
+	state.linear_velocity *= exp(-drag * state.step)
+	state.angular_velocity *= exp(-WATER_SPIN_DRAG * share * state.step)
 
 
 func _on_body_entered(body: Node) -> void:

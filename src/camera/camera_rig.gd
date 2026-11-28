@@ -6,7 +6,7 @@ extends Node3D
 ## (the movement frame) and its aim ray. It follows the target's *interpolated* transform in
 ## _process, so it stays smooth on high refresh-rate screens, and it pulls in when a wall or
 ## structure gets between it and the player. It steps back while the player holds something
-## big (a boulder, a column), so it stays in view.
+## big (a boulder, a column), so it stays in view. It never goes under the water's surface.
 
 ## Mouse movements bigger than this (in pixels, per event) are ignored. Browsers sometimes
 ## report huge spurious jumps while the pointer is locked.
@@ -116,7 +116,9 @@ func _process(delta: float) -> void:
 		shake = view_basis * Vector3(sin(_shake_time * 41.0), sin(_shake_time * 53.0 + 1.3), 0.0) * strength
 		_trauma = maxf(_trauma - delta * 1.8, 0.0)
 
-	global_transform = Transform3D(view_basis, shoulder + view_basis.z * _current_distance + shake)
+	var spot := shoulder + view_basis.z * _current_distance + shake
+	spot.y = maxf(spot.y, _water_level_at(spot) + 0.25)
+	global_transform = Transform3D(view_basis, spot)
 	camera.fov = lerpf(camera.fov, _target_fov(), 1.0 - exp(-5.0 * delta))
 
 
@@ -173,6 +175,14 @@ func _held_object_room() -> float:
 	if held == null:
 		return 0.0
 	return clampf((held.get_radius() - 0.7) * 1.2, 0.0, 5.0)
+
+
+## Height of the water surface under the camera, or -INF where there is none.
+func _water_level_at(spot: Vector3) -> float:
+	var character := target as GameCharacter
+	if character == null or character.world == null or character.world.water == null:
+		return -INF
+	return character.world.water.level_near(spot, 0.3)
 
 
 func _target_fov() -> float:

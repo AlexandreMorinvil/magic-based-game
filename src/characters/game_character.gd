@@ -1,6 +1,7 @@
 class_name GameCharacter
 extends CharacterBody3D
-## A physical fighter: movement physics, health, damage and knockback.
+## A physical fighter: movement physics, health, damage and knockback. In water it wades (slower
+## the deeper it is) and, where it is too deep to stand, swims with its head out.
 ##
 ## Game logic only. It never reads input devices: a CharacterController child fills `intent`
 ## at the start of every physics tick (local player, training dummy, or a network peer later).
@@ -59,6 +60,16 @@ signal landed(impact_speed: float)
 @export var stagger_per_speed := 0.06
 @export var max_stagger := 1.0
 
+@export_group("Water")
+## Depth of water at the feet (m) from which the character swims instead of walking on the bottom.
+@export var swim_depth := 1.35
+## While swimming, the feet float this far below the surface (m): the head stays out.
+@export var float_depth := 1.3
+## Swimming speed (m/s).
+@export var swim_speed := 2.6
+## Share of the normal speed left when wading in water up to swim_depth (more in shallower water).
+@export_range(0.1, 1.0) var wading_speed_share := 0.5
+
 @export_group("Health")
 @export var max_health := 100.0
 @export var respawn_delay := 2.0
@@ -90,6 +101,9 @@ var _stagger_timer := 0.0
 var _respawn_timer := 0.0
 var _was_on_floor := false
 var _vertical_speed_before_move := 0.0
+## Height of the water surface at the character (m), or -INF out of the water.
+var _water_level := -INF
+var _swimming := false
 
 
 func _ready() -> void:
@@ -121,6 +135,7 @@ func _physics_process(delta: float) -> void:
 	intent.clear()
 	if controller != null:
 		controller.update_intent(intent, self, delta)
+	_update_water()
 	_update_timers(delta)
 	_apply_gravity(delta)
 	_apply_horizontal_movement(delta)
@@ -187,6 +202,8 @@ func reset_to_spawn() -> void:
 	_stagger_timer = 0.0
 	_respawn_timer = 0.0
 	_was_on_floor = false
+	_water_level = -INF
+	_swimming = false
 	reset_physics_interpolation()
 	health_changed.emit(health, max_health)
 	respawned.emit()
@@ -221,14 +238,27 @@ func is_staggered() -> bool:
 	return _stagger_timer > 0.0
 
 
+## How deep the feet are in water (m), 0 out of it.
+func get_submersion() -> float:
+	return maxf(_water_level - global_position.y, 0.0)
+
+
+func is_swimming() -> bool:
+	return _swimming
+
+
 ## Short description of the current movement state (debug display).
 func get_state_name() -> String:
 	if is_dead:
 		return "defeated"
 	if is_staggered():
 		return "staggered"
+	if _swimming:
+		return "swimming"
 	if not is_on_floor():
 		return "airborne"
+	if get_submersion() > 0.2:
+		return "wading"
 	var speed := get_horizontal_speed()
 	if speed < 0.2:
 		return "idle"
@@ -248,7 +278,23 @@ func _update_timers(delta: float) -> void:
 	_stagger_timer = maxf(_stagger_timer - delta, 0.0)
 
 
+func _update_water() -> void:
+	var water := world.water if world != null else null
+	_water_level = water.level_around(global_position, 0.6) if water != null else -INF
+	var submersion := get_submersion()
+	_swimming = submersion > (swim_depth - 0.25 if _swimming else swim_depth)
+
+
 func _apply_gravity(delta: float) -> void:
+	if _swimming:
+		# Floats with the head out: drawn towards its floating depth, gently.
+		var wanted := clampf((_water_level - float_depth - global_position.y) * 4.0, -3.0, 2.0)
+		velocity.y = move_toward(velocity.y, wanted, 22.0 * delta)
+		_jump_rising = false
+		return
+	var submersion := get_submersion()
+	if submersion > 0.0 and velocity.y < 0.0:
+		velocity.y *= exp(-3.0 * minf(submersion, 1.0) * delta) # The water brakes a fall.
 	if is_on_floor() and velocity.y <= 0.0:
 		_jump_rising = false
 		return
@@ -267,10 +313,16 @@ func _apply_horizontal_movement(delta: float) -> void:
 	var wish := get_wish_direction()
 	var magic_multiplier := magic.get_move_speed_multiplier() if magic != null else 1.0
 	var top_speed := (run_speed if intent.run else walk_speed) * speed_multiplier * magic_multiplier
+	if _swimming:
+		top_speed = swim_speed * speed_multiplier * magic_multiplier
+	elif get_submersion() > 0.05:
+		top_speed *= lerpf(1.0, wading_speed_share, clampf(get_submersion() / swim_depth, 0.0, 1.0))
 	var horizontal := Vector3(velocity.x, 0.0, velocity.z)
 	var target := wish * top_speed
 	var rate: float
-	if is_staggered():
+	if _swimming and not is_staggered():
+		rate = ground_acceleration * 0.3
+	elif is_staggered():
 		rate = knockback_friction if is_on_floor() else air_acceleration * stagger_air_control
 	elif is_on_floor():
 		var stopping_or_reversing := wish == Vector3.ZERO or horizontal.dot(target) < 0.0
@@ -287,6 +339,13 @@ func _apply_horizontal_movement(delta: float) -> void:
 
 
 func _try_jump() -> void:
+	if _swimming and _jump_buffer_timer > 0.0 and not is_staggered():
+		# A kick up out of the water, enough to climb onto a low bank.
+		velocity.y = get_jump_velocity() * 0.8
+		_jump_buffer_timer = 0.0
+		_swimming = false
+		jumped.emit()
+		return
 	if _jump_buffer_timer <= 0.0 or _coyote_timer <= 0.0 or is_staggered():
 		return
 	velocity.y = get_jump_velocity()

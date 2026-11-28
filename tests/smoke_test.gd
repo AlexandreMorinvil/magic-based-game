@@ -7,7 +7,10 @@ extends SceneTree
 ## leaving square-cornered pits, rounded lumps when chosen), manipulation against the training
 ## dummy, and rock sticking out of the ground cut free and lifted whole (found where it meets
 ## the ground, a charge that grows with its weight, the cut raised with the wheel, the limits of
-## each mastery level, heavy rock draining energy while held).
+## each mastery level, heavy rock draining energy while held), and the water (ponds at rest costing
+## nothing, water pouring into a trench dug from the pond and out of the cistern down its channel,
+## rocks splashing in, sinking slowly and pushing the water aside, wading and swimming, a mass of
+## water taken out and splashing back, earth pulled out of the pond's bed, and every drop kept).
 ## Prints one PASS/FAIL line per check.
 ##
 ## Run from the project folder (exit code 0 = all checks passed):
@@ -26,6 +29,8 @@ var terrain: VoxelTerrain
 var home := Vector3.ZERO
 var failures := 0
 var shots_dir := ""
+## All the water in the arena as it was built (m³).
+var water_volume_at_start := 0.0
 ## Where the digging test digs (open floor, away from everything).
 const DIG_SPOT := Vector3(-4.0, 0.0, 9.0)
 
@@ -76,6 +81,14 @@ func _run() -> void:
 	await _test_mastery_limits()
 	await _test_settling()
 	await _test_limits_and_reset()
+	await _test_water_at_rest()
+	await _test_water_digging()
+	await _test_water_cistern()
+	await _test_water_bodies()
+	await _test_wading_and_swimming()
+	await _test_water_blob()
+	await _test_water_bed_extraction()
+	await _test_water_reset()
 	await _test_hud_and_pause()
 	print("DONE failures=", failures)
 	quit(1 if failures > 0 else 0)
@@ -873,7 +886,7 @@ func _test_settling() -> void:
 	for i in World.OBJECT_LIMITS[&"rock"]:
 		var extra := Rock.new()
 		extra.build(Vector3.ONE * 0.4, i, 5.0)
-		extra.position = Vector3(-20.0 + i * 0.9, 1.0, 24.0)
+		extra.position = Vector3(2.0 + i * 0.9, 1.0, 24.0)
 		main.world.spawn(extra, extra.kind)
 	await _frames(3)
 	var gained := terrain.measure_volume(around) - volume_before
@@ -887,7 +900,7 @@ func _test_limits_and_reset() -> void:
 		var extra := Rock.new()
 		extra.build(Vector3.ONE * 0.5, i)
 		main.world.spawn(extra, extra.kind)
-		extra.global_position = Vector3(-20.0 + i * 0.8, 3.0, 20.0)
+		extra.global_position = Vector3(-4.0 + i * 0.8, 3.0, 27.0)
 	await _frames(5)
 	_check("the number of rocks stays within its limit", main.world.count_objects(&"rock") <= World.OBJECT_LIMITS[&"rock"], "%d rocks" % main.world.count_objects(&"rock"))
 	dummy.health = 30.0
@@ -905,10 +918,288 @@ func _test_hud_and_pause() -> void:
 	await _frames(5)
 	_check("help panel toggles", hud.is_help_visible() != help_before)
 	_check("debug info toggles", hud.is_debug_visible())
+	_check("the debug info shows the water and what it costs", hud._debug_label.text.contains("Water:"), hud._debug_label.text.get_slice("Water", 1).get_slice("
+", 0))
 	await _shot("08_help_and_debug.png")
 	await _tap(&"pause")
 	_check("Esc pauses the game", paused and not main.is_playing())
 
+
+#region Water
+
+## The pond, the cistern and the rock pool hold water at their levels, and water at rest costs
+## nothing: no tile of it is simulated.
+func _test_water_at_rest() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	var water: WaterField = main.world.water
+	water_volume_at_start = water.measure_volume()
+	var pond := water.level_at(_pond_point(0.0))
+	var tank := water.level_at(_cistern_point())
+	var pool := water.level_at(Vector3(Arena.POOL_CENTER.x, 0.0, Arena.POOL_CENTER.y))
+	_check("the pond, the cistern and the rock pool hold water at their levels", absf(pond - Arena.POND_LEVEL) < 0.005 and absf(tank - Arena.CISTERN_LEVEL) < 0.005 and absf(pool - Arena.POOL_LEVEL) < 0.005 and water.depth_at(_pond_point(0.0)) > 1.4, "pond %.3f, cistern %.3f, pool %.3f m" % [pond, tank, pool])
+	var channel := _channel_at(0.4)
+	_check("the channel from the cistern to the pond starts dry", water.depth_at(channel) == 0.0 and terrain.get_surface_height(channel.x, channel.z) < -0.2, "depth %.3f m" % water.depth_at(channel))
+	_check("still water costs nothing: no tile of it is simulated", water.awake_tile_count() == 0, "%d tiles" % water.awake_tile_count())
+	var axis := Vector2.RIGHT.rotated(Arena.POND_YAW)
+	await _teleport(_pond_point(9.0), atan2(axis.x, axis.y))
+	await _shot("25_pond.png")
+
+
+## Digging a trench out from the pond's shore, the water pours into it and the pond goes down by
+## as much: not a drop is lost or made.
+func _test_water_digging() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	var water: WaterField = main.world.water
+	var total := water.measure_volume()
+	var axis := Vector2.RIGHT.rotated(Arena.POND_YAW)
+	var shore := _shore_along(axis)
+	var far := Vector3.ZERO
+	for k in 3:
+		var spot := shore + axis * (-0.2 + 0.8 * k)
+		var top := terrain.get_surface_height(spot.x, spot.y)
+		terrain.extract(TerrainCarve.block(Vector3(spot.x, top, spot.y), Vector3.UP, Vector3(axis.x, 0.0, axis.y), 1.0, k), 0.25)
+		far = Vector3(spot.x, 0.0, spot.y)
+	var dry_before := water.depth_at(far)
+	await _frames(240)
+	var filled := water.depth_at(far)
+	_check("dig a trench from the pond's shore: the water pours into it", dry_before == 0.0 and filled > 0.3, "far end %.3f -> %.3f m deep" % [dry_before, filled])
+	_check("the pond goes down by as much: no water is lost or made", water.level_at(_pond_point(0.0)) < Arena.POND_LEVEL - 0.005 and absf(water.measure_volume() - total) < 1e-6, "pond level %.3f m, volume %.6f -> %.6f m³" % [water.level_at(_pond_point(0.0)), total, water.measure_volume()])
+	await _teleport(Vector3(far.x + axis.x * 3.0, 0.0, far.z + axis.y * 3.0), atan2(axis.x, axis.y))
+	await _shot("26_trench_from_the_pond.png")
+
+
+## Pulling the plug out of the cistern's wall (a hole half-way up, the top of the wall still over
+## it), the water pours out through the hole, down the channel and into the pond.
+func _test_water_cistern() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	var water: WaterField = main.world.water
+	var total := water.measure_volume()
+	var pond_box := AABB(Vector3(Arena.POND_CENTER.x - 6.5, -3.0, Arena.POND_CENTER.y - 4.5), Vector3(13.0, 6.0, 9.5))
+	var pond_volume := water.volume_in(pond_box)
+	var face := Vector3(Arena.CISTERN_CENTER.x, 0.55, Arena.CISTERN_CENTER.y + Arena.CISTERN_HALF)
+	terrain.extract(TerrainCarve.block(face, Vector3.BACK, Vector3.BACK, 0.82, 1), 0.25)
+	var bridged := terrain.is_solid(Vector3(face.x, Arena.CISTERN_TOP - 0.15, face.z - Arena.CISTERN_WALL * 0.5))
+	var cost := _StepCost.new()
+	for i in 480:
+		await physics_frame
+		cost.add(water)
+		if i == 50:
+			await _teleport(Vector3(-26.0, 0.0, 17.4), deg_to_rad(10.0))
+			await _shot("28_cistern_pouring.png")
+	var tank := water.level_at(_cistern_point())
+	_check("the plug pulled out (a hole under the top of the wall), the cistern pours out", bridged and tank < 0.7, "top of the wall over the hole %s, cistern level %.3f m" % [bridged, tank])
+	var arrived := water.volume_in(pond_box) - pond_volume
+	_check("the water runs down the channel into the pond", arrived > 0.8, "%.2f m³ arrived" % arrived)
+	_check("all the water is still there", absf(water.measure_volume() - total) < 1e-6, "%.6f -> %.6f m³" % [total, water.measure_volume()])
+	_check("a flood costs little: under 6 ms per frame on average", cost.average() < 6.0, cost.describe())
+
+
+## A rock thrown into the pond splashes, sinks slowly (the water holds it up and slows it down),
+## takes room in the water once it lies on the bottom, and the pond calms down again.
+func _test_water_bodies() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	var water: WaterField = main.world.water
+	var splashes: Array[Dictionary] = []
+	var listener := func(kind: StringName, _at: Vector3, details: Dictionary) -> void:
+		if kind == &"water_splash":
+			splashes.append(details)
+	main.world.effect_requested.connect(listener)
+	var axis := Vector2.RIGHT.rotated(Arena.POND_YAW)
+	await _teleport(_pond_point(8.5), atan2(axis.x, axis.y))
+	var rock := Rock.new()
+	rock.build(Vector3.ONE * 0.8, 5, 60.0)
+	main.world.spawn(rock, rock.kind)
+	rock.global_position = _pond_point(0.0) + Vector3.UP * 3.0
+	rock.linear_velocity = Vector3.DOWN * 4.0
+	var most_tiles := 0
+	var entry_speed := 0.0
+	var deep_speed := 0.0
+	var splash_frame := -100
+	var cost := _StepCost.new()
+	for i in 150:
+		await physics_frame
+		most_tiles = maxi(most_tiles, water.awake_tile_count())
+		cost.add(water)
+		if entry_speed == 0.0 and rock.global_position.y - rock.get_radius() < Arena.POND_LEVEL:
+			entry_speed = rock.linear_velocity.length()
+		if rock.global_position.y < Arena.POND_LEVEL - 0.6:
+			deep_speed = maxf(deep_speed, rock.linear_velocity.length())
+		if splashes.size() == 1 and splash_frame < 0:
+			splash_frame = i
+		if i == splash_frame + 3:
+			await _shot("27_rock_splash.png")
+	_check("a rock falling into the pond splashes and makes waves", splashes.size() >= 1 and most_tiles >= 2, "%d splashes, %d tiles moving" % [splashes.size(), most_tiles])
+	_check("under the water it sinks slowly: held up and slowed down", deep_speed > 0.2 and deep_speed < entry_speed * 0.6, "hit the water at %.2f m/s, %.2f m/s once under" % [entry_speed, deep_speed])
+	var displaced := water.displaced_volume()
+	_check("lying on the bottom, it takes as much room in the water as it fills", displaced > rock.get_volume() * 0.6 and displaced < rock.get_volume() * 1.6, "%.3f m³ displaced, rock %.3f m³" % [displaced, rock.get_volume()])
+	var calm_after := -1.0
+	for i in 1200:
+		await physics_frame
+		cost.add(water)
+		if water.awake_tile_count() == 0:
+			calm_after = i / 60.0
+			break
+	_check("then the pond calms down and costs nothing again", calm_after >= 0.0 and calm_after < 15.0, "calm after %.1f s" % calm_after)
+	_check("a disturbed pond costs little: under 4 ms per frame on average", cost.average() < 4.0, cost.describe())
+	main.world.effect_requested.disconnect(listener)
+
+
+## In the shallows the player wades, slower the deeper it gets; in the deep middle of the pond they
+## swim with their head out, and the camera stays above the water.
+func _test_wading_and_swimming() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	var water: WaterField = main.world.water
+	var axis := Vector2.RIGHT.rotated(Arena.POND_YAW)
+	var shore := _shore_along(axis)
+	var spot := shore
+	while water.depth_at(Vector3(spot.x, 0.0, spot.y)) < 0.45 and spot.distance_to(Arena.POND_CENTER) > 0.5:
+		spot -= axis * 0.1
+	var bed := water.level_at(Vector3(spot.x, 0.0, spot.y)) - water.depth_at(Vector3(spot.x, 0.0, spot.y))
+	await _teleport(Vector3(spot.x, bed + 0.05, spot.y), atan2(axis.x, axis.y))
+	Input.action_press(&"move_forward")
+	await _frames(20)
+	var speed := player.get_horizontal_speed()
+	var submerged := player.get_submersion()
+	Input.action_release(&"move_forward")
+	_check("in water to the knees and deeper, the player wades, more slowly", speed > 1.0 and speed < player.walk_speed * 0.85 and submerged > 0.3, "%.2f m/s in %.2f m of water (%s)" % [speed, submerged, player.get_state_name()])
+	var middle := _pond_point(0.0)
+	await _teleport(Vector3(middle.x, Arena.POND_LEVEL, middle.z), 0.0)
+	await _frames(60)
+	var surface := water.level_at(player.global_position)
+	var head := player.global_position.y + 1.6
+	var bottom := terrain.get_surface_height(player.global_position.x, player.global_position.z)
+	var floating := player.global_position.y > bottom + 0.1
+	_check("in the deep middle the player swims, head out of the water", player.is_swimming() and head > surface + 0.15 and floating, "head %.2f m, surface %.2f m, %s" % [head, surface, player.get_state_name()])
+	_check("the camera stays above the water", rig.camera.global_position.y > surface + 0.1, "camera at %.2f m" % rig.camera.global_position.y)
+	await _shot("29_swimming.png")
+	await _teleport(home, 0.0)
+
+
+## Water taken out of the pond is a mass of water carrying it; it splashes where it lands and leaves
+## a puddle there, and all the water is still accounted for at every moment.
+func _test_water_blob() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	var water: WaterField = main.world.water
+	var before: float = main.world.total_water_volume()
+	var taken := water.take(_pond_point(0.0), 0.8, 0.3)
+	var blob := WaterBlob.create(taken)
+	main.world.spawn(blob, blob.kind)
+	var land := Vector3(-8.0, 0.0, 21.0)
+	blob.global_position = land + Vector3.UP * 2.5
+	var carried := absf(main.world.total_water_volume() - before) < 1e-6
+	_check("water taken out of the pond becomes a mass of water carrying it", absf(taken - 0.3) < 0.005 and carried and is_equal_approx(blob.mass, taken * WaterField.DENSITY) and blob.can_be_grabbed_by(player), "took %.3f m³, %.1f kg" % [taken, blob.mass])
+	await _frames(90)
+	var gone := not is_instance_valid(blob) or blob.is_splashed()
+	_check("thrown down, it splashes where it lands and leaves a puddle", gone and water.depth_at(land) > 0.004, "splashed %s, puddle %.4f m" % [gone, water.depth_at(land)])
+	_check("no water is lost or made on the way", absf(main.world.total_water_volume() - before) < 1e-6 and absf(water.measure_volume() - before) < 1e-6, "%.6f -> %.6f m³" % [before, water.measure_volume()])
+
+
+## Earth magic aims through the water at the pond's bed; a chunk pulled out of it bursts out of the
+## water with a splash, and the water fills the hole.
+func _test_water_bed_extraction() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	var water: WaterField = main.world.water
+	var total := water.measure_volume()
+	var splashes: Array[Dictionary] = []
+	var listener := func(kind: StringName, _at: Vector3, details: Dictionary) -> void:
+		if kind == &"water_splash":
+			splashes.append(details)
+	main.world.effect_requested.connect(listener)
+	var axis := Vector2.RIGHT.rotated(Arena.POND_YAW)
+	var shore := _shore_along(axis)
+	var stand := shore + axis * 2.5
+	await _teleport(Vector3(stand.x, 0.0, stand.y), atan2(axis.x, axis.y))
+	magic.energy = magic.max_energy
+	var aim := shore - axis * 1.6
+	var under := Vector3(aim.x, 0.0, aim.y)
+	var surface := water.level_at(under)
+	var depth_before := water.depth_at(under)
+	under.y = surface - depth_before
+	await _aim_at(under)
+	var preview := magic.get_target_preview()
+	var at: Vector3 = preview.get("position", Vector3.INF)
+	_check("aiming at the pond, earth magic targets its bed under the water", preview.get("kind") == &"extract" and preview.get("valid", false) and at.y < surface - 0.15, "preview %s '%s' at %s, surface %.2f" % [preview.get("kind"), preview.get("reason", ""), at, surface])
+	await _click()
+	await _frames(60)
+	var chunk := rock_ability.rock
+	var rising := false
+	for details in splashes:
+		rising = rising or details.get("rising", false)
+	_check("a chunk pulled out of the bed bursts out of the water with a splash", chunk != null and chunk.holder == player and rising, "chunk %s, splashes %s" % [chunk, splashes])
+	await _frames(60)
+	var hole := Vector3(at.x, 0.0, at.z)
+	_check("the water fills the hole; none is lost", water.depth_at(hole) > depth_before + 0.2 and absf(water.measure_volume() - total) < 1e-6, "depth %.2f -> %.2f m, volume %.6f -> %.6f m³" % [depth_before, water.depth_at(hole), total, water.measure_volume()])
+	await _tap(&"ability_secondary")
+	main.world.effect_requested.disconnect(listener)
+
+
+## After all that, the reset puts every drop back where it was.
+func _test_water_reset() -> void:
+	var water: WaterField = main.world.water
+	var face := Vector3(Arena.CISTERN_CENTER.x, 0.55, Arena.CISTERN_CENTER.y + Arena.CISTERN_HALF)
+	terrain.extract(TerrainCarve.block(face, Vector3.BACK, Vector3.BACK, 0.82, 2), 0.25)
+	await _frames(120)
+	var drained := water.level_at(_cistern_point())
+	await _tap(&"reset_arena")
+	await _frames(3)
+	var tank := water.level_at(_cistern_point())
+	_check("reset puts the water back where it was", drained < 1.1 and absf(tank - Arena.CISTERN_LEVEL) < 0.005 and absf(water.measure_volume() - water_volume_at_start) < 1e-6 and water.awake_tile_count() == 0, "cistern %.3f -> %.3f m, volume %.6f m³ (start %.6f)" % [drained, tank, water.measure_volume(), water_volume_at_start])
+
+
+## Time the water simulation takes per physics frame while it is moving. Headless runs in the
+## background can be several times slower than the game in a window, and vary a lot from run to run:
+## the limits only catch the water becoming several times more expensive.
+class _StepCost:
+	var total := 0.0
+	var frames := 0
+	var worst := 0.0
+
+	func add(water: WaterField) -> void:
+		if water.awake_tile_count() > 0 or water.tick_ms > 0.0:
+			total += water.tick_ms
+			frames += 1
+			worst = maxf(worst, water.tick_ms)
+
+	func average() -> float:
+		return total / maxi(frames, 1)
+
+	func describe() -> String:
+		return "%.2f ms per frame on average, worst %.2f ms, over %d frames" % [average(), worst, frames]
+
+
+## A point on the pond's long axis, `along` metres from its centre (on the floor's level).
+func _pond_point(along: float) -> Vector3:
+	var p := Arena.POND_CENTER + Vector2(along, 0.0).rotated(Arena.POND_YAW)
+	return Vector3(p.x, 0.0, p.y)
+
+
+func _cistern_point() -> Vector3:
+	return Vector3(Arena.CISTERN_CENTER.x, 0.0, Arena.CISTERN_CENTER.y)
+
+
+## A point on the channel's middle line, `t` (0..1) of the way from the cistern to the pond.
+func _channel_at(t: float) -> Vector3:
+	var points := Arena.CHANNEL_POINTS
+	var p := points[0].lerp(points[1], t).lerp(points[1].lerp(points[2], t), t)
+	return Vector3(p.x, 0.0, p.y)
+
+
+## Where the pond's water ends, going out from its centre along `axis` (x, z).
+func _shore_along(axis: Vector2) -> Vector2:
+	var water: WaterField = main.world.water
+	var p := Arena.POND_CENTER
+	while water.depth_at(Vector3(p.x, 0.0, p.y)) > 0.0 and p.distance_to(Arena.POND_CENTER) < 12.0:
+		p += axis * 0.05
+	return p
+
+#endregion
 
 #region Helpers
 
