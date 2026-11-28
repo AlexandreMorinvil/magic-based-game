@@ -12,17 +12,18 @@ extends AbilityDefinition
 @export var grab_range := 24.0
 
 @export_group("Pulling")
-## Seconds of pulling to go from the smallest to the biggest chunk.
-@export var pull_time := 1.0
 ## Shape of the region of earth taken: BLOCK, a squared-off block cut out of the surface, or
 ## LUMP, a rounded, irregular lump scooped out of it.
 @export var chunk_shape: TerrainCarve.Shape = TerrainCarve.Shape.BLOCK
-## Width (m) of the region taken by the quickest pull and by a full pull (a lump of the same
-## size holds about as much earth as the block). The chunk is the matter that region really
-## holds: open ground gives a full chunk, a thin wall or the edge of a hole gives less, bedrock
-## nothing.
+## Width (m) of the region a click tears out (a lump of the same size holds about as much earth
+## as the block). The chunk is the matter that region really holds: open ground gives a full
+## chunk, a thin wall or the edge of a hole gives less, bedrock nothing.
+@export var chunk_size := 0.82
+## While aiming at earth, the mouse wheel changes the size by `chunk_size_step`, between the
+## smallest and the biggest chunk (m).
 @export var min_chunk_size := 0.46
 @export var max_chunk_size := 1.18
+@export var chunk_size_step := 0.12
 ## Below this much matter (m³) there is nothing worth pulling.
 @export var min_chunk_volume := 0.03
 ## Detail of a chunk's shape: its size divided by this gives the sampling step.
@@ -34,6 +35,22 @@ extends AbilityDefinition
 @export var grab_cost := 4.0
 ## Heaviest rock the caster can grab and lift (kg).
 @export var max_grab_mass := 450.0
+
+@export_group("Rising")
+## Energy (J) of the burst that tears a chunk free: it shoots out of its hole at
+## sqrt(2 x energy / mass), so light chunks snap out and heavy ones heave out with more inertia.
+## Every chunk the ability pulls today (10 to 170 kg) is out in under 0.15 s, the small ones in
+## a few hundredths; boulders of a tonne or more would take most of a second.
+@export var rise_energy := 16000.0
+## Limits of that speed (m/s): even the lightest chunk can't leave faster, even the heaviest
+## not slower.
+@export var max_rise_speed := 24.0
+@export var min_rise_speed := 3.0
+## Share of its rise speed the chunk keeps as it clears the hole. The caster's grip takes over
+## from there, and catches a light chunk at once while a heavy one carries on a little.
+@export var rise_carry := 0.35
+## Most the chunk tilts (degrees) as it tears free, in a random direction.
+@export var rise_tilt := 7.0
 
 @export_group("Holding")
 ## Default distance between the caster and the held rock (m).

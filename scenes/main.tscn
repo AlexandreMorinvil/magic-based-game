@@ -1,4 +1,4 @@
-[gd_scene load_steps=10 format=3]
+[gd_scene load_steps=11 format=3]
 
 [ext_resource type="Script" path="res://src/core/main.gd" id="1_main"]
 [ext_resource type="Script" path="res://src/core/world.gd" id="2_world"]
@@ -9,6 +9,7 @@
 [ext_resource type="PackedScene" path="res://scenes/characters/training_dummy.tscn" id="7_dummy"]
 [ext_resource type="Script" path="res://src/visuals/vfx.gd" id="8_effects"]
 [ext_resource type="Script" path="res://src/visuals/target_marker.gd" id="9_marker"]
+[ext_resource type="Script" path="res://src/audio/sfx.gd" id="10_sounds"]
 
 [node name="Main" type="Node"]
 script = ExtResource("1_main")
@@ -37,6 +38,9 @@ script = ExtResource("8_effects")
 
 [node name="TargetMarker" type="Node3D" parent="."]
 script = ExtResource("9_marker")
+
+[node name="Sounds" type="Node3D" parent="."]
+script = ExtResource("10_sounds")
 
 [node name="Hud" type="CanvasLayer" parent="."]
 script = ExtResource("6_hud")

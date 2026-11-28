@@ -29,8 +29,10 @@ terrain step that made the whole arena out of matter. The long-term design is in
   multiplayer: intents could be sent over the network and the simulation run from them.
   No networking is built.
 - **Presentation** only reads state and reacts to signals (`damaged`, `landed`...) and to the
-  World's `effect_requested` channel (`&"impact"`, `&"rock_extracted"`...). Deleting `Vfx` or
-  `TargetMarker` changes nothing in the game. Sound hooks will plug into the same channel in Stage 3.
+  World's `effect_requested` channel (`&"impact"`, `&"rock_extracted"`...). Deleting `Vfx`, `Sfx`
+  or `TargetMarker` changes nothing in the game. `Sfx` plays placeholder sounds synthesised in code
+  (for now only the boom of a chunk torn out); the other sound hooks will plug into the same
+  channel in Stage 3.
 
 ## Magic
 

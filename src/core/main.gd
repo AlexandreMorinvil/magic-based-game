@@ -22,6 +22,7 @@ var _capture_timeout := 0.0
 @onready var camera_rig: CameraRig = $CameraRig
 @onready var hud: Hud = $Hud
 @onready var effects: Vfx = $Effects
+@onready var sounds: Sfx = $Sounds
 @onready var target_marker: TargetMarker = $TargetMarker
 
 
@@ -30,6 +31,7 @@ func _ready() -> void:
 	world.process_mode = Node.PROCESS_MODE_PAUSABLE
 	camera_rig.process_mode = Node.PROCESS_MODE_PAUSABLE
 	effects.process_mode = Node.PROCESS_MODE_PAUSABLE
+	sounds.process_mode = Node.PROCESS_MODE_PAUSABLE
 	target_marker.process_mode = Node.PROCESS_MODE_PAUSABLE
 	player = world.player
 	var player_input := player.controller as PlayerInput
@@ -42,6 +44,7 @@ func _ready() -> void:
 	camera_rig.target = player
 	camera_rig.snap_behind_target(player.spawn_yaw)
 	effects.setup(world)
+	sounds.setup(world)
 	target_marker.player = player
 	world.effect_requested.connect(_on_world_effect)
 	hud.setup(world, player)
@@ -134,14 +137,19 @@ func _on_player_damaged(hit: Hit) -> void:
 	camera_rig.add_trauma(clampf(hit.damage / 25.0, 0.15, 0.6))
 
 
-## Heavy impacts close to the player shake the camera a little.
+## Heavy impacts close to the player shake the camera a little; a chunk torn out of the ground
+## nearby gives it a short, sharp jolt (stronger for heavier chunks).
 func _on_world_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
-	if kind != &"impact":
-		return
-	var momentum: float = details.get("momentum", 0.0)
 	var distance := at.distance_to(player.global_position)
-	if momentum > 400.0 and distance < 14.0:
-		camera_rig.add_trauma(clampf(momentum / 6000.0, 0.0, 0.35) * (1.0 - distance / 14.0))
+	match kind:
+		&"impact":
+			var momentum: float = details.get("momentum", 0.0)
+			if momentum > 400.0 and distance < 14.0:
+				camera_rig.add_trauma(clampf(momentum / 6000.0, 0.0, 0.35) * (1.0 - distance / 14.0))
+		&"rock_extracted":
+			var mass: float = details.get("mass", 0.0)
+			if distance < 30.0:
+				camera_rig.add_trauma(clampf(0.35 + mass / 600.0, 0.35, 0.75) * (1.0 - distance / 30.0))
 
 
 func _on_world_reset() -> void:

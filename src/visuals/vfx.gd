@@ -1,8 +1,8 @@
 class_name Vfx
 extends Node3D
-## Lightweight placeholder effects: dust while earth is gripped, a burst when a chunk is torn
-## out or matter breaks off, dust and chips on impacts (bigger for harder hits) and floating
-## damage numbers.
+## Lightweight placeholder effects: a dry blast of dust and chips when a chunk is torn out, a
+## burst when matter breaks off, dust and chips on impacts (bigger for harder hits) and
+## floating damage numbers.
 ## It only listens to the World's presentation events and to characters being damaged:
 ## removing this node changes nothing in the game.
 
@@ -11,7 +11,6 @@ const MAX_LIVE_EFFECTS := 40
 const DUST_COLOR := Color(0.88, 0.8, 0.68, 0.9)
 
 var _world: World
-var _pull_dust: Dictionary[int, CPUParticles3D] = {}
 var _dust_mesh: QuadMesh
 var _chip_mesh: BoxMesh
 var _grow_curve: Curve
@@ -36,16 +35,8 @@ func setup(world: World) -> void:
 
 func _on_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
 	match kind:
-		&"rock_pull_started":
-			_start_pull_dust(details.get("id", 0), at)
 		&"rock_extracted":
-			_stop_pull_dust(details.get("id", 0))
-			var radius: float = details.get("radius", 0.4)
-			_dust_burst(at, int(12 + radius * 16.0), 0.8 + radius * 1.2, 3.0, 1.3)
-			_chips(at, int(6 + radius * 10.0), 5.5)
-		&"rock_pull_cancelled":
-			_stop_pull_dust(details.get("id", 0))
-			_dust_burst(at, 6, 0.6, 1.5, 0.8)
+			_extraction_blast(at, details.get("normal", Vector3.UP), details.get("radius", 0.4), details.get("mass", 50.0))
 		&"impact":
 			var momentum: float = details.get("momentum", 0.0)
 			var strength := clampf(momentum / 1500.0, 0.0, 1.0)
@@ -84,22 +75,28 @@ func _on_character_damaged(hit: Hit, _character: GameCharacter) -> void:
 	tween.chain().tween_callback(label.queue_free)
 
 
-func _start_pull_dust(id: int, at: Vector3) -> void:
-	var dust := _make_dust(at, 16, 0.8, 1.2, 1.0)
-	dust.one_shot = false
-	dust.explosiveness = 0.0
-	dust.emission_sphere_radius = 0.5
-	dust.emitting = true
-	_pull_dust[id] = dust
-
-
-func _stop_pull_dust(id: int) -> void:
-	var entry: Variant = _pull_dust.get(id) # Untyped: the emitter may already be freed.
-	_pull_dust.erase(id)
-	if is_instance_valid(entry):
-		var dust := entry as CPUParticles3D
-		dust.emitting = false
-		get_tree().create_timer(dust.lifetime + 0.1).timeout.connect(dust.queue_free)
+## A chunk torn out of `at` on a surface facing `normal`: a dry, sudden blast rather than a
+## cloud. Dust shoots out of the hole and stops short (heavy damping, short life), a skirt of it
+## is thrown out along the surface, and chips fly. Heavier chunks throw more, further.
+func _extraction_blast(at: Vector3, normal: Vector3, radius: float, mass: float) -> void:
+	if get_child_count() >= MAX_LIVE_EFFECTS - 3:
+		return
+	var heft := clampf(sqrt(mass / 2000.0), 0.0, 1.0)
+	var puff := _make_dust(at, int(10 + radius * 16.0), 0.45 + radius * 0.8, 8.0 + heft * 6.0, 0.5 + heft * 0.4, normal)
+	puff.spread = 30.0
+	puff.damping_min = 12.0
+	puff.damping_max = 18.0
+	puff.finished.connect(puff.queue_free)
+	puff.emitting = true
+	var skirt := _make_dust(at, int(8 + radius * 14.0), 0.4 + radius * 0.7, 5.0 + heft * 4.0, 0.6 + heft * 0.5, normal)
+	skirt.spread = 88.0
+	skirt.initial_velocity_min = skirt.initial_velocity_max * 0.6
+	skirt.emission_sphere_radius = radius
+	skirt.damping_min = 9.0
+	skirt.damping_max = 13.0
+	skirt.finished.connect(skirt.queue_free)
+	skirt.emitting = true
+	_chips(at, int(8 + radius * 14.0 + heft * 20.0), 8.0 + heft * 4.0, normal)
 
 
 func _dust_burst(at: Vector3, amount: int, size: float, speed: float, lifetime: float) -> void:
@@ -110,7 +107,7 @@ func _dust_burst(at: Vector3, amount: int, size: float, speed: float, lifetime: 
 	dust.emitting = true
 
 
-func _make_dust(at: Vector3, amount: int, size: float, speed: float, lifetime: float) -> CPUParticles3D:
+func _make_dust(at: Vector3, amount: int, size: float, speed: float, lifetime: float, normal := Vector3.UP) -> CPUParticles3D:
 	var dust := CPUParticles3D.new()
 	dust.mesh = _dust_mesh
 	dust.amount = maxi(amount, 1)
@@ -119,7 +116,7 @@ func _make_dust(at: Vector3, amount: int, size: float, speed: float, lifetime: f
 	dust.explosiveness = 1.0
 	dust.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
 	dust.emission_sphere_radius = size * 0.4
-	dust.direction = Vector3.UP
+	dust.direction = normal
 	dust.spread = 80.0
 	dust.initial_velocity_min = speed * 0.3
 	dust.initial_velocity_max = speed
@@ -132,12 +129,12 @@ func _make_dust(at: Vector3, amount: int, size: float, speed: float, lifetime: f
 	dust.color = DUST_COLOR
 	dust.color_ramp = _fade_gradient
 	add_child(dust)
-	# A little above the ground, so the puff isn't half hidden below the floor.
-	dust.global_position = at + Vector3.UP * (0.15 + size * 0.3)
+	# A little off the surface, so the puff isn't half hidden inside it.
+	dust.global_position = at + normal * (0.15 + size * 0.3)
 	return dust
 
 
-func _chips(at: Vector3, amount: int, speed: float) -> void:
+func _chips(at: Vector3, amount: int, speed: float, normal := Vector3.UP) -> void:
 	if get_child_count() >= MAX_LIVE_EFFECTS:
 		return
 	var chips := CPUParticles3D.new()
@@ -147,7 +144,7 @@ func _chips(at: Vector3, amount: int, speed: float) -> void:
 	chips.lifetime = 0.7
 	chips.one_shot = true
 	chips.explosiveness = 1.0
-	chips.direction = Vector3.UP
+	chips.direction = normal
 	chips.spread = 55.0
 	chips.initial_velocity_min = speed * 0.5
 	chips.initial_velocity_max = speed
@@ -156,13 +153,12 @@ func _chips(at: Vector3, amount: int, speed: float) -> void:
 	chips.scale_amount_max = 1.4
 	chips.scale_amount_curve = _shrink_curve
 	add_child(chips)
-	chips.global_position = at + Vector3.UP * 0.15
+	chips.global_position = at + normal * 0.15
 	chips.finished.connect(chips.queue_free)
 	chips.emitting = true
 
 
 func _clear() -> void:
-	_pull_dust.clear()
 	for child in get_children():
 		child.queue_free()
 

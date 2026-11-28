@@ -2,9 +2,10 @@ extends SceneTree
 ## Automated smoke test. It loads the real main scene, drives it with simulated Input Map
 ## actions and mouse motion, and checks movement numbers, jumping, camera, damage, respawn,
 ## the arena reset, the terrain (real holes, matter that adds up, digging down to bedrock,
-## pulling from walls and cliffs, collapse, rocks settling back), rock extraction (block-shaped
-## chunks by default leaving square-cornered pits, rounded lumps when chosen) and manipulation
-## against the training dummy.
+## pulling from walls and cliffs, collapse, rocks settling back), rock extraction (instant, a
+## burst out of the hole that is slower for heavier chunks, block-shaped chunks by default
+## leaving square-cornered pits, rounded lumps when chosen) and manipulation against the
+## training dummy.
 ## Prints one PASS/FAIL line per check.
 ##
 ## Run from the project folder (exit code 0 = all checks passed):
@@ -57,6 +58,7 @@ func _run() -> void:
 	await _test_camera_collision()
 	await _test_rock_extraction()
 	await _test_rock_manipulation()
+	await _test_rise_weight()
 	await _test_rock_throw_accuracy()
 	await _test_rock_hits_dummy()
 	await _test_grab_drop_energy()
@@ -255,14 +257,18 @@ func _test_rock_extraction() -> void:
 	var surface_before := terrain.get_surface_height(preview_at.x, preview_at.z)
 	var around := AABB(preview_at - Vector3(2.0, 3.0, 2.0), Vector3(4.0, 3.5, 4.0))
 	var volume_before := terrain.measure_volume(around)
-	Input.action_press(&"ability_primary")
-	await _frames(1)
-	Input.action_release(&"ability_primary")
-	await _frames(1)
-	_check("a click grips the earth and tears a chunk out", rock_ability.state != RockManipulationAbility.State.IDLE)
-	await _frames(30)
-	_check("the chunk rises out of the ground and is held", rock_ability.state == RockManipulationAbility.State.HOLDING and rock_ability.rock != null and rock_ability.rock.holder == player)
+	await _click()
+	var torn_out_at := Engine.get_physics_frames()
 	var rock := rock_ability.rock
+	var surface_now := terrain.get_surface_height(preview_at.x, preview_at.z)
+	_check("a click tears the chunk out at once, no holding", rock != null and rock_ability.state != RockManipulationAbility.State.IDLE and surface_now < surface_before - 0.15, "state %s, surface %.2f -> %.2f m" % [rock_ability.state, surface_before, surface_now])
+	await _shot("10a_rock_bursting_out.png") # Mid-burst. How long the burst lasts: _test_rise_weight().
+	while rock_ability.state == RockManipulationAbility.State.RISING and Engine.get_physics_frames() - torn_out_at < 120:
+		await physics_frame
+	_check("it bursts out of the ground and is held", rock != null and rock_ability.state == RockManipulationAbility.State.HOLDING and rock_ability.rock == rock and rock.holder == player)
+	if rock == null:
+		return
+	await _frames(30)
 	var surface_after := terrain.get_surface_height(preview_at.x, preview_at.z)
 	_check("pulling a chunk leaves a real hole in the terrain", surface_after < surface_before - 0.15, "surface %.2f -> %.2f m" % [surface_before, surface_after])
 	var removed := volume_before - terrain.measure_volume(around)
@@ -272,48 +278,85 @@ func _test_rock_extraction() -> void:
 	await _frames(60)
 	var offset := rock.global_position - player.global_position
 	_check("the held rock floats in front of the player", offset.dot(player.get_facing_direction()) > 1.5 and rock.global_position.y > 0.8, "rock at %s" % rock.global_position)
-	_check("a quick pull gives a small, light rock", rock.mass < 20.0 and rock.size < 0.75, "mass %.1f kg, size %.2f m" % [rock.mass, rock.size])
+	_check("a click tears out a mid-sized block by default", rock.mass > 30.0 and rock.mass < 70.0 and rock.size > 0.6 and rock.size < 1.0, "mass %.1f kg, size %.2f m" % [rock.mass, rock.size])
 	await _shot("10_holding_small_rock.png")
 
 
 func _test_rock_manipulation() -> void:
-	var small := rock_ability.rock
+	var first := rock_ability.rock
 	# Moving the aim moves the rock.
-	var before := small.global_position
+	var before := first.global_position
 	await _aim_at(home + Vector3(6.0, 1.0, -6.0))
 	await _frames(40)
-	_check("the held rock follows the aim", small.global_position.x - before.x > 1.0, "x %.2f -> %.2f" % [before.x, small.global_position.x])
+	_check("the held rock follows the aim", first.global_position.x - before.x > 1.0, "x %.2f -> %.2f" % [before.x, first.global_position.x])
 	# The wheel pushes it away.
-	var distance_before := small.global_position.distance_to(player.get_center())
+	var distance_before := first.global_position.distance_to(player.get_center())
 	for i in 4:
 		await _tap(&"manipulate_push")
 	await _frames(50)
-	var distance_after := small.global_position.distance_to(player.get_center())
+	var distance_after := first.global_position.distance_to(player.get_center())
 	_check("the wheel pushes the rock away", distance_after > distance_before + 1.5, "%.2f m -> %.2f m" % [distance_before, distance_after])
-	# Drop it, then pull a big one: holding longer gives a bigger, heavier rock.
+	_check("the wheel while holding leaves the next chunk's size alone", is_equal_approx(rock_ability.chunk_size, rock_ability.data.chunk_size), "%.2f m" % rock_ability.chunk_size)
+	# Drop it, then pick a bigger chunk with the wheel while aiming at the ground.
 	await _tap(&"ability_secondary")
-	_check("right click drops the rock", rock_ability.state == RockManipulationAbility.State.IDLE and small.holder == null)
+	_check("right click drops the rock", rock_ability.state == RockManipulationAbility.State.IDLE and first.holder == null)
 	await _frames(30)
 	magic.energy = magic.max_energy
 	await _aim_at(home + Vector3(-3.0, 0.0, -6.0))
-	Input.action_press(&"ability_primary")
-	await _frames(40)
-	await _shot("11_pulling_big_rock.png")
-	await _frames(35)
-	Input.action_release(&"ability_primary")
+	var outline_before: Vector2 = magic.get_target_preview().get("half_size", Vector2.ZERO)
+	for i in 3:
+		await _tap(&"manipulate_push")
+	await _frames(2)
+	var outline_after: Vector2 = magic.get_target_preview().get("half_size", Vector2.ZERO)
+	_check("aiming at the ground, the wheel picks a bigger chunk (and its outline grows)", is_equal_approx(rock_ability.chunk_size, rock_ability.data.max_chunk_size) and outline_after.x > outline_before.x * 1.25, "size %.2f m, outline %s -> %s" % [rock_ability.chunk_size, outline_before, outline_after])
+	await _shot("11_big_chunk_target.png")
+	await _click()
 	await _frames(60)
 	var big := rock_ability.rock
-	_check("pulling longer gives a bigger, heavier rock", big != null and big.mass > small.mass * 5.0 and big.size > small.size * 1.8, "small %.0f kg / big %.0f kg" % [small.mass, big.mass if big else 0.0])
+	_check("a bigger chunk is a bigger, heavier rock", big != null and big.mass > first.mass * 2.0 and big.size > first.size * 1.3, "first %.0f kg / big %.0f kg" % [first.mass, big.mass if big else 0.0])
 	_check("a heavy rock slows the player down", magic.get_move_speed_multiplier() < 0.85, "speed x%.2f" % magic.get_move_speed_multiplier())
 	await _shot("12_holding_big_rock.png")
 	await _tap(&"ability_secondary")
 	await _frames(20)
 
 
+## Light chunks snap out of their hole, heavier ones heave out with a little more inertia, and
+## every chunk of today's sizes is out in a blink.
+func _test_rise_weight() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	var data := rock_ability.data
+	var frames: Array[int] = []
+	var masses: Array[int] = []
+	var spot := home + Vector3(-2.5, 0.0, -5.0)
+	for size: float in [data.min_chunk_size, data.chunk_size, data.max_chunk_size]:
+		await _teleport(home, 0.0)
+		magic.energy = magic.max_energy
+		rock_ability.chunk_size = size
+		await _aim_at(spot)
+		await _click()
+		var torn_out_at := Engine.get_physics_frames()
+		var chunk := rock_ability.rock
+		while rock_ability.state == RockManipulationAbility.State.RISING and Engine.get_physics_frames() - torn_out_at < 120:
+			await physics_frame
+		var held := chunk != null and rock_ability.state == RockManipulationAbility.State.HOLDING
+		frames.append(Engine.get_physics_frames() - torn_out_at if held else 999)
+		masses.append(roundi(chunk.mass) if chunk != null else 0)
+		await _tap(&"ability_secondary")
+		if chunk != null:
+			chunk.queue_free()
+		await _frames(5)
+		spot += Vector3(2.5, 0.0, 0.0)
+	var detail := "%s physics frames for %s kg" % [frames, masses]
+	_check("light chunks burst out fastest, heavier ones with more inertia", frames[0] <= frames[1] and frames[1] < frames[2], detail)
+	_check("every chunk of today's sizes is out in a blink (a sixth of a second at most)", frames[2] <= 10, detail)
+	rock_ability.chunk_size = data.chunk_size
+
+
 func _test_rock_throw_accuracy() -> void:
 	main.world.reset_arena()
 	await _frames(5)
-	await _pull_rock(home + Vector3(2.0, 0.0, -5.0), 1)
+	await _pull_rock(home + Vector3(2.0, 0.0, -5.0), rock_ability.data.min_chunk_size)
 	var rock := rock_ability.rock
 	var target := home + Vector3(6.0, 0.0, -14.0)
 	await _aim_at(target)
@@ -340,9 +383,10 @@ func _test_rock_throw_accuracy() -> void:
 
 ## DoD: a thrown rock damages the dummy and knocks it back; faster or heavier knocks further.
 func _test_rock_hits_dummy() -> void:
-	var small := await _throw_at_dummy(1, 1)
-	var heavy := await _throw_at_dummy(75, 1, "13_heavy_hit.png")
-	var fast := await _throw_at_dummy(1, 60)
+	var data := rock_ability.data
+	var small := await _throw_at_dummy(data.min_chunk_size, 1)
+	var heavy := await _throw_at_dummy(data.max_chunk_size, 1, "13_heavy_hit.png")
+	var fast := await _throw_at_dummy(data.min_chunk_size, 60)
 	_check("a thrown rock damages the dummy", small["damage"] > 1.0, "damage %.1f" % small["damage"])
 	_check("the dummy is knocked back", small["knockback"] > 0.05, "%.2f m" % small["knockback"])
 	_check("a heavier rock does more damage", heavy["damage"] > small["damage"] * 2.0, "small %.1f, heavy %.1f" % [small["damage"], heavy["damage"]])
@@ -355,7 +399,7 @@ func _test_rock_hits_dummy() -> void:
 	main.world.reset_arena()
 	await _frames(5)
 	dummy.health = 3.0
-	await _pull_rock(home + Vector3(2.0, 0.0, -5.0), 30)
+	await _pull_rock(home + Vector3(2.0, 0.0, -5.0), data.chunk_size)
 	await _aim_at(dummy.get_center())
 	await _frames(40)
 	Input.action_press(&"ability_primary")
@@ -378,7 +422,7 @@ func _test_rock_hits_dummy() -> void:
 func _test_grab_drop_energy() -> void:
 	main.world.reset_arena()
 	await _frames(5)
-	await _pull_rock(home + Vector3(0.0, 0.0, -5.0), 1)
+	await _pull_rock(home + Vector3(0.0, 0.0, -5.0), rock_ability.data.min_chunk_size)
 	var rock := rock_ability.rock
 	await _frames(40) # Let it settle at the hold point, so it drops straight down.
 	await _tap(&"ability_secondary")
@@ -417,19 +461,21 @@ func _test_digging() -> void:
 	var densities: Array[float] = []
 	var reasons: Array[String] = []
 	var aim_spot := DIG_SPOT
+	rock_ability.chunk_size = rock_ability.data.max_chunk_size
 	for i in 2:
 		# Stand beside the hole and look down into it. A pit has straight walls, so from here
-		# only the far half of its bottom is in sight: aim there.
-		await _teleport(DIG_SPOT + Vector3(0.0, 0.0, 1.8), 0.0)
+		# only the far half of its bottom is in sight: aim there. For the second pull, step a
+		# little closer: from further back the near wall hides most of the bottom of a deep pit.
+		await _teleport(DIG_SPOT + Vector3(0.0, 0.0, 1.8 - 0.3 * i), 0.0)
 		magic.energy = magic.max_energy
 		await _aim_at(_lowest_point_near(aim_spot))
 		var aimed := magic.get_target_preview()
 		reasons.append("%s %s %s" % [aimed.get("kind", &""), aimed.get("reason", ""), aimed.get("position", Vector3.INF)])
 		aim_spot = aimed.get("position", DIG_SPOT) + Vector3(0.0, 0.0, -0.3)
 		Input.action_press(&"ability_primary")
-		await _frames(75)
+		await _frames(1)
 		Input.action_release(&"ability_primary")
-		await _frames(55)
+		await _frames(40)
 		var chunk := rock_ability.rock
 		if chunk != null and chunk.piece != null:
 			materials.append(TerrainMaterials.STONE if chunk.piece.grid.material.has(TerrainMaterials.STONE) else chunk.piece.main_material)
@@ -439,6 +485,7 @@ func _test_digging() -> void:
 		if chunk != null:
 			chunk.queue_free() # Out of the way of the next pull.
 		depths.append(_lowest_point_near(DIG_SPOT).y)
+	rock_ability.chunk_size = rock_ability.data.chunk_size
 	_check("pulling again in the same hole digs deeper", depths.size() == 2 and depths[0] < -0.5 and depths[1] < depths[0] - 0.5, "hole bottom %s, targets %s" % [depths, reasons])
 	await _shot("15_dug_hole.png")
 	_check("deeper down the chunks hold stone, which is heavier", materials.size() == 2 and materials[0] == TerrainMaterials.SOIL and materials[1] == TerrainMaterials.STONE and densities[1] > densities[0] + 3.0, "materials %s, kg/m³ %s" % [materials, densities])
@@ -469,7 +516,7 @@ func _test_chunk_shapes() -> void:
 		await _teleport(home, 0.0)
 		await _aim_at(spot)
 		var outline: StringName = magic.get_target_preview().get("outline", &"")
-		await _pull_rock(spot, 75)
+		await _pull_rock(spot, definition.max_chunk_size)
 		var chunk := rock_ability.rock
 		if chunk == null or chunk.piece == null:
 			results[shape] = {"outline": outline, "fill": 0.0, "mass": 0.0}
@@ -536,7 +583,7 @@ func _test_walls_and_cliffs() -> void:
 	var target: Vector3 = preview.get("position", column_side)
 	magic.energy = magic.max_energy
 	Input.action_press(&"ability_primary")
-	await _frames(45)
+	await _frames(1)
 	Input.action_release(&"ability_primary")
 	await _frames(40)
 	var chunk := rock_ability.rock
@@ -551,7 +598,7 @@ func _test_walls_and_cliffs() -> void:
 	_check("a cliff face can be targeted through the boundary", preview.get("kind") == &"extract" and preview.get("valid", false) and cliff_point.z < -29.9 and cliff_point.y > 0.8, "target %s, reason '%s'" % [cliff_point, preview.get("reason", "")])
 	magic.energy = magic.max_energy
 	Input.action_press(&"ability_primary")
-	await _frames(30)
+	await _frames(1)
 	Input.action_release(&"ability_primary")
 	await _frames(40)
 	chunk = rock_ability.rock
@@ -599,7 +646,7 @@ func _test_collapse() -> void:
 func _test_settling() -> void:
 	main.world.reset_arena()
 	await _frames(5)
-	await _pull_rock(home + Vector3(-2.0, 0.0, -5.0), 75)
+	await _pull_rock(home + Vector3(-2.0, 0.0, -5.0), rock_ability.data.max_chunk_size)
 	var chunk := rock_ability.rock
 	var volume := chunk.piece.volume
 	await _frames(40)
@@ -691,32 +738,35 @@ func _mesh_volume(mesh: Mesh) -> float:
 
 ## Turns the camera so the crosshair points at `point`.
 func _aim_at(point: Vector3) -> void:
-	for i in 5:
+	for i in 8:
 		var direction := (point - rig.camera.global_position).normalized()
 		rig.yaw = atan2(-direction.x, -direction.z)
 		rig.pitch = asin(clampf(direction.y, -1.0, 1.0))
 		await process_frame # The camera moves on rendered frames.
 		await physics_frame
+	# The game reads the aim on physics frames: let it see where the camera ended up, so the
+	# target preview read next is what a click now would act on.
+	await process_frame
+	await _frames(2)
 
 
-## Pulls a rock out at `point`, holding the button for `pull_frames` physics frames, and waits
-## until it is held.
-func _pull_rock(point: Vector3, pull_frames: int) -> void:
+## Tears a chunk `size` (m) wide out at `point` with a click, and waits until it is held.
+func _pull_rock(point: Vector3, size: float) -> void:
 	await _teleport(home, 0.0)
 	magic.energy = magic.max_energy
+	rock_ability.chunk_size = size
 	await _aim_at(point)
-	Input.action_press(&"ability_primary")
-	await _frames(pull_frames)
-	Input.action_release(&"ability_primary")
-	await _frames(55)
+	await _click()
+	await _frames(40)
+	rock_ability.chunk_size = rock_ability.data.chunk_size
 
 
-## Pulls a rock, throws it at the dummy (holding the throw for `charge_frames`) and measures
-## the damage and how far the dummy was pushed.
-func _throw_at_dummy(pull_frames: int, charge_frames: int, shot_name := "") -> Dictionary:
+## Pulls a chunk `size` (m) wide, throws it at the dummy (holding the throw for
+## `charge_frames`) and measures the damage and how far the dummy was pushed.
+func _throw_at_dummy(size: float, charge_frames: int, shot_name := "") -> Dictionary:
 	main.world.reset_arena()
 	await _frames(5)
-	await _pull_rock(home + Vector3(2.5, 0.0, -5.0), pull_frames)
+	await _pull_rock(home + Vector3(2.5, 0.0, -5.0), size)
 	await _aim_at(dummy.get_center())
 	await _frames(45)
 	var start := dummy.global_position
@@ -734,6 +784,16 @@ func _throw_at_dummy(pull_frames: int, charge_frames: int, shot_name := "") -> D
 			await _frames(4)
 			await _shot(shot_name)
 	return {"damage": dummy.max_health - dummy.health, "knockback": knockback}
+
+
+## Clicks the ability button (pressed for one physics frame). When it returns, the game has
+## handled the press: a press made here is read on the next physics step, which runs after this
+## coroutine resumes.
+func _click() -> void:
+	Input.action_press(&"ability_primary")
+	await _frames(1)
+	Input.action_release(&"ability_primary")
+	await _frames(1)
 
 
 func _check(label: String, ok: bool, detail: String = "") -> void:

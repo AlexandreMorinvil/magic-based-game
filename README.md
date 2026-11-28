@@ -44,11 +44,12 @@ use physical key positions, so they stay in the same place on AZERTY and other l
 | Run (hold) | Shift |
 | Jump (hold for a higher jump, tap for a hop) | Space |
 | Look and aim | Mouse |
-| **Rock: tear a chunk of earth out** of the floor, a wall, a cliff, a column... (hold; the longer you hold, the bigger it gets) | Left mouse |
+| **Rock: tear a chunk of earth out** of the floor, a wall, a cliff, a column... (click: it comes out at once) | Left mouse |
+| **Rock: size of the chunk** (while aiming at earth) | Mouse wheel |
 | **Rock: throw** (click; hold first to charge a faster throw) | Left mouse |
 | **Rock: grab a loose rock** (aim at it and click, even mid-air) | Left mouse |
-| **Rock: drop it / cancel a pull** | Right mouse |
-| **Rock: push it away / pull it closer** | Mouse wheel |
+| **Rock: drop it** | Right mouse |
+| **Rock: push it away / pull it closer** (while holding it) | Mouse wheel |
 | Reset the arena | R |
 | Show or hide the controls panel | H (or F1) |
 | Debug info (FPS, speed, draw calls, renderer, physics engine) | F3 |
@@ -72,12 +73,15 @@ use physical key positions, so they stay in the same place on AZERTY and other l
 ### Rock extraction and manipulation (Stage 2)
 
 1. **Tear a chunk out.** Aim at the floor: an orange square marks the block of earth you will take (red
-   with a reason such as "Too close" when you can't). Hold the left mouse button: the square grows while you
-   hold (the arc around the crosshair shows how much, the hint how many kilograms) and you raise your arms.
-   Release: that block of the floor is cut out, rises from its pit and floats to you. On the floor one of its
-   sides faces you; on a wall its sides are level. A quick click gives a small block of about 10 kg; about a
-   second gives a 140 kg block that costs more energy, follows your aim slowly and slows you down. The chunk
-   is the floor itself: its top still carries the painted grid.
+   with a reason such as "Too close" when you can't), and the hint says how many kilograms it is. Click: the
+   block is torn out at once and bursts out of its pit with a dry boom (a blast of dust and chips, a jolt of
+   the camera, a thump), then floats to you. On the floor one of its sides faces you; on a wall its sides are
+   level. The mouse wheel sets the size before you click: the default is a block of about 50 kg; wheel down
+   for a small one of about 10 kg, up for a 150 kg one that costs more energy, follows your aim slowly and
+   slows you down. The burst gives every chunk the same energy, so light chunks snap out in a few hundredths
+   of a second and heavy ones heave out with more inertia (the biggest takes about 0.14 s, and keeps rising
+   a little after it clears the pit). The chunk is the floor itself: its top still carries the painted
+   grid.
 2. **Move it.** Look around: the rock follows your aim. The mouse wheel pushes it away or pulls it closer.
    You can walk, run and jump while holding it. It is a physical object: it bumps into walls and the dummy
    (swing it into the dummy for a light hit).
@@ -90,7 +94,7 @@ use physical key positions, so they stay in the same place on AZERTY and other l
    hops back to its post. At 0 health it collapses and respawns.
 5. **Reuse rocks.** Aim at a loose rock (it gets a white outline) and click to grab it again, even one still
    flying. Right-click drops the rock you hold.
-6. **Energy** (orange bar under health) pays for pulling rocks, grabbing them and charged throws; it
+6. **Energy** (orange bar under health) pays for tearing rocks out, grabbing them and charged throws; it
    regenerates after a short pause.
 7. **Reset** with R: removes the rocks, restores the terrain, and puts you and the dummy back at full health.
 
@@ -120,10 +124,13 @@ use physical key positions, so they stay in the same place on AZERTY and other l
 
 Most values are exported, so they can be changed in the Inspector:
 
-- **Rock ability:** open `data/magic/earth/rock_manipulation.tres` for range, pull time, the chunk shape
-  (`Block`, the default, or `Lump`: the earlier rounded, irregular chunks that leave bowls), the size of the
-  region gripped by a quick and a full pull, the minimum chunk, energy costs (base and per kg), the heaviest
-  rock you can lift, hold distance and force, throw energy, speeds and charge.
+- **Rock ability:** open `data/magic/earth/rock_manipulation.tres` for range, the chunk shape (`Block`, the
+  default, or `Lump`: the earlier rounded, irregular chunks that leave bowls), the chunk size (default,
+  smallest, biggest and the wheel step), the minimum chunk, energy costs (base and per kg), the heaviest rock
+  you can lift, the burst out of the ground (`Rising`: its energy, which sets how much slower heavy chunks
+  rise, speed limits, the speed kept as it clears the hole, the tilt), hold distance and force, throw
+  energy, speeds and charge. How hard the camera jolts is in `main.gd` (`_on_world_effect`); the dust and
+  chips in `vfx.gd`; the boom in `src/audio/sfx.gd`.
 - **Terrain layout and depth:** constants at the top of `src/arena/arena.gd` (grid spacing, floor level, soil
   depth, bedrock height, extent). The shapes of the platform, steps, columns and cliffs are built in the same
   file.
@@ -141,12 +148,13 @@ Most values are exported, so they can be changed in the Inspector:
 ## Automated smoke test
 
 `tests/smoke_test.gd` runs the real game with simulated input and checks movement, jumping, mouse look,
-damage, respawn, reset, terrain features, camera collision, the rock ability against the dummy (extraction,
-rock sizes, the wheel, throw accuracy, knockback versus mass and speed, grabbing, dropping, energy, object
-limits, the dummy's respawn) and the terrain itself: a real hole whose volume and mass match the chunk,
+damage, respawn, reset, terrain features, camera collision, the rock ability against the dummy (instant
+extraction, the burst out of the hole and how heavier chunks rise more slowly, chunk sizes with the wheel,
+pushing and pulling with the wheel, throw accuracy, knockback versus mass and speed, grabbing, dropping,
+energy, object limits, the dummy's respawn) and the terrain itself: a real hole whose volume and mass match the chunk,
 digging deeper into stone, bedrock, block-shaped chunks by default and rounded lumps when chosen, pits that keep
 the block's square corners, chunks from a column and a cliff face, a column collapsing, a rock settling back into
-the ground, and the reset restoring everything (79 checks):
+the ground, and the reset restoring everything (83 checks):
 
 ```bash
 godot --headless --path . --script tests/smoke_test.gd
@@ -197,6 +205,7 @@ src/
   camera/camera_rig.gd         Third-person orbit camera, wall collision, aim ray
   ui/                          hud.gd (bars, abilities, hints, controls, pause screen), crosshair.gd
   visuals/                     vfx.gd, target_marker.gd, health_bar_3d.gd, rock_mesh.gd, game_materials.gd
+  audio/sfx.gd                 Placeholder sounds synthesised in code (the boom of a chunk torn out)
 assets/shaders/                terrain, stone, highlight and health bar shaders
 tests/smoke_test.gd            Automated checks (not included in exports)
 docs/                          Design vision, milestone brief, architecture
@@ -208,14 +217,15 @@ are configured by data; and shared `PhysicalObject` / `Hit` / `World` types let 
 
 ## Known limitations
 
-- Placeholder art only (primitive shapes, procedural stone). No sound yet: sound hooks come in Stage 3.
+- Placeholder art only (primitive shapes, procedural stone). The only sound is a placeholder boom, generated
+  in code, when a chunk is torn out; sound hooks for everything else come in Stage 3.
 - The terrain has a resolution of 1/3 m. Its mesh keeps edges and corners sharp, so a pit has the block's square
   shape, but where a pit is turned relative to the terrain grid its inside corners and bottom edges are a little
   uneven (a few centimetres), a small block (under half a metre) still leaves a rougher hole than the block
   itself, and a rock that settles back into the ground becomes a softer mound than the rock was.
 - You can dig a pit deeper than you can jump out of (1.5 m), and you can't pull from right under your feet,
   so once at the bottom you are stuck until you press R. Raising earth (pillars, Stage 3) will fix this.
-- Tearing out a chunk does about 18 ms of work on the frame you release (more in a browser): a small hitch.
+- Tearing out a chunk does about 18 ms of work on the frame you click (more in a browser): a small hitch.
   Building the terrain adds about a second to start-up on desktop.
 - The web export hasn't been re-tested since the terrain was added. The terrain uses about 70 MB of memory
   (measured on desktop), mostly its grid, the copy kept for the reset, and its collision shapes.
