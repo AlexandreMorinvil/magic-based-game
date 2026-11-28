@@ -6,6 +6,11 @@ extends PhysicalObject
 ## stones. Any ability that moves earth can grab a rock, and it hurts what it hits according to
 ## its momentum.
 
+## Masses (kg) at the two ends of the range earth magic works with: a small chunk, and about the
+## heaviest piece of the arena it can lift whole (the platform).
+const LIGHT_MASS := 20.0
+const HEAVY_MASS := 25000.0
+
 ## Average size (m) of its bounding box.
 var size := 1.0
 ## The matter it is made of, when it comes from the terrain (null for procedural stones).
@@ -52,6 +57,20 @@ func build(dimensions: Vector3, seed_value: int, rock_mass: float = -1.0) -> voi
 
 func get_radius() -> float:
 	return size * 0.5
+
+
+## How heavy rock of `mass` kg is on the scale earth magic works with, from 0 (a small chunk) to
+## 1 (the heaviest piece it can lift), growing with the logarithm of the mass. Sounds, shakes and
+## dust scale with it, so a tonne sounds clearly heavier than 100 kg, and 20 t heavier still.
+static func heft_of(mass: float) -> float:
+	return clampf(log(maxf(mass, LIGHT_MASS) / LIGHT_MASS) / log(HEAVY_MASS / LIGHT_MASS), 0.0, 1.0)
+
+
+## Box around the rock in the world, as it is turned now.
+func get_world_bounds() -> AABB:
+	if _mesh_instance == null or _mesh_instance.mesh == null:
+		return AABB(global_position - Vector3.ONE * get_radius(), Vector3.ONE * size)
+	return global_transform * _mesh_instance.mesh.get_aabb()
 
 
 ## True if it is terrain matter lying free, which could settle back into the ground.

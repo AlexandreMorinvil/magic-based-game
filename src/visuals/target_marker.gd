@@ -3,12 +3,17 @@ extends Node3D
 ## Shows where the local player's magic would act: an outline on the ground (warm when valid,
 ## red when not) sized to the rock being pulled, square for a block and round for a lump, and a
 ## rim highlight on the loose rock that would be grabbed or the rock being held.
+## On a rock sticking out of the ground that can be taken whole (an outcrop), its edges are
+## outlined faintly while aiming; while it is being cut free, they light up fully, with a bright
+## line where it will be cut and a glow climbing from there to its top as the charge fills.
 ## Presentation only.
 
 const VALID_COLOR := Color(1.0, 0.72, 0.3, 0.9)
 const INVALID_COLOR := Color(0.95, 0.25, 0.2, 0.85)
 ## Gap (m) between a block's edge and its square outline.
 const SQUARE_MARGIN := 0.12
+const OUTCROP_GLOW_SHADER := preload("res://assets/shaders/outcrop_glow.gdshader")
+const OUTCROP_OUTLINE_SHADER := preload("res://assets/shaders/outcrop_outline.gdshader")
 
 ## The character whose targeting is shown. Set by Main.
 var player: GameCharacter
@@ -19,6 +24,10 @@ var _bars: Array[MeshInstance3D] = []
 var _material: StandardMaterial3D
 var _highlighted: PhysicalObject
 var _time := 0.0
+var _outcrop_view: MeshInstance3D
+var _outcrop_glow: ShaderMaterial
+var _outcrop_line: ShaderMaterial
+var _shown_outcrop: TerrainOutcrop
 
 
 func _ready() -> void:
@@ -41,6 +50,16 @@ func _ready() -> void:
 	for i in 4:
 		_bars.append(_add_outline_part(bar, _square))
 		_bars[i].visible = true
+	_outcrop_line = ShaderMaterial.new()
+	_outcrop_line.shader = OUTCROP_OUTLINE_SHADER
+	_outcrop_glow = ShaderMaterial.new()
+	_outcrop_glow.shader = OUTCROP_GLOW_SHADER
+	_outcrop_glow.next_pass = _outcrop_line
+	_outcrop_view = MeshInstance3D.new()
+	_outcrop_view.material_override = _outcrop_glow
+	_outcrop_view.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_outcrop_view.visible = false
+	add_child(_outcrop_view)
 
 
 func _process(delta: float) -> void:
@@ -49,8 +68,9 @@ func _process(delta: float) -> void:
 	if player != null and player.magic != null and not player.is_dead:
 		preview = player.magic.get_target_preview()
 	_update_highlight(preview)
+	_update_outcrop(preview)
 	var kind: StringName = preview.get("kind", &"")
-	if not preview.has("position") or kind == &"grab" or kind == &"held":
+	if not preview.has("position") or kind == &"grab" or kind == &"held" or kind == &"sever":
 		_ring.visible = false
 		_square.visible = false
 		return
@@ -94,6 +114,41 @@ func _add_outline_part(mesh: Mesh, parent: Node3D) -> MeshInstance3D:
 	part.visible = false
 	parent.add_child(part)
 	return part
+
+
+## Outlines the outcrop in the preview, if any: faintly while it is only aimed at (the chunk a
+## click would tear out is what the square shows), fully while it is being cut free.
+func _update_outcrop(preview: Dictionary) -> void:
+	var outcrop := preview.get("outcrop") as TerrainOutcrop
+	var terrain := player.world.terrain if player != null and player.world != null else null
+	if outcrop == null or terrain == null:
+		_outcrop_view.visible = false
+		_shown_outcrop = null
+		return
+	if outcrop != _shown_outcrop:
+		_shown_outcrop = outcrop
+		_outcrop_view.mesh = terrain.outcrop_mesh(outcrop)
+		for material: ShaderMaterial in [_outcrop_glow, _outcrop_line]:
+			material.set_shader_parameter(&"center", outcrop.center)
+		_outcrop_glow.set_shader_parameter(&"cut_height", outcrop.cut_height)
+		_outcrop_glow.set_shader_parameter(&"top_height", outcrop.top_height)
+	if _outcrop_view.mesh == null:
+		_outcrop_view.visible = false
+		return
+	_outcrop_view.visible = true
+	_outcrop_view.global_transform = Transform3D.IDENTITY
+	var cutting: bool = preview.get("kind") == &"sever"
+	var valid: bool = preview.get("valid", false) if cutting else preview.get("outcrop_valid", false)
+	var color := VALID_COLOR if valid else INVALID_COLOR
+	var charge: float = preview.get("charge", 0.0) if cutting else -1.0
+	var pulse := 0.85 + 0.15 * sin(_time * 6.0)
+	_outcrop_line.set_shader_parameter(&"line_color", Color(color, (0.95 if cutting else 0.55) * pulse))
+	_outcrop_glow.set_shader_parameter(&"glow_color", Color(color.r, color.g, color.b))
+	_outcrop_glow.set_shader_parameter(&"strength", 0.75 if cutting else 0.2)
+	_outcrop_glow.set_shader_parameter(&"charge", charge)
+	var tremble := 0.004 + 0.014 * charge if cutting else 0.0
+	_outcrop_glow.set_shader_parameter(&"tremble", tremble)
+	_outcrop_line.set_shader_parameter(&"tremble", tremble)
 
 
 func _update_highlight(preview: Dictionary) -> void:

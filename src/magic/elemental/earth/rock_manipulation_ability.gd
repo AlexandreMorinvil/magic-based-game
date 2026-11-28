@@ -11,15 +11,25 @@ extends Ability
 ##   picks its size. It is the matter that was there, so it weighs what that matter weighs:
 ##   open ground gives a full chunk, a thin wall or the edge of a hole less, and bedrock
 ##   nothing. Cutting through something's support makes it break off.
+## - Cut free and lift whole: aiming at something that sticks out of the ground (a column, a
+##   step, a boulder, a spire), a short click still tears a chunk out of it, but holding the
+##   trigger cuts the whole of it free, level with the ground, and lifts it. The heavier it is
+##   for the caster, the longer the trigger must be held; while it is, `adjust` raises or lowers
+##   the cut, to take only its top. Letting go early cancels it.
+## - How much the caster can lift depends on their mastery (MagicSystem.mastery): rock up to the
+##   effortless weight comes at once, heavier rock needs that charge (loose rock too), and rock
+##   beyond the capacity can't be lifted at all.
 ## - Manipulate: it levitates in front of you and follows your aim; `adjust` (mouse wheel)
-##   pushes it away or pulls it closer. The caster's force is limited, so heavy rocks lag.
+##   pushes it away or pulls it closer. The caster's force is limited, so heavy rocks lag, and
+##   big ones are held to the side so they don't hide the crosshair. Holding heavy rock drains
+##   energy; when it runs out, the rock is dropped.
 ## - Accumulate and release: press the trigger to throw it at the crosshair; hold first to
 ##   charge a faster throw. The launch solves the arc so the rock lands where you aim; after
-##   that, gravity and collisions are in charge.
+##   that, gravity and collisions are in charge. Heavy rock is hurled more slowly.
 ## - `secondary` drops the rock. Aiming at a loose rock (even one in flight) and pressing the
 ##   trigger grabs it instead of tearing a new one out.
 
-enum State { IDLE, RISING, HOLDING }
+enum State { IDLE, PRIMED, SEVERING, LIFTING, RISING, HOLDING }
 
 ## How far above the surface it came from the chunk's lowest point is when it is out (m).
 const RISE_CLEARANCE := 0.12
@@ -28,6 +38,12 @@ const RISE_SHAKE := 0.02
 ## How long the arms keep pointing at the target after a throw (s).
 const FOLLOW_THROUGH_TIME := 0.3
 const AIM_RAY_LENGTH := 150.0
+## Outcrops up to this many times the caster's capacity (and at least this mass, kg) are looked
+## for, so the marker can tell they are too heavy; anything bigger is ignored.
+const OUTCROP_SEARCH_FACTOR := 3.0
+const OUTCROP_SEARCH_MIN_MASS := 8000.0
+## Longest a heavy rock is heaved up before it comes to the caster (s).
+const HEAVE_TIME := 1.5
 
 var data: RockManipulationDefinition
 var state := State.IDLE
@@ -57,6 +73,25 @@ var _charging := false
 var _charge_time := 0.0
 var _follow_through := 0.0
 var _follow_through_point := Vector3.ZERO
+## Trigger still down from a cut or a heavy lift: nothing new starts until it is let go.
+var _await_release := false
+## Seconds the trigger has been held (primed, cutting free, lifting), and how long it must be.
+var _press_time := 0.0
+var _strain_time := 0.0
+## What the trigger was pressed on (a copy of the target then).
+var _primed: Dictionary = {}
+## The outcrop being cut free, and the loose rock being lifted.
+var _outcrop: TerrainOutcrop
+var _strain_rock: Rock
+## A heavy rock is heaved up where it stood before it comes to the caster.
+var _heave_time := 0.0
+var _heave_point := Vector3.ZERO
+## Last outcrop found while aiming (reused while the aim stays on it), and the last grid point
+## where none was found.
+var _cached_outcrop: TerrainOutcrop
+var _cached_mastery := 0
+var _no_outcrop_point := -1
+var _no_outcrop_version := -1
 var _rng := RandomNumberGenerator.new()
 var _ray := PhysicsRayQueryParameters3D.new()
 var _room_query := PhysicsShapeQueryParameters3D.new()
@@ -79,13 +114,21 @@ func tick(intent: CharacterIntent, delta: float) -> void:
 	var secondary := intent.button(&"secondary")
 	if trigger == null or secondary == null:
 		return
+	if _await_release and not trigger.held:
+		_await_release = false
 	match state:
 		State.IDLE:
 			if intent.adjust != 0:
 				chunk_size = clampf(chunk_size + intent.adjust * data.chunk_size_step, data.min_chunk_size, data.max_chunk_size)
 			_update_target(intent)
-			if trigger.pressed:
-				_start()
+			if trigger.pressed and not _await_release:
+				_start(trigger)
+		State.PRIMED:
+			_tick_primed(trigger, delta)
+		State.SEVERING:
+			_tick_severing(intent, trigger, secondary, delta)
+		State.LIFTING:
+			_tick_lifting(trigger, secondary, delta)
 		State.RISING:
 			_tick_rising(secondary, delta)
 		State.HOLDING:
@@ -94,6 +137,8 @@ func tick(intent: CharacterIntent, delta: float) -> void:
 
 func cancel() -> void:
 	match state:
+		State.SEVERING, State.LIFTING:
+			_end_strain(false)
 		State.RISING:
 			if is_instance_valid(rock):
 				rock.end_emerging()
@@ -104,6 +149,17 @@ func cancel() -> void:
 	_clear_state()
 	_target = {}
 	_follow_through = 0.0
+	_await_release = false
+
+
+## Heaviest rock (kg) the caster can lift, at their current mastery.
+func get_capacity() -> float:
+	return data.capacity_at(magic.mastery)
+
+
+## Seconds of holding the trigger before rock of `mass` kg comes up (0: at once).
+func get_lift_time(mass: float) -> float:
+	return data.lift_time_at(mass, magic.mastery)
 
 
 #region Queries (HUD, target marker, body animation)
@@ -118,33 +174,58 @@ func wants_aim_stance() -> bool:
 
 func get_move_speed_multiplier() -> float:
 	match state:
+		State.SEVERING, State.LIFTING:
+			return data.strain_speed
 		State.RISING:
 			return 0.7
 		State.HOLDING:
 			if not is_instance_valid(rock):
 				return 1.0
 			var heaviness := clampf(inverse_lerp(data.light_rock_mass, data.heavy_rock_mass, rock.mass), 0.0, 1.0)
-			return lerpf(1.0, 0.7, heaviness) * (0.85 if _charging else 1.0)
+			var burden := smoothstep(0.1, 1.0, rock.mass / get_capacity())
+			return lerpf(1.0, 0.7, heaviness) * lerpf(1.0, data.full_load_speed, burden) * (0.85 if _charging else 1.0)
 	return 1.0
 
 
 func get_hint() -> String:
 	match state:
+		State.SEVERING:
+			if _outcrop == null:
+				return ""
+			return "Keep holding: cutting %s free · {adjust} cut higher / lower · let go to stop" % _format_mass(_outcrop.mass)
+		State.LIFTING:
+			var weight := _strain_rock.mass if is_instance_valid(_strain_rock) else 0.0
+			return "Keep holding: lifting %s · let go to stop" % _format_mass(weight)
 		State.RISING:
 			return ""
 		State.HOLDING:
 			if _charging:
 				return "Release {primary} to throw"
-			return "{primary} throw (hold to charge) · {secondary} drop · {adjust} push / pull"
+			var hint := "{primary} throw (hold to charge) · {secondary} drop · {adjust} push / pull"
+			if is_instance_valid(rock) and data.load_at(rock.mass, magic.mastery) > 0.0:
+				hint += " · holding it drains energy"
+			return hint
 	match _target.get("kind", &""):
 		&"grab":
-			if _target.get("valid", false):
-				return "{primary} grab this rock (%d kg)" % roundi(_target.get("mass", 0.0))
-			return String(_target.get("reason", ""))
+			if not _target.get("valid", false):
+				return String(_target.get("reason", ""))
+			var mass: float = _target.get("mass", 0.0)
+			if get_lift_time(mass) > 0.0:
+				return "Hold {primary} to lift this rock (%s)" % _format_mass(mass)
+			return "{primary} grab this rock (%s)" % _format_mass(mass)
 		&"extract":
+			var parts := PackedStringArray()
 			if _target.get("valid", false):
-				return "{primary} tear out %s · {adjust} size" % _describe(_target_estimate)
-			return String(_target.get("reason", ""))
+				parts.append("{primary} tear out %s · {adjust} size" % _describe(_target_estimate))
+			else:
+				parts.append(String(_target.get("reason", "")))
+			var outcrop: TerrainOutcrop = _target.get("outcrop")
+			if outcrop != null:
+				if _target.get("outcrop_valid", false):
+					parts.append("hold {primary} to lift it whole (%s)" % _format_mass(outcrop.mass))
+				else:
+					parts.append(String(_target.get("outcrop_reason", "")))
+			return " · ".join(parts)
 	return "Aim at the ground, a cliff or a column to tear a chunk out"
 
 
@@ -152,43 +233,239 @@ func get_target_preview() -> Dictionary:
 	match state:
 		State.IDLE:
 			return _target
+		State.PRIMED:
+			return _primed
+		State.SEVERING:
+			if _outcrop == null:
+				return {}
+			return {"kind": &"sever", "outcrop": _outcrop, "position": _outcrop.center, "valid": true, "charge": _strain_progress()}
+		State.LIFTING:
+			if not is_instance_valid(_strain_rock):
+				return {}
+			return {"kind": &"grab", "object": _strain_rock, "position": _strain_rock.global_position, "valid": true, "charge": _strain_progress()}
 		State.RISING, State.HOLDING:
 			return {"kind": &"held", "object": rock, "valid": true}
 	return {}
 
 
 func get_charge() -> float:
-	if state == State.HOLDING and _charging:
-		return _charge_amount()
+	match state:
+		State.SEVERING, State.LIFTING:
+			return _strain_progress()
+		State.HOLDING:
+			if _charging:
+				return _charge_amount()
 	return -1.0
 
 
 func get_focus_point() -> Variant:
+	if state == State.SEVERING and _outcrop != null:
+		return _outcrop.center
+	if state == State.LIFTING and is_instance_valid(_strain_rock):
+		return _strain_rock.global_position
 	if (state == State.RISING or state == State.HOLDING) and is_instance_valid(rock):
 		return rock.global_position
 	if _follow_through > 0.0:
 		return _follow_through_point
 	return null
 
+
+func get_held_object() -> PhysicalObject:
+	if (state == State.RISING or state == State.HOLDING) and is_instance_valid(rock):
+		return rock
+	return null
+
+
+func get_status_text() -> String:
+	return "lifts up to %s" % _format_mass(get_capacity())
+
 #endregion
 
-#region Tearing a chunk out of the terrain
+#region Starting: tear out, cut free or grab
 
-func _start() -> void:
+## The trigger went down while aiming.
+func _start(trigger: IntentButton) -> void:
 	var kind: StringName = _target.get("kind", &"")
 	if kind == &"grab" and _target.get("valid", false):
 		var candidate: Variant = _target.get("object")
 		if is_instance_valid(candidate):
 			var loose := candidate as Rock
-			if loose != null and loose.can_be_grabbed_by(caster) and magic.pay(data.grab_cost):
-				_take(loose)
-				world.emit_effect(&"rock_grabbed", loose.global_position, {"radius": loose.get_radius()})
-				return
-	elif kind == &"extract" and _target.get("valid", false):
-		if _tear_out(_target["position"], _target.get("normal", Vector3.UP)):
+			if loose != null and loose.can_be_grabbed_by(caster):
+				var lift_time := get_lift_time(loose.mass)
+				if lift_time > 0.0:
+					_begin_lifting(loose, lift_time)
+					return
+				if magic.pay(data.grab_cost):
+					_take(loose)
+					world.emit_effect(&"rock_grabbed", loose.global_position, {"radius": loose.get_radius()})
+					return
+	elif kind == &"extract":
+		if _target.get("outcrop") != null:
+			# A click tears a chunk out, holding cuts the whole of it free: wait and see.
+			_primed = _target.duplicate()
+			_press_time = 0.0
+			state = State.PRIMED
+			if not trigger.held:
+				_tick_primed(trigger, 0.0) # Pressed and let go within the same tick.
+			return
+		if _target.get("valid", false) and _tear_out(_target["position"], _target.get("normal", Vector3.UP)):
 			return
 	world.emit_effect(&"ability_failed", caster.get_center(), {"reason": _target.get("reason", "")})
 
+
+## Trigger down on something that sticks out: let go quickly to tear a chunk out of it, keep
+## holding to cut the whole of it free.
+func _tick_primed(trigger: IntentButton, delta: float) -> void:
+	_press_time += delta
+	if not trigger.held:
+		state = State.IDLE
+		if _primed.get("valid", false) and _tear_out(_primed["position"], _primed.get("normal", Vector3.UP)):
+			return
+		world.emit_effect(&"ability_failed", caster.get_center(), {"reason": _primed.get("reason", "")})
+		return
+	if _press_time < data.sever_hold_time:
+		return
+	var outcrop := _current_outcrop(_primed.get("outcrop"), _primed)
+	var reason := _outcrop_problem(outcrop) if outcrop != null else "Nothing to lift here any more"
+	if reason != "":
+		state = State.IDLE
+		_await_release = true
+		world.emit_effect(&"ability_failed", caster.get_center(), {"reason": reason})
+		return
+	_outcrop = outcrop
+	_strain_time = maxf(data.sever_hold_time, get_lift_time(outcrop.mass))
+	state = State.SEVERING
+	_begin_strain(&"sever", outcrop.center, outcrop.mass, outcrop)
+
+
+## Holding the trigger on an outcrop until it comes free. `adjust` moves the cut.
+func _tick_severing(intent: CharacterIntent, trigger: IntentButton, secondary: IntentButton, delta: float) -> void:
+	if not trigger.held or secondary.pressed:
+		_end_strain(false)
+		_await_release = trigger.held
+		_clear_state()
+		return
+	_press_time += delta
+	var outcrop := _current_outcrop(_outcrop, _primed)
+	if outcrop == null or _outcrop_problem(outcrop) != "":
+		_fail_strain(_outcrop_problem(outcrop) if outcrop != null else "It's gone")
+		return
+	if intent.adjust != 0:
+		var recut := world.terrain.recut_outcrop(outcrop, outcrop.cut_layer + intent.adjust)
+		if recut != null and recut != outcrop and _outcrop_problem(recut) == "":
+			outcrop = recut
+			world.emit_effect(&"strain_changed", outcrop.center, _strain_details(&"sever", outcrop.mass, outcrop))
+	if outcrop != _outcrop:
+		_outcrop = outcrop
+		_strain_time = maxf(data.sever_hold_time, get_lift_time(outcrop.mass))
+	if _press_time >= _strain_time:
+		_sever()
+
+
+## The charge is full: the outcrop is cut free of the ground and comes up.
+func _sever() -> void:
+	var effort := data.load_at(_outcrop.mass, magic.mastery)
+	var cost := data.grab_cost + data.sever_cost + data.lift_cost * effort
+	if not magic.can_pay(cost):
+		_fail_strain("Not enough energy")
+		return
+	var outcrop := _outcrop
+	var piece := world.terrain.sever(outcrop)
+	if piece == null:
+		_fail_strain("It won't come free")
+		return
+	magic.pay(cost)
+	var freed := Rock.new()
+	freed.build_from_piece(piece)
+	freed.position = piece.center
+	world.spawn(freed, freed.kind)
+	freed.reset_physics_interpolation()
+	_end_strain(true)
+	var cut_center := Vector3(outcrop.center.x, outcrop.cut_height, outcrop.center.z)
+	world.emit_effect(&"rock_severed", cut_center, {
+		"normal": Vector3.UP,
+		"radius": maxf(outcrop.footprint.x, outcrop.footprint.y) * 0.5,
+		"footprint": outcrop.footprint,
+		"mass": piece.mass,
+		"material": piece.main_material,
+	})
+	_take(freed)
+	_await_release = true
+	_heave(freed, true)
+
+
+func _begin_lifting(loose: Rock, lift_time: float) -> void:
+	_strain_rock = loose
+	_strain_time = lift_time
+	_press_time = 0.0
+	state = State.LIFTING
+	_begin_strain(&"lift", loose.global_position, loose.mass, null)
+
+
+## Holding the trigger on a heavy loose rock until it comes up.
+func _tick_lifting(trigger: IntentButton, secondary: IntentButton, delta: float) -> void:
+	if not trigger.held or secondary.pressed:
+		_end_strain(false)
+		_await_release = trigger.held
+		_clear_state()
+		return
+	_press_time += delta
+	var loose := _strain_rock
+	if not is_instance_valid(loose) or not loose.can_be_grabbed_by(caster) or loose.global_position.distance_to(caster.get_center()) > data.grab_range + 2.0:
+		_fail_strain("It's out of reach")
+		return
+	if _press_time < _strain_time:
+		return
+	var cost := data.grab_cost + data.lift_cost * data.load_at(loose.mass, magic.mastery)
+	if not magic.pay(cost):
+		_fail_strain("Not enough energy")
+		return
+	_end_strain(true)
+	_take(loose)
+	world.emit_effect(&"rock_grabbed", loose.global_position, {"radius": loose.get_radius(), "mass": loose.mass})
+	_await_release = true
+	_heave(loose)
+
+
+func _begin_strain(kind: StringName, at: Vector3, mass: float, outcrop: TerrainOutcrop) -> void:
+	world.emit_effect(&"strain_started", at, _strain_details(kind, mass, outcrop))
+
+
+func _strain_details(kind: StringName, mass: float, outcrop: TerrainOutcrop) -> Dictionary:
+	var details := {"source": caster.get_instance_id(), "kind": kind, "mass": mass, "duration": _strain_time}
+	if outcrop != null:
+		details["cut"] = Vector3(outcrop.center.x, outcrop.cut_height, outcrop.center.z)
+		details["footprint"] = outcrop.footprint
+	elif is_instance_valid(_strain_rock):
+		var bounds := _strain_rock.get_world_bounds()
+		var middle := bounds.get_center()
+		details["cut"] = Vector3(middle.x, bounds.position.y, middle.z) # Where it rests.
+		details["footprint"] = Vector2(bounds.size.x, bounds.size.z)
+	return details
+
+
+func _end_strain(completed: bool) -> void:
+	var at := caster.get_center()
+	if _outcrop != null:
+		at = _outcrop.center
+	elif is_instance_valid(_strain_rock):
+		at = _strain_rock.global_position
+	world.emit_effect(&"strain_ended", at, {"source": caster.get_instance_id(), "completed": completed})
+
+
+func _fail_strain(reason: String) -> void:
+	_end_strain(false)
+	world.emit_effect(&"ability_failed", caster.get_center(), {"reason": reason})
+	_clear_state()
+	_await_release = true
+
+
+func _strain_progress() -> float:
+	return clampf(_press_time / _strain_time, 0.0, 1.0) if _strain_time > 0.0 else 1.0
+
+#endregion
+
+#region Tearing a chunk out of the terrain
 
 ## Takes the targeted chunk out of the terrain and sends it bursting out of its hole. False if
 ## nothing came out.
@@ -286,6 +563,15 @@ func _take(target_rock: Rock) -> void:
 	hold_distance = data.hold_distance
 	_charging = false
 	_charge_time = 0.0
+	_heave_time = 0.0
+
+
+## A heavy rock first heaves up where it stands, then comes to the caster.
+func _heave(heavy: Rock, always := false) -> void:
+	if not always and heavy.mass <= data.effortless_at(magic.mastery):
+		return
+	_heave_time = HEAVE_TIME
+	_heave_point = heavy.global_position + Vector3.UP * (data.heave_height + 0.1 * heavy.size)
 
 
 func _tick_holding(intent: CharacterIntent, trigger: IntentButton, secondary: IntentButton, delta: float) -> void:
@@ -297,9 +583,17 @@ func _tick_holding(intent: CharacterIntent, trigger: IntentButton, secondary: In
 		world.emit_effect(&"rock_dropped", rock.global_position, {})
 		_clear_state()
 		return
+	# Heavy rock is an effort to hold: it drains energy, and is dropped when there is none left.
+	var effort := data.load_at(rock.mass, magic.mastery)
+	if effort > 0.0 and not magic.pay(data.hold_drain * pow(effort, data.hold_drain_curve) * delta):
+		rock.release(rock.linear_velocity, 0.25)
+		world.emit_effect(&"rock_dropped", rock.global_position, {})
+		world.emit_effect(&"ability_failed", caster.get_center(), {"reason": "Out of energy: it slips from your grip"})
+		_clear_state()
+		return
 	if intent.adjust != 0:
 		hold_distance = clampf(hold_distance + intent.adjust * data.hold_distance_step, data.min_hold_distance, data.max_hold_distance)
-	if trigger.pressed and not _charging:
+	if trigger.pressed and not _charging and not _await_release:
 		_charging = true
 		_charge_time = 0.0
 	if _charging:
@@ -307,31 +601,57 @@ func _tick_holding(intent: CharacterIntent, trigger: IntentButton, secondary: In
 		if not trigger.held:
 			_throw(intent)
 			return
-	rock.set_hold_target(_hold_point(intent), caster.velocity, data.hold_force, _hold_spin())
+	var target := _hold_point(intent)
+	var target_velocity := caster.velocity
+	if _heave_time > 0.0:
+		_heave_time -= delta
+		target = _heave_point
+		target_velocity = Vector3.ZERO
+		if rock.global_position.distance_to(_heave_point) < 0.15:
+			_heave_time = 0.0
+	rock.set_hold_target(target, target_velocity, _hold_force(), _hold_spin())
 
 
 ## Where the held rock should float: along the aim, `hold_distance` beyond the caster, a little
-## above the line of sight so it doesn't hide the target. Charging pulls it back and makes it
-## tremble.
+## above the line of sight so it doesn't hide the target. Big rock is held further out, high
+## enough to clear the ground and off to the side. Charging pulls it back and makes it tremble.
 func _hold_point(intent: CharacterIntent) -> Vector3:
 	var direction := intent.aim_direction
 	var origin := intent.aim_origin
 	var radius := rock.get_radius()
+	var bounds := rock.get_world_bounds()
+	var below := rock.global_position.y - bounds.position.y
+	var across := maxf(bounds.size.x, bounds.size.z) * 0.5
+	var bigness := clampf((maxf(across, below) - 0.7) / 1.5, 0.0, 1.0)
 	var charge := _charge_amount()
 	var chest := caster.get_center() + Vector3.UP * 0.3
-	var distance := maxf((chest - origin).dot(direction), 0.0) + hold_distance - 0.8 * charge
+	var distance := maxf((chest - origin).dot(direction), 0.0) + maxf(hold_distance, across + 1.2) - 0.8 * charge
 	var point := origin + direction * distance
 	var view_up := Vector3.UP - direction * direction.y
 	if view_up.length_squared() > 0.001:
-		point += view_up.normalized() * (0.3 + radius)
+		point += view_up.normalized() * (0.3 + minf(radius, 0.6))
+	var right := direction.cross(Vector3.UP)
+	if bigness > 0.0 and right.length_squared() > 0.001:
+		point -= right.normalized() * (across + 0.5) * bigness # To the left, clear of the crosshair.
 	if charge > 0.0:
 		point += Vector3(_rng.randf_range(-1.0, 1.0), _rng.randf_range(-1.0, 1.0), _rng.randf_range(-1.0, 1.0)) * 0.035 * charge
-	point.y = maxf(point.y, caster.global_position.y + radius + 0.25)
+	# Its lowest point clears the ground under the caster: well clear for big rock, so it is seen
+	# to float rather than stand.
+	point.y = maxf(point.y, caster.global_position.y + maxf(below, radius) + 0.25 + 0.45 * bigness)
 	return point
 
 
+## Force (N) the caster's grip has on the held rock: the same for every chunk up to
+## `big_hold_mass`, so heavier chunks lag more; growing more slowly than the mass beyond it.
+func _hold_force() -> float:
+	return data.hold_force * pow(maxf(rock.mass / data.big_hold_mass, 1.0), data.big_hold_exponent)
+
+
+## Small chunks turn slowly as they float; heavy rock stays as it was.
 func _hold_spin() -> Vector3:
-	return Vector3(0.4, 0.9, 0.25) * (0.6 + 5.0 * _charge_amount())
+	var easy := data.effortless_at(magic.mastery)
+	var steadiness := clampf(inverse_lerp(easy, easy * 2.0, rock.mass), 0.0, 1.0)
+	return Vector3(0.4, 0.9, 0.25) * (0.6 + 5.0 * _charge_amount()) * (1.0 - steadiness)
 
 
 func _throw(intent: CharacterIntent) -> void:
@@ -339,7 +659,10 @@ func _throw(intent: CharacterIntent) -> void:
 	if not magic.pay(data.full_charge_cost * charge):
 		charge = 0.0
 	# Same launch energy for every rock: heavy rocks fly slower but carry more momentum.
-	var speed := clampf(sqrt(2.0 * data.throw_energy / rock.mass), data.min_throw_speed, data.max_throw_speed)
+	var slowest := data.min_throw_speed
+	if rock.mass > data.big_hold_mass:
+		slowest = maxf(data.min_throw_speed * pow(data.big_hold_mass / rock.mass, 0.3), data.min_heavy_throw_speed)
+	var speed := clampf(sqrt(2.0 * data.throw_energy / rock.mass), slowest, data.max_throw_speed)
 	speed *= lerpf(1.0, data.charge_speed_multiplier, charge)
 	var from := rock.global_position
 	var target := _throw_target(intent)
@@ -348,7 +671,7 @@ func _throw(intent: CharacterIntent) -> void:
 	rock.release(Ballistics.launch_velocity(from, target, speed, rock.get_free_gravity()), 0.35)
 	_follow_through = FOLLOW_THROUGH_TIME
 	_follow_through_point = target
-	world.emit_effect(&"rock_thrown", from, {"speed": speed, "charge": charge, "radius": rock.get_radius()})
+	world.emit_effect(&"rock_thrown", from, {"speed": speed, "charge": charge, "radius": rock.get_radius(), "mass": rock.mass})
 	_clear_state()
 
 
@@ -376,7 +699,9 @@ func _throw_target(intent: CharacterIntent) -> Vector3:
 
 ## Finds what pressing the trigger would do: grab the loose rock under the crosshair, or tear a
 ## chunk out of the terrain under the crosshair (any surface: floor, walls, cliffs), or out of
-## the ground along the aim when the crosshair is on something else or too far.
+## the ground along the aim when the crosshair is on something else or too far. On something
+## that sticks out of the ground, it also finds the whole of it, which holding the trigger cuts
+## free.
 func _update_target(intent: CharacterIntent) -> void:
 	_target_estimate = {}
 	var origin := intent.aim_origin
@@ -391,9 +716,9 @@ func _update_target(intent: CharacterIntent) -> void:
 		var loose := hit["collider"] as Rock
 		if loose != null and loose.can_be_grabbed_by(caster) and loose.global_position.distance_to(caster.get_center()) <= data.grab_range:
 			var reason := ""
-			if loose.mass > data.max_grab_mass:
-				reason = "Too heavy to lift (%d kg)" % roundi(loose.mass)
-			elif not magic.can_pay(data.grab_cost):
+			if loose.mass > get_capacity():
+				reason = "Too heavy to lift (%s, you can lift %s)" % [_format_mass(loose.mass), _format_mass(get_capacity())]
+			elif not magic.can_pay(_grab_cost_for(loose.mass)):
 				reason = "Not enough energy"
 			_target = {"kind": &"grab", "object": loose, "position": loose.global_position, "radius": loose.get_radius(),
 				"mass": loose.mass, "valid": reason == "", "reason": reason}
@@ -403,10 +728,12 @@ func _update_target(intent: CharacterIntent) -> void:
 		_target = {}
 		return
 	var ground := {}
+	var aimed_directly := false
 	if not hit.is_empty():
 		var hit_position: Vector3 = hit["position"]
 		if Surface.is_extractable(hit["collider"]) and hit_position.distance_to(caster.get_center()) <= data.extract_range:
 			ground = {"position": hit_position, "normal": hit["normal"]}
+			aimed_directly = true
 	if ground.is_empty():
 		ground = _ground_along_aim(direction, hit)
 	if ground.is_empty():
@@ -438,6 +765,78 @@ func _update_target(intent: CharacterIntent) -> void:
 		"reason": reason,
 	}
 	_target.merge(carve.get_opening())
+	if aimed_directly and material != TerrainMaterials.BEDROCK:
+		var outcrop := _outcrop_at(point, normal)
+		if outcrop != null:
+			var problem := _outcrop_problem(outcrop)
+			_target["outcrop"] = outcrop
+			_target["outcrop_valid"] = problem == ""
+			_target["outcrop_reason"] = problem
+
+
+## The outcrop at an aimed point, reusing the last one found while the aim stays on it.
+func _outcrop_at(point: Vector3, normal: Vector3) -> TerrainOutcrop:
+	var terrain := world.terrain
+	var under := terrain.point_under(point, normal)
+	if under < 0:
+		return null
+	var mastery := magic.mastery
+	if _cached_outcrop != null and _cached_outcrop.version == terrain.version and _cached_mastery == mastery and _cached_outcrop.whole_has_point(under):
+		return _cached_outcrop
+	if under == _no_outcrop_point and _no_outcrop_version == terrain.version and _cached_mastery == mastery:
+		return null
+	var search := maxf(get_capacity() * OUTCROP_SEARCH_FACTOR, OUTCROP_SEARCH_MIN_MASS)
+	var found := terrain.find_outcrop(point, normal, search)
+	_cached_mastery = mastery
+	if found == null:
+		_no_outcrop_point = under
+		_no_outcrop_version = terrain.version
+		return null
+	_cached_outcrop = found
+	return found
+
+
+## The outcrop as it is now: `outcrop` itself, or, if the terrain changed since, found again
+## where it was aimed at (`aim`: the target it was found from) and cut at the same height. Null
+## if it is no longer there.
+func _current_outcrop(outcrop: TerrainOutcrop, aim: Dictionary) -> TerrainOutcrop:
+	if outcrop == null:
+		return null
+	var terrain := world.terrain
+	if outcrop.version == terrain.version:
+		return outcrop
+	var found := terrain.find_outcrop(aim.get("position", outcrop.center), aim.get("normal", Vector3.UP), maxf(get_capacity() * OUTCROP_SEARCH_FACTOR, OUTCROP_SEARCH_MIN_MASS))
+	if found == null:
+		return null
+	if outcrop.cut_layer != found.cut_layer:
+		found = terrain.recut_outcrop(found, outcrop.cut_layer)
+	return found
+
+
+## Why the outcrop can't be cut free and lifted now, or "" if it can.
+func _outcrop_problem(outcrop: TerrainOutcrop) -> String:
+	if outcrop.mass > get_capacity():
+		return "Too heavy to lift whole (%s, you can lift %s)" % [_format_mass(outcrop.mass), _format_mass(get_capacity())]
+	if _stands_on(outcrop):
+		return "You're standing on it"
+	var cost := data.grab_cost + data.sever_cost + data.lift_cost * data.load_at(outcrop.mass, magic.mastery)
+	if not magic.can_pay(cost):
+		return "Not enough energy to lift it whole"
+	return ""
+
+
+## True if the caster stands on the outcrop (cutting it free would lift them with it).
+func _stands_on(outcrop: TerrainOutcrop) -> bool:
+	if not caster.is_on_floor():
+		return false
+	var feet := caster.global_position
+	if not outcrop.bounds.grow(0.5).has_point(feet):
+		return false
+	var terrain := world.terrain
+	for offset: Vector3 in [Vector3.ZERO, Vector3(0.3, 0.0, 0.0), Vector3(-0.3, 0.0, 0.0), Vector3(0.0, 0.0, 0.3), Vector3(0.0, 0.0, -0.3)]:
+		if outcrop.has_point(terrain.point_under(feet + offset + Vector3.UP * 0.05, Vector3.UP)):
+			return true
+	return false
 
 
 ## Ground straight ahead along the aim: just before what the crosshair is on, or at the maximum
@@ -482,6 +881,12 @@ func _clear_state() -> void:
 	rock = null
 	_charging = false
 	_charge_time = 0.0
+	_press_time = 0.0
+	_strain_time = 0.0
+	_primed = {}
+	_outcrop = null
+	_strain_rock = null
+	_heave_time = 0.0
 
 
 func _carve_at(point: Vector3, normal: Vector3, facing: Vector3, size: float, seed_value: int) -> TerrainCarve:
@@ -500,11 +905,24 @@ func _cost_for(estimate: Dictionary) -> float:
 	return data.pull_base_cost + data.pull_cost_per_kg * float(estimate.get("mass", 0.0))
 
 
+func _grab_cost_for(mass: float) -> float:
+	return data.grab_cost + data.lift_cost * data.load_at(mass, magic.mastery)
+
+
 ## "45 kg of soil", for the hint.
 func _describe(estimate: Dictionary) -> String:
 	if estimate.is_empty():
 		return "..."
-	return "%d kg of %s" % [roundi(estimate.get("mass", 0.0)), TerrainMaterials.name_of(estimate.get("material", TerrainMaterials.SOIL))]
+	return "%s of %s" % [_format_mass(estimate.get("mass", 0.0)), TerrainMaterials.name_of(estimate.get("material", TerrainMaterials.SOIL))]
+
+
+## "45 kg", "2.1 t", "23 t".
+static func _format_mass(kg: float) -> String:
+	if kg < 999.5:
+		return "%d kg" % roundi(kg)
+	if kg < 9950.0:
+		return "%.1f t" % (kg / 1000.0)
+	return "%d t" % roundi(kg / 1000.0)
 
 
 func _charge_amount() -> float:

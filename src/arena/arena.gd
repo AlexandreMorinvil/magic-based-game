@@ -6,9 +6,10 @@ extends Node3D
 ## the real arena.
 ##
 ## Everything solid in the arena is terrain (a VoxelTerrain): the floor, the cliffs around it,
-## the platform, ramp, steps, cover walls and columns. All of it is matter that earth magic can
-## pull out, dig into and break, and the changes last until reset(). The ground is layered:
-## soil on top, stone under it, and bedrock at the bottom that nothing can remove.
+## the platform, ramp, steps, cover walls and columns, and natural rock sticking out of the ground
+## (boulders, a spire, a slab). All of it is matter that earth magic can pull out, dig into, cut
+## free and break, and the changes last until reset(). The ground is layered: soil on top, stone
+## under it, and bedrock at the bottom that nothing can remove.
 ## Things created during a fight (rocks, pieces that broke off) are spawned into World/Spawned.
 ## Characters spawn wherever they are placed in main.tscn; keep the centre and the south side
 ## of the arena clear for them.
@@ -120,6 +121,7 @@ func _build_terrain() -> void:
 	_fill_ground(grid)
 	_add_cliffs(grid)
 	_add_features(grid)
+	_add_outcrops(grid)
 
 	var material := GameMaterials.terrain()
 	material.set_shader_parameter(&"ring_radius", COMBAT_RING_RADIUS)
@@ -212,6 +214,72 @@ func _add_column(grid: VoxelGrid, base: Vector3, radius: float, height: float, m
 		var radial := Vector2(at.x - base.x, at.z - base.z).length() - r
 		var vertical := absf(above_base - (height - 1.0) * 0.5) - (height + 1.0) * 0.5
 		return -(minf(maxf(radial, vertical), 0.0) + Vector2(maxf(radial, 0.0), maxf(vertical, 0.0)).length()), material_id)
+
+
+## Natural rock sticking out of the ground, away from the combat ring. Each piece looks loose but
+## is joined to the ground, so earth magic can pull chunks out of it, or cut it free and lift it
+## whole. Weights are for the parts above the floor.
+func _add_outcrops(grid: VoxelGrid) -> void:
+	var noise := FastNoiseLite.new()
+	noise.seed = layout_seed + 2
+	noise.frequency = 0.8
+	noise.fractal_octaves = 2
+	var stone := TerrainMaterials.STONE
+	var cliff := TerrainMaterials.CLIFF
+	# A boulder half sunk in the ground, west of the ring (about 470 kg).
+	_add_boulder(grid, Vector3(-17.0, FLOOR_LEVEL, 2.0), Vector3(1.1, 1.0, 1.05), 0.35, 0.4, stone, noise, 0.12)
+	# A big rounded tor, north-east (about 3 t).
+	_add_boulder(grid, Vector3(19.0, FLOOR_LEVEL, -4.0), Vector3(2.2, 1.7, 1.9), 0.5, -0.5, stone, noise, 0.16)
+	# A leaning spire of cliff rock, north, near the cliffs (about 800 kg).
+	_add_spire(grid, Vector3(-7.0, FLOOR_LEVEL, -24.0), 0.95, 0.45, 5.0, Vector3(0.16, 0.0, 0.06), cliff, noise)
+	# A slab of cliff rock standing on its edge, south-east (about 340 kg).
+	var slab_basis := Basis(Vector3.UP, deg_to_rad(35.0)) * Basis(Vector3.RIGHT, deg_to_rad(12.0))
+	_add_slab(grid, Vector3(23.0, FLOOR_LEVEL + 0.6, 20.0), Vector3(2.8, 2.0, 0.75), slab_basis, cliff, noise)
+
+
+## A rough, rounded boulder with the given radii, standing on `base` and sunk `sink` metres into
+## the ground, turned by `yaw` around the vertical. `roughness` (m) is how far its surface strays
+## from a smooth ellipsoid.
+func _add_boulder(grid: VoxelGrid, base: Vector3, radii: Vector3, sink: float, yaw: float, material_id: int, noise: FastNoiseLite, roughness: float) -> void:
+	var center := base + Vector3.UP * (radii.y - sink)
+	var to_local := Basis(Vector3.UP, yaw).inverse()
+	var reach := radii + Vector3.ONE * (roughness + grid.spacing * 2.0)
+	grid.stamp(AABB(center - reach, reach * 2.0), func(at: Vector3) -> float:
+		var local := to_local * (at - center)
+		# Distance to an ellipsoid (a close estimate, exact on its surface).
+		var k0 := (local / radii).length()
+		var k1 := (local / (radii * radii)).length()
+		var outside := k0 * (k0 - 1.0) / k1 if k1 > 0.0001 else -radii[radii.min_axis_index()]
+		return -outside + noise.get_noise_3dv(at) * roughness, material_id)
+
+
+## A rough spire leaning by `lean` (horizontal offset per metre of height), tapering from
+## `base_radius` at the ground to `top_radius`, `height` metres above `base`. Its foot goes 0.6 m
+## into the ground.
+func _add_spire(grid: VoxelGrid, base: Vector3, base_radius: float, top_radius: float, height: float, lean: Vector3, material_id: int, noise: FastNoiseLite) -> void:
+	var axis := (Vector3.UP + Vector3(lean.x, 0.0, lean.z)).normalized()
+	var foot := base - axis * 0.6
+	var length := (height + 0.6) / axis.y
+	var top := foot + axis * length
+	var low := foot.min(top) - Vector3.ONE * (base_radius + 0.6)
+	var high := foot.max(top) + Vector3.ONE * (base_radius + 0.6)
+	grid.stamp(AABB(low, high - low), func(at: Vector3) -> float:
+		var offset := at - foot
+		var along := offset.dot(axis)
+		var radius := lerpf(base_radius, top_radius, clampf(along / length, 0.0, 1.0))
+		var radial := (offset - axis * along).length() - radius
+		var vertical := absf(along - length * 0.5) - length * 0.5
+		var distance := minf(maxf(radial, vertical), 0.0) + Vector2(maxf(radial, 0.0), maxf(vertical, 0.0)).length()
+		return -distance + noise.get_noise_3dv(at) * 0.12, material_id)
+
+
+## A rough slab: a box of `slab_size` centred on `center`, turned by `slab_basis`.
+func _add_slab(grid: VoxelGrid, center: Vector3, slab_size: Vector3, slab_basis: Basis, material_id: int, noise: FastNoiseLite) -> void:
+	var half := slab_size * 0.5
+	var to_local := slab_basis.inverse()
+	var reach := Vector3.ONE * (half.length() + grid.spacing * 2.0)
+	grid.stamp(AABB(center - reach, reach * 2.0), func(at: Vector3) -> float:
+		return -_box_distance(to_local * (at - center), half) + noise.get_noise_3dv(at) * 0.08, material_id)
 
 
 static func _box_distance(local: Vector3, half: Vector3) -> float:

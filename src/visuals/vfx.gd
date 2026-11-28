@@ -1,8 +1,9 @@
 class_name Vfx
 extends Node3D
-## Lightweight placeholder effects: a dry blast of dust and chips when a chunk is torn out, a
-## burst when matter breaks off, dust and chips on impacts (bigger for harder hits) and
-## floating damage numbers.
+## Lightweight placeholder effects: a dry blast of dust and chips when a chunk is torn out or a
+## rock is cut free, dust trickling from the cut while it is being cut (or from under a heavy rock
+## being lifted), a burst when matter breaks off, dust and chips on impacts (bigger for harder
+## hits) and floating damage numbers.
 ## It only listens to the World's presentation events and to characters being damaged:
 ## removing this node changes nothing in the game.
 
@@ -11,6 +12,8 @@ const MAX_LIVE_EFFECTS := 40
 const DUST_COLOR := Color(0.88, 0.8, 0.68, 0.9)
 
 var _world: World
+## Dust trickling while someone strains at a rock, by who strains (an instance id).
+var _trickles: Dictionary[int, CPUParticles3D] = {}
 var _dust_mesh: QuadMesh
 var _chip_mesh: BoxMesh
 var _grow_curve: Curve
@@ -37,6 +40,15 @@ func _on_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
 	match kind:
 		&"rock_extracted":
 			_extraction_blast(at, details.get("normal", Vector3.UP), details.get("radius", 0.4), details.get("mass", 50.0))
+		&"rock_severed":
+			_extraction_blast(at, Vector3.UP, details.get("radius", 0.8), details.get("mass", 500.0))
+			var footprint: Vector2 = details.get("footprint", Vector2.ONE)
+			for corner: Vector2 in [Vector2(1, 1), Vector2(1, -1), Vector2(-1, 1), Vector2(-1, -1)]:
+				_dust_burst(at + Vector3(corner.x * footprint.x, 0.0, corner.y * footprint.y) * 0.45, 6, 0.5 + footprint.length() * 0.15, 2.5, 1.0)
+		&"strain_started", &"strain_changed":
+			_trickle(details.get("source", 0), details.get("cut", at), details.get("footprint", Vector2.ONE * 0.8), details.get("mass", 500.0))
+		&"strain_ended":
+			_stop_trickle(details.get("source", 0))
 		&"impact":
 			var momentum: float = details.get("momentum", 0.0)
 			var strength := clampf(momentum / 1500.0, 0.0, 1.0)
@@ -81,7 +93,7 @@ func _on_character_damaged(hit: Hit, _character: GameCharacter) -> void:
 func _extraction_blast(at: Vector3, normal: Vector3, radius: float, mass: float) -> void:
 	if get_child_count() >= MAX_LIVE_EFFECTS - 3:
 		return
-	var heft := clampf(sqrt(mass / 2000.0), 0.0, 1.0)
+	var heft := Rock.heft_of(mass)
 	var puff := _make_dust(at, int(10 + radius * 16.0), 0.45 + radius * 0.8, 8.0 + heft * 6.0, 0.5 + heft * 0.4, normal)
 	puff.spread = 30.0
 	puff.damping_min = 12.0
@@ -97,6 +109,35 @@ func _extraction_blast(at: Vector3, normal: Vector3, radius: float, mass: float)
 	skirt.finished.connect(skirt.queue_free)
 	skirt.emitting = true
 	_chips(at, int(8 + radius * 14.0 + heft * 20.0), 8.0 + heft * 4.0, normal)
+
+
+## Dust trickling out along a cut `footprint` (m, across x and z) wide while a rock strains
+## against the ground, for as long as it lasts (until _stop_trickle()). More for heavier rock.
+func _trickle(source: int, at: Vector3, footprint: Vector2, mass: float) -> void:
+	var dust: CPUParticles3D = _trickles.get(source)
+	if dust == null or not is_instance_valid(dust):
+		if get_child_count() >= MAX_LIVE_EFFECTS:
+			return
+		var heft := Rock.heft_of(mass)
+		dust = _make_dust(at, int(10 + heft * 30.0), 0.3 + heft * 0.5, 1.2, 0.9)
+		dust.one_shot = false
+		dust.explosiveness = 0.0
+		dust.spread = 60.0
+		dust.gravity = Vector3(0.0, -0.6, 0.0)
+		dust.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+		_trickles[source] = dust
+	dust.emission_box_extents = Vector3(footprint.x * 0.5, 0.05, footprint.y * 0.5)
+	dust.global_position = at + Vector3.UP * 0.1
+	dust.emitting = true
+
+
+func _stop_trickle(source: int) -> void:
+	var dust: CPUParticles3D = _trickles.get(source)
+	_trickles.erase(source)
+	if dust == null or not is_instance_valid(dust):
+		return
+	dust.emitting = false
+	get_tree().create_timer(dust.lifetime + 0.1).timeout.connect(dust.queue_free)
 
 
 func _dust_burst(at: Vector3, amount: int, size: float, speed: float, lifetime: float) -> void:
@@ -159,6 +200,7 @@ func _chips(at: Vector3, amount: int, speed: float, normal := Vector3.UP) -> voi
 
 
 func _clear() -> void:
+	_trickles.clear()
 	for child in get_children():
 		child.queue_free()
 

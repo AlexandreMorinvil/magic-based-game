@@ -4,8 +4,10 @@ extends SceneTree
 ## the arena reset, the terrain (real holes, matter that adds up, digging down to bedrock,
 ## pulling from walls and cliffs, collapse, rocks settling back), rock extraction (instant, a
 ## burst out of the hole that is slower for heavier chunks, block-shaped chunks by default
-## leaving square-cornered pits, rounded lumps when chosen) and manipulation against the
-## training dummy.
+## leaving square-cornered pits, rounded lumps when chosen), manipulation against the training
+## dummy, and rock sticking out of the ground cut free and lifted whole (found where it meets
+## the ground, a charge that grows with its weight, the cut raised with the wheel, the limits of
+## each mastery level, heavy rock draining energy while held).
 ## Prints one PASS/FAIL line per check.
 ##
 ## Run from the project folder (exit code 0 = all checks passed):
@@ -67,6 +69,11 @@ func _run() -> void:
 	await _test_pit_shape()
 	await _test_walls_and_cliffs()
 	await _test_collapse()
+	await _test_outcrops_found()
+	await _test_sever_column()
+	await _test_sever_cancel_and_tap()
+	await _test_sever_raised_cut()
+	await _test_mastery_limits()
 	await _test_settling()
 	await _test_limits_and_reset()
 	await _test_hud_and_pause()
@@ -504,7 +511,8 @@ func _test_digging() -> void:
 
 
 ## By default a chunk comes out as a squared-off block of earth (marked by a square outline);
-## the ability can be set to pull rounded lumps instead, holding about as much earth.
+## the ability can be set to pull rounded lumps instead, holding about as much earth. The shape
+## seed is fixed: a lump's random bulges alone can change its weight by a third.
 func _test_chunk_shapes() -> void:
 	var definition := rock_ability.data
 	var spot := home + Vector3(0.0, 0.0, -5.0)
@@ -514,6 +522,7 @@ func _test_chunk_shapes() -> void:
 		main.world.reset_arena()
 		await _frames(5)
 		await _teleport(home, 0.0)
+		rock_ability._next_seed = 7
 		await _aim_at(spot)
 		var outline: StringName = magic.get_target_preview().get("outline", &"")
 		await _pull_rock(spot, definition.max_chunk_size)
@@ -636,8 +645,211 @@ func _test_collapse() -> void:
 	var middle := fallen.to_global((fallen.piece.mesh as Mesh).get_aabb().get_center())
 	await _aim_at(middle)
 	await _shot("17_fallen_column.png")
+	magic.mastery = 1
+	await _frames(2)
 	var preview := magic.get_target_preview()
-	_check("it is too heavy to lift", preview.get("kind") == &"grab" and not preview.get("valid", true) and String(preview.get("reason", "")).begins_with("Too heavy"), "preview %s '%s' at %s, column middle %s" % [preview.get("kind"), preview.get("reason", ""), preview.get("position"), middle])
+	_check("at mastery 1, it is too heavy to lift", preview.get("kind") == &"grab" and not preview.get("valid", true) and String(preview.get("reason", "")).begins_with("Too heavy"), "preview %s '%s' at %s, column middle %s" % [preview.get("kind"), preview.get("reason", ""), preview.get("position"), middle])
+	magic.mastery = 2
+	await _frames(2)
+	preview = magic.get_target_preview()
+	_check("at mastery 2 it can be lifted, by holding the button", preview.get("kind") == &"grab" and preview.get("valid", false) and rock_ability.get_lift_time(fallen.mass) > 0.5 and hud._ability_hint.text.begins_with("Hold"), "preview %s '%s', lift %.2f s, hint '%s'" % [preview.get("kind"), preview.get("reason", ""), rock_ability.get_lift_time(fallen.mass), hud._ability_hint.text])
+	Input.action_press(&"ability_primary")
+	await _frames(20)
+	var straining := rock_ability.state == RockManipulationAbility.State.LIFTING and fallen.holder == null
+	var frames := 20
+	while rock_ability.state == RockManipulationAbility.State.LIFTING and frames < 400:
+		await physics_frame
+		frames += 1
+	var expected := roundi(rock_ability.get_lift_time(fallen.mass) * Engine.physics_ticks_per_second)
+	_check("lifting it takes the charge, then it is held", straining and fallen.holder == player and absi(frames - expected) <= 3, "straining %s, held after %d frames (expected %d)" % [straining, frames, expected])
+	Input.action_release(&"ability_primary")
+	await _frames(40)
+	_check("letting go of the button after lifting doesn't throw it", rock_ability.state == RockManipulationAbility.State.HOLDING and fallen.holder == player)
+	await _tap(&"ability_secondary")
+	await _teleport(home, 0.0)
+
+
+## Rocks sticking out of the ground are found whole, cut level with the floor: the columns, the
+## steps, the cover walls, the platform and the natural outcrops. Flat ground and the ring of
+## cliffs are not: they are part of something far bigger.
+func _test_outcrops_found() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	var space: PhysicsDirectSpaceState3D = main.world.get_world_3d().direct_space_state
+	# [name, ray from, ray towards, lightest, heaviest (kg); 0 = must find nothing]
+	var cases := [
+		["east column", Vector3(16.0, 1.4, 11.0), Vector3(21.0, 1.4, 11.0), 1600.0, 2600.0],
+		["west cover wall", Vector3(-11.0, 0.8, 9.0), Vector3(-11.0, 0.6, 5.0), 250.0, 550.0],
+		["tallest step", Vector3(18.0, 4.0, -12.0), Vector3(18.0, 2.0, -16.0), 700.0, 1300.0],
+		["platform", Vector3(-8.0, 1.0, -19.0), Vector3(-12.0, 1.0, -19.0), 18000.0, 28000.0],
+		["boulder", Vector3(-12.0, 1.0, 2.0), Vector3(-17.0, 0.8, 2.0), 300.0, 650.0],
+		["tor", Vector3(14.0, 1.5, -4.0), Vector3(19.0, 1.2, -4.0), 2200.0, 3600.0],
+		["spire", Vector3(-7.0, 2.0, -19.0), Vector3(-7.0, 2.0, -24.0), 500.0, 1100.0],
+		["slab", Vector3(19.0, 1.0, 16.0), Vector3(23.0, 0.8, 20.0), 200.0, 500.0],
+		["open floor", Vector3(0.0, 1.6, 9.0), Vector3(0.0, 0.0, 5.0), 0.0, 0.0],
+		["cliff face", Vector3(2.0, 1.6, -25.0), Vector3(2.0, 1.6, -31.0), 0.0, 0.0],
+	]
+	for case: Array in cases:
+		var from: Vector3 = case[1]
+		var hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(from, from + (case[2] - from).normalized() * 30.0, PhysicsLayers.WORLD))
+		var found: TerrainOutcrop = null
+		var started := Time.get_ticks_usec()
+		if not hit.is_empty():
+			found = terrain.find_outcrop(hit["position"], hit["normal"], 60000.0)
+		var took := (Time.get_ticks_usec() - started) / 1000.0
+		if case[4] == 0.0:
+			_check("%s: nothing to take whole" % case[0], not hit.is_empty() and found == null and took < 10.0, "found %s in %.1f ms" % [found, took])
+		else:
+			var ok: bool = found != null and found.mass >= case[3] and found.mass <= case[4] and absf(found.cut_height - Arena.FLOOR_LEVEL) < 0.05
+			_check("%s: found whole, cut level with the floor" % case[0], ok, "%.0f kg, cut at %.2f m, %.1f ms" % [found.mass if found else 0.0, found.cut_height if found else NAN, took] if found else "none (hit %s)" % [not hit.is_empty()])
+
+
+## Holding the button on a column cuts the whole of it free and lifts it: after a charge that
+## takes longer for heavier rock, the column is a rock weighing what it was, held by the player,
+## leaving the floor flat where it stood. Holding it drains energy, and the camera steps back.
+func _test_sever_column() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	magic.mastery = 2
+	await _teleport(Vector3(15.5, 0.0, 11.0), -PI / 2.0)
+	await _aim_at(Vector3(19.95, 1.4, 11.0))
+	var preview := magic.get_target_preview()
+	var outcrop := preview.get("outcrop") as TerrainOutcrop
+	_check("aiming at a column offers to lift it whole", preview.get("kind") == &"extract" and outcrop != null and preview.get("outcrop_valid", false) and hud._ability_hint.text.contains("whole"), "outcrop %s, valid %s, hint '%s'" % [outcrop, preview.get("outcrop_valid"), hud._ability_hint.text])
+	await _shot("20_outcrop_target.png")
+	if outcrop == null:
+		return
+	var estimate := outcrop.mass
+	var around := AABB(Vector3(18.0, -1.0, 8.0), Vector3(6.0, 8.0, 6.0))
+	var volume_before := terrain.measure_volume(around)
+	var energy_before := magic.energy
+	var rocks_before: int = main.world.count_objects(&"rock")
+	Input.action_press(&"ability_primary")
+	await _frames(30)
+	var cutting := rock_ability.state == RockManipulationAbility.State.SEVERING and magic.get_charge() > 0.0 and magic.get_charge() < 1.0 and terrain.is_solid(Vector3(21.0, 3.0, 11.0))
+	_check("holding the button starts cutting it free (it is still standing)", cutting, "state %s, charge %.2f" % [rock_ability.state, magic.get_charge()])
+	await _shot("21_cutting_free.png")
+	var frames := 30
+	while rock_ability.state == RockManipulationAbility.State.SEVERING and frames < 400:
+		await physics_frame
+		frames += 1
+	var expected := roundi(maxf(rock_ability.get_lift_time(estimate), rock_ability.data.sever_hold_time) * Engine.physics_ticks_per_second)
+	var column := rock_ability.rock
+	_check("after the charge (about 2 s for a 2 t column) it comes free and is held", column != null and column.holder == player and absi(frames - expected) <= 3 and frames > 90, "after %d frames (expected %d), rock %s" % [frames, expected, column])
+	if column == null:
+		Input.action_release(&"ability_primary")
+		return
+	var lost := volume_before - terrain.measure_volume(around)
+	_check("the column is gone from the terrain, leaving the floor flat", not terrain.is_solid(Vector3(21.0, 3.0, 11.0)) and terrain.is_solid(Vector3(21.0, -0.3, 11.0)) and absf(terrain.get_surface_height(21.0, 11.0) - Arena.FLOOR_LEVEL) < 0.05, "surface %.3f m" % terrain.get_surface_height(21.0, 11.0))
+	_check("the rock is exactly the matter cut free, and weighs what was shown", absf(column.piece.volume - lost) < 0.01 and absf(column.mass - estimate) < estimate * 0.02 and main.world.count_objects(&"rock") == rocks_before + 1, "rock %.3f m³ / %.0f kg, ground lost %.3f m³, shown %.0f kg" % [column.piece.volume, column.mass, lost, estimate])
+	_check("cutting it free costs energy", magic.energy < energy_before - 20.0, "%.1f -> %.1f" % [energy_before, magic.energy])
+	await _frames(60)
+	var bounds := column.get_world_bounds()
+	_check("still holding the button, it is heaved up and held, not thrown", rock_ability.state == RockManipulationAbility.State.HOLDING and column.holder == player and bounds.position.y > 0.15, "state %s, bottom at %.2f m" % [rock_ability.state, bounds.position.y])
+	Input.action_release(&"ability_primary")
+	await _frames(60)
+	_check("letting go of the button doesn't throw it either", rock_ability.state == RockManipulationAbility.State.HOLDING and column.holder == player)
+	var energy_held := magic.energy
+	await _frames(60)
+	var drain := energy_held - magic.energy
+	_check("holding a heavy rock drains energy (and none comes back)", drain > 2.0 and drain < 10.0, "%.1f energy in a second" % drain)
+	_check("the camera steps back to keep it in view", rig.get_current_distance() > rig.distance + 0.8, "%.2f m (normally %.2f)" % [rig.get_current_distance(), rig.distance])
+	_check("carrying it slows the player right down", magic.get_move_speed_multiplier() < 0.55, "x%.2f" % magic.get_move_speed_multiplier())
+	await _shot("22_holding_column.png")
+	magic.energy = 0.5
+	await _frames(10)
+	_check("when the energy runs out, the rock slips from the grip", column.holder == null and rock_ability.state == RockManipulationAbility.State.IDLE)
+	await _frames(60)
+	magic.energy = magic.max_energy
+
+
+## Letting go of the button before the charge is full cancels the cut: nothing changes. A short
+## click on the same column still tears a chunk out of it.
+func _test_sever_cancel_and_tap() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	await _teleport(Vector3(-15.5, 0.0, 11.0), PI / 2.0)
+	await _aim_at(Vector3(-19.95, 1.4, 11.0))
+	var energy_before := magic.energy
+	var rocks_before: int = main.world.count_objects(&"rock")
+	Input.action_press(&"ability_primary")
+	await _frames(45)
+	var was_cutting := rock_ability.state == RockManipulationAbility.State.SEVERING
+	Input.action_release(&"ability_primary")
+	await _frames(5)
+	_check("letting go early cancels the cut: nothing changes", was_cutting and rock_ability.state == RockManipulationAbility.State.IDLE and terrain.is_solid(Vector3(-21.0, 3.0, 11.0)) and main.world.count_objects(&"rock") == rocks_before and is_equal_approx(magic.energy, energy_before), "was cutting %s, state %s, energy %.1f -> %.1f" % [was_cutting, rock_ability.state, energy_before, magic.energy])
+	await _frames(10)
+	await _click()
+	await _frames(40)
+	var chunk := rock_ability.rock
+	_check("a click on it still tears a chunk out, leaving the column standing", chunk != null and chunk.holder == player and chunk.mass < 200.0 and terrain.is_solid(Vector3(-21.0, 4.0, 11.0)), "chunk %s kg" % [chunk.mass if chunk else 0.0])
+	await _tap(&"ability_secondary")
+	await _frames(10)
+
+
+## While cutting free, the wheel raises the cut: only the top of the column comes away, and its
+## foot stays in the ground.
+func _test_sever_raised_cut() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	await _teleport(Vector3(-15.5, 0.0, 11.0), PI / 2.0)
+	await _aim_at(Vector3(-19.95, 1.4, 11.0))
+	var whole := magic.get_target_preview().get("outcrop") as TerrainOutcrop
+	Input.action_press(&"ability_primary")
+	var frames := 0
+	while rock_ability.state != RockManipulationAbility.State.SEVERING and frames < 30:
+		await physics_frame
+		frames += 1
+	await _wheel(&"manipulate_push", 4)
+	var preview := magic.get_target_preview()
+	var raised := preview.get("outcrop") as TerrainOutcrop
+	_check("the wheel raises the cut while cutting free", whole != null and raised != null and preview.get("kind") == &"sever" and raised.cut_height > 1.0 and raised.mass < whole.mass * 0.85, "cut at %.2f m, %.0f of %.0f kg" % [raised.cut_height if raised else NAN, raised.mass if raised else 0.0, whole.mass if whole else 0.0])
+	await _shot("23_raised_cut.png")
+	frames = 0
+	while rock_ability.state == RockManipulationAbility.State.SEVERING and frames < 300:
+		await physics_frame
+		frames += 1
+	Input.action_release(&"ability_primary")
+	var top := rock_ability.rock
+	var cut := raised.cut_height if raised else 1.0
+	var foot_stays := terrain.is_solid(Vector3(-21.0, cut - 0.4, 11.0)) and absf(terrain.get_surface_height(-21.0, 11.0) - cut) < 0.1
+	_check("only the part above the cut comes away; the foot of the column stays", top != null and top.holder == player and foot_stays and not terrain.is_solid(Vector3(-21.0, 3.5, 11.0)), "rock %s, stump top at %.2f m" % [top, terrain.get_surface_height(-21.0, 11.0)])
+	await _tap(&"ability_secondary")
+	await _frames(10)
+
+
+## What the caster can lift depends on mastery: at level 1 the tor is too heavy to lift whole; a
+## higher level lifts the same rock sooner, and the test key changes the level. Nobody can cut
+## free the ground they stand on.
+func _test_mastery_limits() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	magic.mastery = 1
+	await _teleport(Vector3(14.0, 0.0, -4.0), -PI / 2.0)
+	await _aim_at(Vector3(17.2, 1.3, -4.0))
+	var preview := magic.get_target_preview()
+	var tor := preview.get("outcrop") as TerrainOutcrop
+	_check("at mastery 1, the tor is too heavy to lift whole", tor != null and not preview.get("outcrop_valid", true) and String(preview.get("outcrop_reason", "")).begins_with("Too heavy"), "outcrop %s, '%s'" % [tor, preview.get("outcrop_reason", "")])
+	await _shot("24_too_heavy.png")
+	Input.action_press(&"ability_primary")
+	await _frames(40)
+	Input.action_release(&"ability_primary")
+	await _frames(5)
+	_check("holding on it then does nothing", rock_ability.state == RockManipulationAbility.State.IDLE and terrain.is_solid(Vector3(19.0, 2.0, -4.0)) and main.world.count_objects(&"rock") == 0)
+	await _tap(&"debug_mastery")
+	_check("the test key raises the mastery level", magic.mastery == 2 and magic.get_status_text().contains("mastery 2"), "mastery %d, '%s'" % [magic.mastery, magic.get_status_text()])
+	var times := []
+	for level in [2, 3, 4]:
+		magic.mastery = level
+		times.append(rock_ability.get_lift_time(2000.0))
+	magic.mastery = 2
+	_check("a higher mastery lifts the same rock sooner, and rock today's chunks weigh at once", times[0] > times[1] and times[1] > 0.0 and times[2] == 0.0 and rock_ability.get_lift_time(170.0) == 0.0 and rock_ability.get_lift_time(800.0) < times[0], "2 t: %s s" % [times])
+	magic.mastery = 4
+	await _teleport(Vector3(-19.0, 2.0, -17.0), PI / 2.0)
+	await _aim_at(Vector3(-15.0, 2.0, -17.0))
+	preview = magic.get_target_preview()
+	_check("nobody can cut free what they stand on", preview.get("outcrop") != null and not preview.get("outcrop_valid", true) and String(preview.get("outcrop_reason", "")).contains("standing on it"), "outcrop %s, '%s'" % [preview.get("outcrop"), preview.get("outcrop_reason", "")])
+	magic.mastery = 2
 	await _teleport(home, 0.0)
 
 
@@ -822,6 +1034,22 @@ func _tap(action: StringName) -> void:
 	Input.parse_input_event(up)
 	await process_frame
 	await _frames(1)
+
+
+## Turns the mouse wheel by `notches` at once (all read on the same physics tick).
+func _wheel(action: StringName, notches: int) -> void:
+	for i in notches:
+		var down := InputEventAction.new()
+		down.action = action
+		down.pressed = true
+		Input.parse_input_event(down)
+		var up := InputEventAction.new()
+		up.action = action
+		up.pressed = false
+		Input.parse_input_event(up)
+	await process_frame # Input events are flushed on rendered frames.
+	await process_frame
+	await _frames(2)
 
 
 func _release_all() -> void:

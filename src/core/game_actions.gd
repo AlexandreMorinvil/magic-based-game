@@ -16,6 +16,7 @@ const TOGGLE_HELP := &"toggle_help"
 const TOGGLE_DEBUG := &"toggle_debug"
 const PAUSE := &"pause"
 const DEBUG_SELF_HIT := &"debug_self_hit"
+const DEBUG_MASTERY := &"debug_mastery"
 const ABILITY_PRIMARY := &"ability_primary"
 const ABILITY_SECONDARY := &"ability_secondary"
 const MANIPULATE_PUSH := &"manipulate_push"
@@ -36,15 +37,18 @@ const CONTROL_ROWS := [
 	["Jump (hold for a higher jump)", [JUMP]],
 	["Look and aim", "Mouse"],
 	["Rock: click to tear a chunk of earth out", [ABILITY_PRIMARY]],
+	["Rock: hold on a rock sticking out to cut it free whole", [ABILITY_PRIMARY]],
+	["Rock: raise or lower the cut (while cutting free)", [MANIPULATE_PUSH, MANIPULATE_PULL]],
 	["Rock: size of the chunk (while aiming at earth)", [MANIPULATE_PUSH, MANIPULATE_PULL]],
 	["Rock: click to throw (hold to charge)", [ABILITY_PRIMARY]],
-	["Rock: grab a loose rock you aim at", [ABILITY_PRIMARY]],
+	["Rock: grab a loose rock you aim at (hold for heavy ones)", [ABILITY_PRIMARY]],
 	["Rock: drop it", [ABILITY_SECONDARY]],
 	["Rock: push away / pull closer (while holding)", [MANIPULATE_PUSH, MANIPULATE_PULL]],
 	["Reset the arena", [RESET_ARENA]],
 	["Show or hide controls", [TOGGLE_HELP]],
 	["Debug info (FPS, speed)", [TOGGLE_DEBUG]],
 	["Test: hit yourself (knockback)", [DEBUG_SELF_HIT]],
+	["Test: change the earth mastery level", [DEBUG_MASTERY]],
 	["Pause and free the mouse", [PAUSE]],
 ]
 

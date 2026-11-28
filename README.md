@@ -5,7 +5,9 @@ desktop and in the browser). Players fight by physically manipulating elements: 
 earth out of the ground, holding them, moving them and launching them.
 
 The arena is made of matter, not props: the floor, the cliffs, the platform, the columns, everything
-solid can be dug into, pulled apart and broken, and every change stays until the arena is reset.
+solid can be dug into, pulled apart and broken, and every change stays until the arena is reset. Rock
+that sticks out of the ground (a column, a boulder, a step) can be cut free whole and lifted, as far as
+the earth bender's mastery allows.
 
 - Long-term vision: [`docs/game_design.md`](docs/game_design.md)
 - Current milestone brief: [`docs/milestone_1.md`](docs/milestone_1.md)
@@ -20,6 +22,7 @@ solid can be dug into, pulled apart and broken, and every change stays until the
 | 1. Foundation | Project setup, arena, third-person controller, camera, reset key | Done |
 | 2. First ability | Magic and ability system, rock extraction and manipulation, training dummy | Done |
 | Terrain | The whole arena is matter: real holes, digging down to bedrock, chunks from any surface, collapse, nothing vanishes | Done |
+| Big rocks | Cut rock that sticks out of the ground free and lift it whole; charge time, weight limit and energy drain set by mastery | Done |
 | 3. Complete milestone | Earth wall, pillar, turret mode, HUD and feedback polish, sound hooks, web export | Next |
 
 ## Running the game
@@ -46,14 +49,17 @@ use physical key positions, so they stay in the same place on AZERTY and other l
 | Look and aim | Mouse |
 | **Rock: tear a chunk of earth out** of the floor, a wall, a cliff, a column... (click: it comes out at once) | Left mouse |
 | **Rock: size of the chunk** (while aiming at earth) | Mouse wheel |
+| **Rock: cut a rock sticking out of the ground free and lift it whole** (hold; a short click tears a chunk out of it instead) | Left mouse (hold) |
+| **Rock: raise or lower the cut** (while cutting free) | Mouse wheel |
 | **Rock: throw** (click; hold first to charge a faster throw) | Left mouse |
-| **Rock: grab a loose rock** (aim at it and click, even mid-air) | Left mouse |
+| **Rock: grab a loose rock** (aim at it and click, even mid-air; hold for a heavy one) | Left mouse |
 | **Rock: drop it** | Right mouse |
 | **Rock: push it away / pull it closer** (while holding it) | Mouse wheel |
 | Reset the arena | R |
 | Show or hide the controls panel | H (or F1) |
 | Debug info (FPS, speed, draw calls, renderer, physics engine) | F3 |
 | Test: hit yourself (10 damage, knockback) | K |
+| Test: change the earth mastery level (1 → 2 → 3 → 4 → 1) | M |
 | Pause and free the mouse | Esc |
 
 ## What to test
@@ -114,11 +120,50 @@ use physical key positions, so they stay in the same place on AZERTY and other l
    you and keep their material: cut stone, reddish cliff rock.
 5. **Collapse.** Take enough out of the base of a column (pull chunks from all around it, near the floor)
    and the part above has nothing holding it up: it breaks off as one rock and topples, and can crush the
-   dummy. At almost two tonnes it is too heavy to lift ("Too heavy to lift"). Cut under a cover wall and it
-   drops the same way.
+   dummy. At almost two tonnes it takes a hold of the button to lift (see "Big rocks" below); at mastery 1
+   it is too heavy ("Too heavy to lift"). Cut under a cover wall and it drops the same way.
 6. **Nothing vanishes.** Rocks stay where they land. Beyond 20 rocks, the oldest one lying still settles
    back into the ground where it lies (a puff of dust, then a mound you can dig again), so the matter is
    never lost. Only crumbs of less than 15 litres turn to dust.
+
+### Big rocks: cut free and lifted whole
+
+Rock that sticks out of the ground can be taken whole: the columns (~2.1 t), the steps (300 kg to
+1.2 t), the cover walls (~470 kg), the platform with its ramp (~24 t), and four natural outcrops: a
+half-sunk boulder west of the ring (~490 kg), a big rounded tor north-east (~3 t), a leaning spire
+north (~850 kg) and a slab standing on edge south-east (~375 kg). The cliffs and the open floor are
+too big to be taken whole.
+
+1. **Aim at one.** Besides the usual square (the chunk a click tears out), a faint outline traces the
+   whole rock, and the hint offers "hold Left Mouse to lift it whole (2.1 t)". If it is beyond your
+   strength the outline is red and the hint says so ("Too heavy to lift whole (3.0 t, you can lift
+   2.5 t)").
+2. **Click or hold.** A short click still tears a chunk out of it. Holding the button past a quarter of
+   a second starts cutting the whole of it free: its edges light up, a bright line marks the cut (level
+   with the ground where it stands), and a glow climbs from the cut to its top as the charge fills (also
+   shown on the crosshair). The rock trembles, dust trickles from the cut, the ground rumbles and you move
+   slowly. Letting go before the end cancels it, at no cost.
+3. **The charge depends on its weight and your strength.** Rock up to 300 kg comes almost at once; a
+   column takes about 2 s at mastery 2, the heaviest you can lift about 2.4 s.
+4. **Take only the top.** While cutting, the mouse wheel raises (or lowers) the cut a third of a metre per
+   notch: only the part above comes free, and the stump stays.
+5. **It comes free** with a deep crack and a blast of dust: a real piece of the terrain, weighing what was
+   shown, leaving a flat cut (flush with the floor for a column). It heaves up where it stood, then comes
+   to you: big rock floats to your left so it doesn't hide the crosshair, and the camera steps back.
+6. **Holding heavy rock is an effort.** Above 300 kg (more at higher mastery) it slows you down, energy
+   drains while you hold it and doesn't come back, and when the bar is empty it slips from your grip.
+   Thrown, it flies slowly but hits very hard.
+7. **Loose heavy rock** (a column you dropped, one that toppled) is lifted the same way: hold the button.
+8. **Mastery.** Press M to change the earth mastery level (shown under the energy bar):
+
+   | Mastery | Lifts up to | Lifted at once (no charge, no drain) | What it opens up |
+   | --- | --- | --- | --- |
+   | 1 | 600 kg | 300 kg | the slab, the boulder, cover walls, small steps |
+   | 2 (start) | 2.5 t | 300 kg | columns, the spire, every step |
+   | 3 | 10 t | 1.2 t | the tor; a column comes in 0.6 s |
+   | 4 | 30 t | 3.6 t | the platform; a column comes at once |
+
+9. **You can't cut free what you stand on** ("You're standing on it"): try it on the platform at mastery 4.
 
 ## Tuning
 
@@ -126,18 +171,23 @@ Most values are exported, so they can be changed in the Inspector:
 
 - **Rock ability:** open `data/magic/earth/rock_manipulation.tres` for range, the chunk shape (`Block`, the
   default, or `Lump`: the earlier rounded, irregular chunks that leave bowls), the chunk size (default,
-  smallest, biggest and the wheel step), the minimum chunk, energy costs (base and per kg), the heaviest rock
-  you can lift, the burst out of the ground (`Rising`: its energy, which sets how much slower heavy chunks
-  rise, speed limits, the speed kept as it clears the hole, the tilt), hold distance and force, throw
-  energy, speeds and charge. How hard the camera jolts is in `main.gd` (`_on_world_effect`); the dust and
-  chips in `vfx.gd`; the boom in `src/audio/sfx.gd`.
+  smallest, biggest and the wheel step), the minimum chunk, energy costs (base and per kg), the burst out
+  of the ground (`Rising`: its energy, which sets how much slower heavy chunks rise, speed limits, the
+  speed kept as it clears the hole, the tilt), `Lifting heavy rock` (the weight each mastery level can
+  lift, what is lifted at once, the charge times, how long a hold cuts free instead of tearing a chunk out,
+  lifting costs, the energy drain while holding, the heave), hold distance and force (and how it grows for
+  big rock), how much heavy rock slows you, throw energy, speeds (and the slowest a heavy rock is hurled)
+  and charge. How hard the camera jolts and trembles is in `main.gd` (`_on_world_effect`); the dust and
+  chips in `vfx.gd`; the boom and the rumble in `src/audio/sfx.gd`.
+- **Finding rock that sticks out:** constants at the top of `src/terrain/voxel_terrain.gd` (`OUTCROP_...`:
+  how far it may reach, how sudden a widening marks the ground, the smallest piece worth taking whole).
 - **Terrain layout and depth:** constants at the top of `src/arena/arena.gd` (grid spacing, floor level, soil
-  depth, bedrock height, extent). The shapes of the platform, steps, columns and cliffs are built in the same
-  file.
+  depth, bedrock height, extent). The shapes of the platform, steps, columns, cliffs and natural outcrops
+  (`_add_outcrops()`: where they are, their size, how deep they sit) are built in the same file.
 - **Materials:** colours and mass per cubic metre of soil, stone, cut stone, cliff rock and bedrock in
   `src/terrain/terrain_materials.gd`.
 - **Element and energy:** `data/magic/earth/earth.tres` lists the earth abilities; the `Magic` node in
-  `scenes/characters/player.tscn` has the energy pool and regeneration.
+  `scenes/characters/player.tscn` has the energy pool and regeneration, and the mastery level.
 - **Impacts:** damage per momentum, knockback share and minimum impact speed are on `PhysicalObject`
   (`src/objects/physical_object.gd`).
 - **Movement, jump, knockback, health:** the `Player` node in `scenes/main.tscn` (script `game_character.gd`).
@@ -154,7 +204,12 @@ pushing and pulling with the wheel, throw accuracy, knockback versus mass and sp
 energy, object limits, the dummy's respawn) and the terrain itself: a real hole whose volume and mass match the chunk,
 digging deeper into stone, bedrock, block-shaped chunks by default and rounded lumps when chosen, pits that keep
 the block's square corners, chunks from a column and a cliff face, a column collapsing, a rock settling back into
-the ground, and the reset restoring everything (83 checks):
+the ground, and the reset restoring everything. It also checks big rocks: every piece sticking out of the ground
+found whole and cut level with the floor (and the floor and cliffs not), a column cut free after a charge that
+matches its weight, weighing what was shown and leaving the floor flat, a hold that lets go early changing
+nothing, a click still tearing a chunk out, the wheel raising the cut, energy draining while holding until the
+rock slips, the camera stepping back, the limits of each mastery level and the test key, lifting a fallen
+column by holding, and refusing to cut free what you stand on (117 checks):
 
 ```bash
 godot --headless --path . --script tests/smoke_test.gd
@@ -192,9 +247,11 @@ src/
                                reset, effect events), game_actions.gd, physics_layers.gd, hit.gd, surface.gd,
                                ballistics.gd
   arena/arena.gd               Builds the arena: the terrain's layout (floor layers, cliffs, platform, ramp,
-                               steps, cover, columns), the invisible boundary, sky, sun and backdrop
-  terrain/                     voxel_terrain.gd (chunks, extract, collapse, deposit, reset), voxel_grid.gd,
-                               surface_nets.gd (meshing), terrain_carve.gd, terrain_piece.gd, terrain_materials.gd
+                               steps, cover, columns, natural outcrops), the invisible boundary, sky, sun and
+                               backdrop
+  terrain/                     voxel_terrain.gd (chunks, extract, collapse, deposit, outcrops and cutting them
+                               free, reset), voxel_grid.gd, surface_nets.gd (meshing), terrain_carve.gd,
+                               terrain_piece.gd, terrain_outcrop.gd, terrain_materials.gd
   characters/                  game_character.gd (movement, health, knockback), character_intent.gd,
                                intent_button.gd, character_controller.gd, player_input.gd, character_visual.gd,
                                training_dummy_controller.gd, training_dummy_visual.gd
@@ -205,8 +262,9 @@ src/
   camera/camera_rig.gd         Third-person orbit camera, wall collision, aim ray
   ui/                          hud.gd (bars, abilities, hints, controls, pause screen), crosshair.gd
   visuals/                     vfx.gd, target_marker.gd, health_bar_3d.gd, rock_mesh.gd, game_materials.gd
-  audio/sfx.gd                 Placeholder sounds synthesised in code (the boom of a chunk torn out)
-assets/shaders/                terrain, stone, highlight and health bar shaders
+  audio/sfx.gd                 Placeholder sounds synthesised in code (the boom of a chunk torn out or a rock
+                               cut free, the rumble of rock straining against the ground)
+assets/shaders/                terrain, stone, highlight, outcrop glow and outline, and health bar shaders
 tests/smoke_test.gd            Automated checks (not included in exports)
 docs/                          Design vision, milestone brief, architecture
 ```
@@ -217,8 +275,16 @@ are configured by data; and shared `PhysicalObject` / `Hit` / `World` types let 
 
 ## Known limitations
 
-- Placeholder art only (primitive shapes, procedural stone). The only sound is a placeholder boom, generated
-  in code, when a chunk is torn out; sound hooks for everything else come in Stage 3.
+- Placeholder art only (primitive shapes, procedural stone). The only sounds are placeholders generated in
+  code: a boom when a chunk is torn out or a rock is cut free, and a rumble while one is being cut free;
+  sound hooks for everything else come in Stage 3.
+- A rock is cut free with a level cut, where it meets the ground. Rock jutting sideways out of a wall or a
+  cliff can't be taken whole yet (it would need a tilted cut); chunks can still be torn out of it.
+- Big rocks collide as their convex hull (the shape wrapped tight around them). That is right for columns,
+  walls, steps and boulders; a hooked or arched rock would collide as if its gaps were filled.
+- Aiming at a very big piece for the first time (the platform, at mastery 3 and 4) costs a hitch of a few
+  dozen milliseconds while the game works out its shape and draws its outline; cutting it free, another.
+- Mastery has no progression yet: it is set on the player's `Magic` node or changed with M.
 - The terrain has a resolution of 1/3 m. Its mesh keeps edges and corners sharp, so a pit has the block's square
   shape, but where a pit is turned relative to the terrain grid its inside corners and bottom edges are a little
   uneven (a few centimetres), a small block (under half a metre) still leaves a rougher hole than the block

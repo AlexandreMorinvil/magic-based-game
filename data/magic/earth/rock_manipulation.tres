@@ -6,5 +6,5 @@
 script = ExtResource("1_jyfm3")
 id = &"rock"
 display_name = "Rock"
-description = "Tear a chunk of earth out of the terrain in an instant (wheel = size), hold it, move it, and throw it."
+description = "Tear a chunk of earth out of the terrain in an instant (wheel = size), or hold on a rock sticking out of the ground to cut it free whole; hold it, move it, and throw it."
 color = Color(0.86, 0.6, 0.32, 1)

@@ -5,7 +5,8 @@ extends Node3D
 ## Presentation and look input only: it never changes game state. PlayerInput reads its yaw
 ## (the movement frame) and its aim ray. It follows the target's *interpolated* transform in
 ## _process, so it stays smooth on high refresh-rate screens, and it pulls in when a wall or
-## structure gets between it and the player.
+## structure gets between it and the player. It steps back while the player holds something
+## big (a boulder, a column), so it stays in view.
 
 ## Mouse movements bigger than this (in pixels, per event) are ignored. Browsers sometimes
 ## report huge spurious jumps while the pointer is locked.
@@ -46,6 +47,8 @@ var camera: Camera3D
 
 var _pivot := Vector3.ZERO
 var _current_distance := 4.2
+## How much further back the camera is to keep a big held object in view (m).
+var _extra_distance := 0.0
 var _trauma := 0.0
 var _shake_time := 0.0
 var _shape_query := PhysicsShapeQueryParameters3D.new()
@@ -97,8 +100,10 @@ func _process(delta: float) -> void:
 	var view_basis := Basis.from_euler(Vector3(pitch, yaw, 0.0))
 	var shoulder := _pivot + view_basis.x * shoulder_offset
 	shoulder = _pivot.lerp(shoulder, _clear_fraction(_pivot, shoulder))
-	var wanted := shoulder + view_basis.z * distance
-	var allowed := distance * _clear_fraction(shoulder, wanted)
+	_extra_distance = lerpf(_extra_distance, _held_object_room(), 1.0 - exp(-2.5 * delta))
+	var reach := distance + _extra_distance
+	var wanted := shoulder + view_basis.z * reach
+	var allowed := reach * _clear_fraction(shoulder, wanted)
 	if allowed < _current_distance:
 		_current_distance = allowed # Snap in at once so walls are never seen through.
 	else:
@@ -135,6 +140,11 @@ func add_trauma(amount: float) -> void:
 	_trauma = clampf(_trauma + amount, 0.0, 1.0)
 
 
+## Keeps the camera shaking at least this much (call it every frame for a lasting tremble).
+func sustain_trauma(level: float) -> void:
+	_trauma = clampf(maxf(_trauma, level), 0.0, 1.0)
+
+
 ## Instantly places the camera behind the target, looking in direction `look_yaw`.
 func snap_behind_target(look_yaw: float) -> void:
 	yaw = look_yaw
@@ -143,6 +153,7 @@ func snap_behind_target(look_yaw: float) -> void:
 	if target != null:
 		_pivot = target.global_position + Vector3.UP * pivot_height
 	_current_distance = distance
+	_extra_distance = 0.0
 
 
 ## How far (0..1) a sphere can travel from `from` to `to` before touching a camera blocker.
@@ -151,6 +162,17 @@ func _clear_fraction(from: Vector3, to: Vector3) -> float:
 	_shape_query.motion = to - from
 	var result := get_world_3d().direct_space_state.cast_motion(_shape_query)
 	return result[0] if result.size() > 0 else 1.0
+
+
+## Extra distance (m) to step back so a big object the target is holding stays in view.
+func _held_object_room() -> float:
+	var character := target as GameCharacter
+	if character == null or character.magic == null:
+		return 0.0
+	var held := character.magic.get_held_object()
+	if held == null:
+		return 0.0
+	return clampf((held.get_radius() - 0.7) * 1.2, 0.0, 5.0)
 
 
 func _target_fov() -> float:

@@ -1,49 +1,102 @@
 class_name Sfx
 extends Node3D
-## Placeholder sounds, synthesised in code so the game needs no audio files. For now there is
-## one: the dry, sudden boom of a chunk of earth torn out of the ground (a low thump, the snap of
-## the ground giving way and a short crunch of earth), deeper, longer and louder for heavier
-## chunks.
+## Placeholder sounds, synthesised in code so the game needs no audio files:
+## - the dry, sudden boom of a chunk of earth torn out of the ground (a low thump, the snap of
+##   the ground giving way and a short crunch of earth), deeper, longer and louder for heavier
+##   chunks; a rock cut free of the ground gets a deeper one still;
+## - the grinding rumble of rock straining against the ground while it is being cut free or a
+##   heavy rock is being lifted, louder and higher as the effort builds.
 ## Like Vfx, it only listens to the World's presentation events: removing this node changes
 ## nothing in the game.
 
 const MIX_RATE := 22050
 ## Sounds that can play at once.
 const VOICES := 6
-## Chunks this heavy (kg) get the deepest boom. The chunks pulled today (10 to 170 kg) are at
-## the light end: bigger rocks are still to come.
-const HEAVY_MASS := 2000.0
 
 var _light_boom: AudioStreamWAV
 var _heavy_boom: AudioStreamWAV
+var _rumble: AudioStreamWAV
 var _voices: Array[AudioStreamPlayer3D] = []
 var _next_voice := 0
+var _rumble_voice: AudioStreamPlayer3D
+## The strain being heard: whose (an instance id), how heavy (0..1), how long it takes (s, 0
+## once it has ended) and how long it has lasted.
+var _strain_source := 0
+var _strain_heft := 0.0
+var _strain_duration := 0.0
+var _strain_elapsed := 0.0
 
 
 func _ready() -> void:
 	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	_light_boom = _make_boom(150.0, 55.0, 0.07, 0.05, 0.4)
 	_heavy_boom = _make_boom(105.0, 36.0, 0.2, 0.16, 1.0)
+	_rumble = _make_rumble(2.0)
 	for i in VOICES:
 		var voice := AudioStreamPlayer3D.new()
 		voice.unit_size = 8.0
 		voice.max_distance = 80.0
 		add_child(voice)
 		_voices.append(voice)
+	_rumble_voice = AudioStreamPlayer3D.new()
+	_rumble_voice.stream = _rumble
+	_rumble_voice.unit_size = 8.0
+	_rumble_voice.max_distance = 60.0
+	add_child(_rumble_voice)
 
 
 func setup(world: World) -> void:
 	world.effect_requested.connect(_on_effect)
+	world.reset_performed.connect(_stop_rumble)
+
+
+func _process(delta: float) -> void:
+	if not _rumble_voice.playing:
+		return
+	if _strain_duration > 0.0:
+		_strain_elapsed += delta
+		var progress := clampf(_strain_elapsed / _strain_duration, 0.0, 1.0)
+		_rumble_voice.volume_db = lerpf(-16.0, 0.0, progress) + 4.0 * _strain_heft
+		_rumble_voice.pitch_scale = lerpf(0.75, 1.05, progress) * lerpf(1.25, 0.7, _strain_heft)
+	else:
+		_rumble_voice.volume_db -= 70.0 * delta # Fades out quickly once it has ended.
+		if _rumble_voice.volume_db < -40.0:
+			_rumble_voice.stop()
 
 
 func _on_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
-	if kind == &"rock_extracted":
-		var heft := clampf(sqrt(float(details.get("mass", 50.0)) / HEAVY_MASS), 0.0, 1.0)
-		# The pitch scales both the pitch and the length: heavier is lower and longer.
-		if heft < 0.5:
-			_play(_light_boom, at, lerpf(-4.0, 0.0, heft * 2.0), lerpf(1.2, 0.85, heft * 2.0))
-		else:
-			_play(_heavy_boom, at, lerpf(0.0, 4.0, heft * 2.0 - 1.0), lerpf(1.1, 0.8, heft * 2.0 - 1.0))
+	match kind:
+		&"rock_extracted":
+			var heft := Rock.heft_of(details.get("mass", 50.0))
+			# The pitch scales both the pitch and the length: heavier is lower and longer.
+			if heft < 0.4:
+				_play(_light_boom, at, lerpf(-4.0, 0.0, heft / 0.4), lerpf(1.2, 0.85, heft / 0.4))
+			else:
+				_play(_heavy_boom, at, lerpf(0.0, 4.0, (heft - 0.4) / 0.6), lerpf(1.1, 0.75, (heft - 0.4) / 0.6))
+		&"rock_severed":
+			var heft := Rock.heft_of(details.get("mass", 500.0))
+			_play(_heavy_boom, at, lerpf(1.0, 6.0, heft), lerpf(0.95, 0.55, heft))
+			_play(_light_boom, at, -2.0, 0.7) # The sharp crack of the cut, over the boom.
+		&"strain_started":
+			_strain_source = details.get("source", 0)
+			_strain_heft = Rock.heft_of(details.get("mass", 500.0))
+			_strain_duration = maxf(float(details.get("duration", 1.0)), 0.05)
+			_strain_elapsed = 0.0
+			_rumble_voice.global_position = at
+			_rumble_voice.volume_db = -16.0
+			_rumble_voice.play(randf() * _rumble.get_length())
+		&"strain_changed":
+			if details.get("source", 0) == _strain_source:
+				_strain_heft = Rock.heft_of(details.get("mass", 500.0))
+				_strain_duration = maxf(float(details.get("duration", 1.0)), 0.05)
+		&"strain_ended":
+			if details.get("source", 0) == _strain_source:
+				_strain_duration = 0.0
+
+
+func _stop_rumble() -> void:
+	_strain_duration = 0.0
+	_rumble_voice.stop()
 
 
 func _play(stream: AudioStream, at: Vector3, volume_db: float, pitch: float) -> void:
@@ -84,17 +137,67 @@ static func _make_boom(start_hz: float, end_hz: float, body_decay: float, grit_d
 		var value := tanh(1.8 * (body + 1.2 * crack + 2.5 * grit))
 		samples[i] = value
 		peak = maxf(peak, absf(value))
-	var data := PackedByteArray()
-	data.resize(count * 2)
 	var fade := int(0.02 * MIX_RATE)
 	for i in count:
-		var value := samples[i] / peak * 0.9
+		samples[i] /= peak
 		if i > count - fade:
-			value *= float(count - i) / fade # No click at the end.
-		data.encode_s16(i * 2, int(value * 32767.0))
+			samples[i] *= float(count - i) / fade # No click at the end.
+	return _to_wav(samples, 0.9, false)
+
+
+## A seamless loop of `seconds` of rock grinding on rock: a deep rumble (dark noise) that swells
+## and ebbs unevenly, with gritty crackles over it.
+static func _make_rumble(seconds: float) -> AudioStreamWAV:
+	var count := int(seconds * MIX_RATE)
+	var blend := int(0.25 * MIX_RATE)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 11
+	var deep_k := 1.0 - exp(-TAU * 90.0 / MIX_RATE)
+	var low_k := 1.0 - exp(-TAU * 260.0 / MIX_RATE)
+	var grit_k := 1.0 - exp(-TAU * 1800.0 / MIX_RATE)
+	var deep := 0.0
+	var low := 0.0
+	var grit := 0.0
+	var crackle := 0.0
+	var raw := PackedFloat32Array()
+	raw.resize(count + blend)
+	for i in count + blend:
+		var t := float(i) / MIX_RATE
+		var noise := rng.randf_range(-1.0, 1.0)
+		deep += (noise - deep) * deep_k
+		low += (noise - low) * low_k
+		grit += (rng.randf_range(-1.0, 1.0) - grit) * grit_k
+		if rng.randf() < 0.0015:
+			crackle = 1.0 # A grain of rock giving way.
+		crackle *= 0.995
+		var swell := 0.75 + 0.25 * sin(TAU * 0.9 * t) * sin(TAU * 0.37 * t + 1.0)
+		raw[i] = tanh(2.2 * ((7.0 * deep + 1.5 * low) * swell + 0.9 * grit * crackle))
+	# Blend the extra end into the start, so the loop has no seam.
+	var samples := raw.slice(0, count)
+	for i in blend:
+		var w := float(i) / blend
+		samples[i] = samples[i] * w + raw[count + i] * (1.0 - w)
+	var peak := 0.001
+	for value in samples:
+		peak = maxf(peak, absf(value))
+	for i in count:
+		samples[i] /= peak
+	return _to_wav(samples, 0.8, true)
+
+
+static func _to_wav(samples: PackedFloat32Array, gain: float, loop: bool) -> AudioStreamWAV:
+	var count := samples.size()
+	var data := PackedByteArray()
+	data.resize(count * 2)
+	for i in count:
+		data.encode_s16(i * 2, int(clampf(samples[i] * gain, -1.0, 1.0) * 32767.0))
 	var wav := AudioStreamWAV.new()
 	wav.format = AudioStreamWAV.FORMAT_16_BITS
 	wav.mix_rate = MIX_RATE
 	wav.stereo = false
 	wav.data = data
+	if loop:
+		wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+		wav.loop_begin = 0
+		wav.loop_end = count
 	return wav

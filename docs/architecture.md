@@ -1,7 +1,8 @@
 # Architecture
 
-How the code is organised and why. It covers what exists after Milestone 1, Stage 2, and the
-terrain step that made the whole arena out of matter. The long-term design is in
+How the code is organised and why. It covers what exists after Milestone 1, Stage 2, the
+terrain step that made the whole arena out of matter, and big rocks (cutting rock that sticks out
+of the ground free and lifting it whole, limited by mastery). The long-term design is in
 [`game_design.md`](game_design.md).
 
 ## Three layers
@@ -31,16 +32,19 @@ terrain step that made the whole arena out of matter. The long-term design is in
 - **Presentation** only reads state and reacts to signals (`damaged`, `landed`...) and to the
   World's `effect_requested` channel (`&"impact"`, `&"rock_extracted"`...). Deleting `Vfx`, `Sfx`
   or `TargetMarker` changes nothing in the game. `Sfx` plays placeholder sounds synthesised in code
-  (for now only the boom of a chunk torn out); the other sound hooks will plug into the same
-  channel in Stage 3.
+  (for now the boom of a chunk torn out or a rock cut free, and the rumble of a strain); the other
+  sound hooks will plug into the same channel in Stage 3. An effort that lasts (cutting a rock
+  free, lifting a heavy one) is announced by `&"strain_started"` (with its mass, duration and where
+  it is cut), `&"strain_changed"` and `&"strain_ended"`, tagged with who strains, so the dust, the
+  rumble and the camera tremble can follow it without polling the ability.
 
 ## Magic
 
 ```
 MagicSystem (abstract)            ElementalMagic                     ElementDefinition (data: earth.tres)
   tick(intent) / cancel_all()  ◀──  energy that regenerates    ◀────   name, colour, abilities[]
-  can_pay() / pay()                 abilities from its element               │
-  HUD / marker / animation queries                                          ▼
+  can_pay() / pay(), mastery        abilities from its element               │
+  HUD / marker / camera / animation queries                                 ▼
                                                               AbilityDefinition (data: rock_manipulation.tres)
 Ability (abstract, runtime, one per caster)  ◀─ create_ability() ─  trigger button + all tuning values
   tick(intent) / cancel() / hint / target preview / focus point
@@ -49,9 +53,15 @@ Ability (abstract, runtime, one per caster)  ◀─ create_ability() ─  trigge
 
 - **`MagicSystem`** is the contract every kind of magic follows. It knows nothing about elements
   or energy. It runs once per tick after the character moves, spends its own resource through
-  `can_pay()` / `pay()`, and answers generic questions so the HUD, target marker and body
+  `can_pay()` / `pay()`, and answers generic questions so the HUD, target marker, camera and body
   animation can present any kind of magic: resource bars, abilities with their buttons, hint
-  text, target preview, charge progress, and where the hands should reach.
+  text, a status line, target preview, charge progress, the object being held (the camera steps
+  back for big ones) and where the hands should reach.
+- **Mastery** (`MagicSystem.mastery`, 1 to 4) is how skilled the wielder is with their magic.
+  Every kind of magic has one; each ability decides what it changes. For earth, the
+  `RockManipulationDefinition` turns it into the heaviest rock that can be lifted, what is lifted
+  at once, how long heavier rock takes and what holding it drains. There is no progression yet: it
+  is set on the `Magic` node, and M (a testing aid in `Main`) cycles it.
 - **Elemental magic is one category, not the base.** `ElementalMagic` adds what is specific to
   bending: one element at a time (an `ElementDefinition`) and a regenerating energy pool. A future
   non-elemental system (runes with charges, summons with cooldowns...) subclasses `MagicSystem`
@@ -117,17 +127,34 @@ Arena (layout) ──fills──▶ VoxelGrid ◀──reads/writes── VoxelT
     off as a piece (`piece_detached`): cut a column's base and the whole column falls.
   - `deposit(piece, transform)` puts a piece back into the grid where its rock lies, only if the
     result joins held-up ground.
+  - `find_outcrop(point, normal, max_mass)` finds the piece sticking out of the ground at an aimed
+    point that could be taken whole, as a `TerrainOutcrop` (its grid points, mass, the level of the
+    cut, bounds). It goes down from the aimed point a grid level at a time, taking in everything
+    connected above that level, and stops at the first level that adds far more than the levels
+    above (the piece widens into the floor, or joins the cliff or the platform it stands on) or
+    that reaches too far (20 m, or beyond the mass it was asked about): that is where it meets the
+    ground. The walk runs in straight lines first, so flat ground and the cliffs are given up on
+    in a fraction of a millisecond. `recut_outcrop()` moves the cut up or down, `outcrop_mesh()`
+    draws it for markers, and `sever()` takes it out as a `TerrainPiece` standing where it stood,
+    leaving a flat cut. An outcrop describes the terrain as it was (`version`); once the terrain
+    changes it is looked up again. The flood fill that breaks loose matter off shares the code
+    that turns a group of grid points into a piece.
   - Bedrock (below `Arena.BEDROCK_HEIGHT`) is never removed: digging stops there.
   - `reset()` restores the original grid.
 - **Pieces become rocks.** `Rock.build_from_piece()` makes a `PhysicalObject` from a
   `TerrainPiece`: same mesh, convex hull, the piece's mass. The rock remembers its piece so it can
   settle back into the ground later.
-- **Matter is conserved.** Pulling a chunk moves matter from the grid into a rock; a collapse does
-  the same; when there are too many rocks, `World` settles the oldest one lying still back into
-  the grid where it lies, instead of deleting it. Only crumbs smaller than 15 litres turn to dust.
+- **Matter is conserved.** Pulling a chunk moves matter from the grid into a rock; a collapse and
+  a rock cut free do the same; when there are too many rocks, `World` settles the oldest one lying
+  still back into the grid where it lies, instead of deleting it. Only crumbs smaller than 15
+  litres turn to dust.
 - **Targeting reads the terrain.** Abilities ask `VoxelTerrain` what is at a point
-  (`material_at()`), how much a region holds (`measure()`), and take it (`extract()`). A future
-  ability that raises walls or pillars would add matter with the same grid operations.
+  (`material_at()`), how much a region holds (`measure()`), what sticks out there
+  (`find_outcrop()`), and take it (`extract()`, `sever()`). A future ability that raises walls or
+  pillars would add matter with the same grid operations.
+- **Natural outcrops.** Besides the built features, `Arena._add_outcrops()` places rock that looks
+  loose but is joined to the ground: a half-sunk boulder, a big tor, a leaning spire and a slab on
+  edge, each a different weight so every mastery level has something to lift.
 
 ## Shared physical vocabulary
 
@@ -137,7 +164,9 @@ What lets abilities, objects and, later, different kinds of magic interact witho
   pulled out of the terrain and pieces that broke off it) now; ice and debris later.
   - *Holding:* the holder gives it a target point and it pushes itself there with a **limited
     force**, so heavy objects follow more slowly. Anyone can grab a free object, which is how a
-    thrown rock can be caught or re-thrown.
+    thrown rock can be caught or re-thrown. The rock ability gives big rock a force that grows
+    more slowly than its mass (so a column still moves, heavily), holds it off to the side, and
+    makes it cost energy every second.
   - *Impacts:* damage and knockback come from momentum (mass × closing speed), so heavier or
     faster objects hit harder. They are delivered as a `Hit`.
   - *Lifetime:* objects can *emerge* from a surface before becoming physical, and *dissolve*.

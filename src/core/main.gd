@@ -17,6 +17,11 @@ var player: GameCharacter
 
 var _flow := Flow.PAUSED
 var _capture_timeout := 0.0
+## The player straining to cut free or lift a heavy rock: how heavy it is (0..1), for how long
+## (s, 0 when not straining) and how long it has been.
+var _strain_heft := 0.0
+var _strain_duration := 0.0
+var _strain_elapsed := 0.0
 
 @onready var world: World = $World
 @onready var camera_rig: CameraRig = $CameraRig
@@ -68,6 +73,10 @@ func _process(delta: float) -> void:
 		Flow.PLAYING:
 			if not _is_mouse_captured():
 				_pause() # Mouse released: Esc in a browser, window lost focus, etc.
+			elif _strain_duration > 0.0:
+				_strain_elapsed += delta
+				var progress := clampf(_strain_elapsed / _strain_duration, 0.0, 1.0)
+				camera_rig.sustain_trauma((0.12 + 0.3 * _strain_heft) * (0.35 + 0.65 * progress))
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -83,6 +92,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event.is_action_pressed(GameActions.DEBUG_SELF_HIT):
 		if _flow == Flow.PLAYING:
 			_debug_hit_player()
+	elif event.is_action_pressed(GameActions.DEBUG_MASTERY):
+		_debug_next_mastery()
 
 
 func _notification(what: int) -> void:
@@ -133,12 +144,22 @@ func _debug_hit_player() -> void:
 	player.receive_hit(Hit.create(10.0, impulse, impact_point))
 
 
+## Testing aid (M by default): the player's next mastery level (back to 1 after the highest).
+func _debug_next_mastery() -> void:
+	if player.magic == null:
+		return
+	var magic := player.magic
+	magic.mastery = magic.mastery % MagicSystem.MAX_MASTERY + 1
+	hud.show_message(magic.get_status_text(), 2.0)
+
+
 func _on_player_damaged(hit: Hit) -> void:
 	camera_rig.add_trauma(clampf(hit.damage / 25.0, 0.15, 0.6))
 
 
 ## Heavy impacts close to the player shake the camera a little; a chunk torn out of the ground
-## nearby gives it a short, sharp jolt (stronger for heavier chunks).
+## nearby gives it a short, sharp jolt (stronger for heavier chunks), and so does a rock cut free.
+## While the player strains to cut free or lift a heavy rock, the view trembles more and more.
 func _on_world_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
 	var distance := at.distance_to(player.global_position)
 	match kind:
@@ -146,13 +167,22 @@ func _on_world_effect(kind: StringName, at: Vector3, details: Dictionary) -> voi
 			var momentum: float = details.get("momentum", 0.0)
 			if momentum > 400.0 and distance < 14.0:
 				camera_rig.add_trauma(clampf(momentum / 6000.0, 0.0, 0.35) * (1.0 - distance / 14.0))
-		&"rock_extracted":
-			var mass: float = details.get("mass", 0.0)
+		&"rock_extracted", &"rock_severed":
 			if distance < 30.0:
-				camera_rig.add_trauma(clampf(0.35 + mass / 600.0, 0.35, 0.75) * (1.0 - distance / 30.0))
+				camera_rig.add_trauma(lerpf(0.35, 0.8, Rock.heft_of(details.get("mass", 0.0))) * (1.0 - distance / 30.0))
+		&"strain_started", &"strain_changed":
+			if details.get("source") == player.get_instance_id():
+				_strain_heft = Rock.heft_of(details.get("mass", 0.0))
+				_strain_duration = maxf(float(details.get("duration", 1.0)), 0.05)
+				if kind == &"strain_started":
+					_strain_elapsed = 0.0
+		&"strain_ended":
+			if details.get("source") == player.get_instance_id():
+				_strain_duration = 0.0
 
 
 func _on_world_reset() -> void:
+	_strain_duration = 0.0
 	camera_rig.snap_behind_target(player.spawn_yaw)
 	hud.show_message("Arena reset", 1.2)
 

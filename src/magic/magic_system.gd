@@ -12,6 +12,16 @@ extends Node
 ## The query methods below let the HUD, target marker and body animation present any kind of
 ## magic without knowing which kind it is.
 
+## Highest mastery level.
+const MAX_MASTERY := 4
+
+## How skilled the wielder is with this magic, from 1 (a beginner) to MAX_MASTERY. Abilities
+## scale with it: an earth bender of a higher level lifts heavier rock, and sooner. There is no
+## progression yet: it is set here, or changed with a test key while playing.
+@export_range(1, 4) var mastery := 2:
+	set(value):
+		mastery = clampi(value, 1, MAX_MASTERY)
+
 ## Runtime abilities this system provides (filled by subclasses).
 var abilities: Array[Ability] = []
 ## The character wielding this magic.
@@ -106,6 +116,25 @@ func get_focus_point() -> Variant:
 		if point != null:
 			return point
 	return null
+
+
+## The object an ability is holding or moving, or null.
+func get_held_object() -> PhysicalObject:
+	for ability in abilities:
+		var held := ability.get_held_object()
+		if held != null:
+			return held
+	return null
+
+
+## One line for the HUD: the mastery level and what the abilities can do at it.
+func get_status_text() -> String:
+	var parts := PackedStringArray(["%s mastery %d" % [get_display_name(), mastery]])
+	for ability in abilities:
+		var text := ability.get_status_text()
+		if text != "":
+			parts.append(text)
+	return " · ".join(parts)
 
 
 func wants_aim_stance() -> bool:

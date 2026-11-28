@@ -72,3 +72,14 @@ func get_charge() -> float:
 ## World point the caster's hands should reach towards, or null (body animation only).
 func get_focus_point() -> Variant:
 	return null
+
+
+## The object the ability is holding or moving, or null (the camera frames big ones).
+func get_held_object() -> PhysicalObject:
+	return null
+
+
+## A short line about what the ability can do at the caster's level, for the HUD (e.g. "lifts
+## up to 2.5 t"), or "".
+func get_status_text() -> String:
+	return ""

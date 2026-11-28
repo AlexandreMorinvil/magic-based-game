@@ -28,6 +28,8 @@ var _resource_labels: Array[Label] = []
 var _ability_row: HBoxContainer
 var _ability_labels: Array[Label] = []
 var _ability_hint: Label
+## Mastery level and what it allows, under the magic resource bars.
+var _status_label: Label
 var _help_panel: PanelContainer
 var _hint_label: Label
 var _debug_label: Label
@@ -297,6 +299,10 @@ func _build_magic_display() -> void:
 		_vitals.add_child(bar)
 		_resource_labels.append(label)
 		_resource_bars.append(bar)
+	_status_label = Label.new()
+	_status_label.add_theme_color_override("font_color", MUTED_TEXT)
+	_status_label.add_theme_font_size_override("font_size", 14)
+	_vitals.add_child(_status_label)
 	for entry in magic.get_ability_entries():
 		var label := Label.new()
 		label.add_theme_stylebox_override("normal", _flat_box(Color(0.0, 0.0, 0.0, 0.45), 6, 12.0, 5.0))
@@ -316,6 +322,8 @@ func _update_magic_display() -> void:
 		_resource_bars[i].max_value = info.get("max", 100.0)
 		_resource_bars[i].value = info.get("value", 0.0)
 		_resource_labels[i].text = "%s  %d" % [info.get("name", ""), floori(info.get("value", 0.0))]
+	if _status_label != null:
+		_status_label.text = magic.get_status_text()
 	var entries := magic.get_ability_entries()
 	for i in mini(entries.size(), _ability_labels.size()):
 		var entry: Dictionary = entries[i]
