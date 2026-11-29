@@ -64,6 +64,13 @@ signal movement_event(kind: StringName, details: Dictionary)
 
 ## Force (N) used to shove loose physical objects the character walks into.
 const PUSH_FORCE := 900.0
+## How much wider (m) the gap the body keeps from what it touches is than the distance at which
+## the physics engine starts making contacts (see _keep_out_of_contacts()).
+const CONTACT_GAP_EXTRA := 0.01
+## A push (see apply_push()) faster than this (m/s), or from something with more momentum than
+## this (kg·m/s), staggers the character.
+const PUSH_STAGGER_SPEED := 1.5
+const BRACE_MOMENTUM := 300.0
 
 var controller: CharacterController
 ## Moves the body: built in _ready() from `movement`.
@@ -98,6 +105,7 @@ func _ready() -> void:
 	floor_snap_length = 0.35
 	floor_max_angle = deg_to_rad(50.0)
 	floor_constant_speed = true
+	_keep_out_of_contacts()
 	health = max_health
 	# The spawn point is wherever the character was placed in the scene (rotate the node
 	# around Y to choose where it faces). The body itself never rotates; facing_yaw does.
@@ -162,6 +170,17 @@ func apply_knockback(impulse: Vector3) -> void:
 	velocity += velocity_change
 	var stagger := clampf(velocity_change.length() * stagger_per_speed, 0.1, max_stagger)
 	_stagger_timer = maxf(_stagger_timer, stagger)
+
+
+## Something heavy moving into the body carries it along (a rock rolling or flying into it, see
+## Rock): its velocity changes by `velocity_change`. A hard push staggers it like a knockback, and
+## so does one from something with more momentum (kg·m/s) than it can stand against (a boulder
+## rolling into it, however slowly, knocks it off its feet). A gentle one is only a shove.
+func apply_push(velocity_change: Vector3, pusher_momentum: float) -> void:
+	velocity += velocity_change
+	var speed := velocity_change.length()
+	if speed > PUSH_STAGGER_SPEED or pusher_momentum > BRACE_MOMENTUM:
+		_stagger_timer = maxf(_stagger_timer, clampf(speed * stagger_per_speed, 0.1, max_stagger))
 
 
 ## Sets where reset_to_spawn() puts the character.
@@ -263,8 +282,24 @@ func _update_water() -> void:
 	_swimming = submersion > (swim_depth - 0.25 if _swimming else swim_depth)
 
 
-## Shoves loose physical objects the character walks into: light rocks roll away, heavy ones
-## barely budge (the same force accelerates them less).
+## To the physics engine a moving character is an unstoppable, infinitely heavy body: touching a
+## rock, it would shove it, or spin it by rubbing along it, whatever its weight (a 3 t rock rolled
+## away from a character walking past it). So the body keeps a gap from everything it touches just
+## wider than the distance at which the engine makes contacts, and never takes part in the rigid
+## bodies' collisions. It still stops against them (move_and_slide), they still hit it (a moving
+## rock makes the contact, and carries the body along: see Rock), and it moves them only with the force a person has
+## (_push_physical_objects). The visual is lowered by the gap, so the feet stay on the ground.
+func _keep_out_of_contacts() -> void:
+	var reach := float(ProjectSettings.get_setting("physics/jolt_physics_3d/simulation/speculative_contact_distance", 0.02))
+	var gap := maxf(reach, 0.0) + CONTACT_GAP_EXTRA
+	var visual := get_node_or_null(^"Visual") as Node3D
+	if visual != null:
+		visual.position.y -= gap - safe_margin
+	safe_margin = gap
+
+
+## Shoves loose physical objects the character walks into: light rocks slide away, heavy ones
+## don't budge (the same force accelerates them less, and they grip the ground more).
 func _push_physical_objects(delta: float) -> void:
 	for i in get_slide_collision_count():
 		var collision := get_slide_collision(i)

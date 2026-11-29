@@ -9,7 +9,9 @@ extends SceneTree
 ## leaving square-cornered pits, rounded lumps when chosen), manipulation against the training
 ## dummy, and rock sticking out of the ground cut free and lifted whole (found where it meets
 ## the ground, a charge that grows with its weight, the cut raised with the wheel, the limits of
-## each mastery level, heavy rock draining energy while held), and the water (ponds at rest costing
+## each mastery level, heavy rock draining energy while held), rocks knocking the ground, heavy
+## rocks that running into them or pressing a light rock against them hardly moves and that
+## carry a character along or knock it aside instead of stopping dead against it, and the water (ponds at rest costing
 ## nothing, water pouring into a trench dug from the pond and out of the cistern down its channel,
 ## rocks splashing in, sinking slowly and pushing the water aside, wading and swimming, a mass of
 ## water taken out and splashing back, earth pulled out of the pond's bed, and every drop kept).
@@ -74,7 +76,7 @@ func _run() -> void:
 		_test_rock_hits_dummy, _test_grab_drop_energy, _test_bending_on_the_move,
 		_test_digging, _test_chunk_shapes, _test_pit_shape, _test_walls_and_cliffs, _test_collapse,
 		_test_outcrops_found, _test_sever_column, _test_sever_cancel_and_tap, _test_sever_raised_cut,
-		_test_mastery_limits, _test_settling, _test_rock_knocks, _test_limits_and_reset,
+		_test_mastery_limits, _test_settling, _test_rock_knocks, _test_heavy_rocks, _test_heavy_rocks_plow, _test_limits_and_reset,
 		_test_water_at_rest, _test_water_digging, _test_water_cistern, _test_water_bodies,
 		_test_wading_and_swimming, _test_water_blob, _test_water_bed_extraction, _test_water_reset,
 		_test_hud_and_pause,
@@ -1424,6 +1426,142 @@ func _test_rock_knocks() -> void:
 	for rock in pair:
 		rock.queue_free()
 	main.world.effect_requested.disconnect(listener)
+
+
+func _test_heavy_rocks() -> void:
+	var spot := home + Vector3(-3.0, 0.0, 4.0)
+	spot.y = terrain.get_surface_height(spot.x, spot.z)
+	# Running and sprinting past a heavy rock, brushing it: it doesn't budge or turn.
+	for sprint in [false, true]:
+		main.world.reset_arena()
+		await _frames(5)
+		var boulder := await _rest_rock(spot, 1.15, 3000.0)
+		var start := boulder.global_transform
+		await _teleport(spot + Vector3(0.0, 0.0, 3.0), 0.0)
+		Input.action_press(&"move_forward")
+		if sprint:
+			Input.action_press(&"dash")
+		await _frames(70)
+		_release_all()
+		await _frames(20)
+		var moved := boulder.global_position.distance_to(start.origin)
+		var turned := boulder.global_basis.get_rotation_quaternion().angle_to(start.basis.get_rotation_quaternion())
+		_check("%s into a heavy rock doesn't move it" % ("sprinting" if sprint else "running"), moved < 0.05 and turned < 0.05, "moved %.2f m, turned %.2f rad" % [moved, turned])
+		boulder.queue_free()
+	# A light chunk is still pushed along.
+	main.world.reset_arena()
+	await _frames(5)
+	var chunk := await _rest_rock(spot, 0.35, 40.0)
+	var chunk_start := chunk.global_position
+	await _teleport(spot + Vector3(0.0, 0.0, 2.0), 0.0)
+	Input.action_press(&"move_forward")
+	await _frames(60)
+	_release_all()
+	_check("walking into a light chunk pushes it along", chunk.global_position.distance_to(chunk_start) > 0.3, "moved %.2f m" % chunk.global_position.distance_to(chunk_start))
+	chunk.queue_free()
+	# A light rock held against a heavy one lying on the ground, rammed into it and pressed on.
+	main.world.reset_arena()
+	await _frames(5)
+	await _teleport(home + Vector3(8.0, 0.0, -8.0), 0.0)
+	var heavy := await _rest_rock(spot, 1.1, 1000.0)
+	var heavy_start := heavy.global_position
+	var held := await _rest_rock(spot + Vector3(3.0, 0.0, 0.0), 0.6, 150.0, 7)
+	held.grab(player)
+	for i in 120:
+		var target := (spot + Vector3(3.0, 0.4, 0.0)).lerp(spot + Vector3(-4.0, 0.4, 0.0), minf(i / 40.0, 1.0))
+		held.set_hold_target(target, Vector3.ZERO, rock_ability.data.hold_force, Vector3.ZERO)
+		await physics_frame
+	held.release(Vector3.ZERO, 0.0)
+	await _frames(30)
+	_check("a light rock held against a heavy one hardly moves it", heavy.global_position.distance_to(heavy_start) < 0.2, "moved %.2f m" % heavy.global_position.distance_to(heavy_start))
+	held.queue_free()
+	heavy.queue_free()
+	# A rock flung into an equal one lying on the ground: it is knocked a little way and stays.
+	var struck := await _rest_rock(spot, 0.6, 150.0)
+	var struck_start := struck.global_position
+	var flung := Rock.new()
+	flung.build(Vector3.ONE * 0.6, 7, 150.0)
+	main.world.spawn(flung, flung.kind)
+	flung.global_position = Vector3(spot.x + 3.0, struck_start.y, spot.z)
+	flung.gravity_scale = 0.0
+	flung.linear_velocity = Vector3(-10.0, 0.0, 0.0)
+	await _frames(25)
+	flung.gravity_scale = flung.free_gravity_scale
+	await _frames(100)
+	var knocked := struck.global_position.distance_to(struck_start)
+	_check("a rock knocked by an equal one moves a little and stops", knocked > 0.1 and knocked < 1.6 and struck.linear_velocity.length() < 0.2, "moved %.2f m, %.2f m/s" % [knocked, struck.linear_velocity.length()])
+	struck.queue_free()
+	flung.queue_free()
+
+
+## A rock meets a character as an 80 kg body, not a wall: a heavy one keeps going, carries it along
+## or knocks it from under itself, a light one is stopped.
+func _test_heavy_rocks_plow() -> void:
+	await _teleport(home + Vector3(8.0, 0.0, -8.0), 0.0)
+	# Flung level into the dummy at 10 m/s: a 1 t rock hardly slows, a 40 kg chunk is stopped.
+	for flung in [[1.1, 1000.0], [0.35, 40.0]]:
+		var shot := await _rock_into_dummy(flung[0], flung[1], Vector3(4.0, dummy.center_height, 0.0), Vector3(-10.0, 0.0, 0.0), 40)
+		var kept: float = shot["after"] / maxf(shot["before"], 0.01)
+		if flung[1] > 100.0:
+			_check("a heavy rock thrown at a character keeps going", shot["hurt"] and kept > 0.85, "hurt %s, kept %.0f%% of %.1f m/s" % [shot["hurt"], kept * 100.0, shot["before"]])
+		else:
+			_check("a light rock thrown at a character is stopped", shot["hurt"] and kept < 0.5, "hurt %s, kept %.0f%% of %.1f m/s" % [shot["hurt"], kept * 100.0, shot["before"]])
+	# A 3 t rock drifting into it slowly (too slow to hurt): it is carried along, the rock goes on.
+	var drift := await _rock_into_dummy(1.15, 3000.0, Vector3(2.5, dummy.center_height, 0.0), Vector3(-3.0, 0.0, 0.0), 60)
+	_check("a slow heavy rock carries a character along", not drift["hurt"] and drift["dummy_moved"] > 0.6 and drift["final_speed"] > 2.0, "hurt %s, dummy moved %.2f m, rock at %.2f m/s" % [drift["hurt"], drift["dummy_moved"], drift["final_speed"]])
+	# Dropped on its head: the dummy is pushed out from under it and the rock lands on the ground.
+	var dropped := await _rock_into_dummy(1.1, 1000.0, Vector3(0.1, 3.5, 0.0), Vector3.ZERO, 90, true)
+	_check("a heavy rock dropped on a character knocks it aside and lands", dropped["dummy_moved"] > 0.5 and dropped["rock_height"] < 1.0, "dummy moved %.2f m, rock %.2f m above the post" % [dropped["dummy_moved"], dropped["rock_height"]])
+
+
+## Sends a procedural rock (`size` m, `rock_mass` kg) from `offset` next to the dummy's post with
+## `velocity`, weightless unless `falls`, and watches it for `frames`. Returns its speed just before
+## it hurt the dummy and 3 frames later, whether it hurt it, how far the dummy was moved,
+## the rock's last speed and its height above the post.
+func _rock_into_dummy(size: float, rock_mass: float, offset: Vector3, velocity: Vector3, frames: int, falls := false) -> Dictionary:
+	main.world.reset_arena()
+	dummy.reset_to_spawn()
+	await _frames(20)
+	var post := dummy.global_position
+	var rock := Rock.new()
+	rock.build(Vector3.ONE * size, 4, rock_mass)
+	main.world.spawn(rock, rock.kind)
+	rock.global_position = post + offset
+	rock.linear_velocity = velocity
+	if not falls:
+		rock.gravity_scale = 0.0
+	var result := {"before": 0.0, "after": 0.0, "hurt": false}
+	var touched := -1
+	for i in frames:
+		await physics_frame
+		var hurt := dummy.health < dummy.max_health
+		if touched < 0 and hurt:
+			touched = i
+		if touched < 0:
+			result["before"] = rock.linear_velocity.length()
+		elif i == touched + 3:
+			result["after"] = rock.linear_velocity.length()
+		result["hurt"] = result["hurt"] or hurt
+	result["dummy_moved"] = Vector2(dummy.global_position.x - post.x, dummy.global_position.z - post.z).length()
+	result["final_speed"] = rock.linear_velocity.length()
+	result["rock_height"] = rock.global_position.y - post.y
+	rock.queue_free()
+	dummy.reset_to_spawn()
+	return result
+
+
+## Spawns a procedural rock of `size` m and `rock_mass` kg on the ground at `spot` and waits until
+## it lies still.
+func _rest_rock(spot: Vector3, size: float, rock_mass: float, seed_value: int = 4) -> Rock:
+	var rock := Rock.new()
+	rock.build(Vector3.ONE * size, seed_value, rock_mass)
+	main.world.spawn(rock, rock.kind)
+	rock.global_position = spot + Vector3.UP * (size * 0.5 + 0.05)
+	for i in 120:
+		await physics_frame
+		if rock.sleeping:
+			break
+	return rock
 
 
 ## Drops a procedural rock of `size` m and `rock_mass` kg from `height` m above `spot` and returns

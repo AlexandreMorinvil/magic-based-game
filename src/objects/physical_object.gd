@@ -74,6 +74,9 @@ var _hold_spin := Vector3.ZERO
 var _velocity_history := PackedVector3Array([Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO])
 var _history_index := 0
 var _hit_cooldowns: Dictionary[int, float] = {}
+## Knockback (kg·m/s) its hits gave each target (instance id) during their cooldown: what a push
+## from it (see Rock) has already given that target.
+var _hit_knockbacks: Dictionary[int, float] = {}
 var _ignored_body: PhysicsBody3D = null
 var _ignore_time := 0.0
 var _rest_time := 0.0
@@ -83,6 +86,8 @@ var _dissolve_from := Vector3.ZERO
 var _dissolve_scale := Vector3.ONE
 var _highlight := &""
 var _world: World
+## A blow meant to move it (shove()) was given since the last physics step.
+var _shoved := false
 
 
 func _init() -> void:
@@ -112,6 +117,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	# Remember recent velocities (before this step's collisions) to measure impacts.
 	_history_index = (_history_index + 1) % VELOCITY_HISTORY
 	_velocity_history[_history_index] = state.linear_velocity
+	_shoved = false
 	if holder == null:
 		_float(state)
 		return
@@ -170,6 +176,14 @@ func set_hold_target(target: Vector3, target_velocity: Vector3, max_force: float
 	_hold_velocity = target_velocity
 	_hold_force = max_force
 	_hold_spin = spin
+
+
+## Gives it a blow (kg·m/s) meant to move it, such as a slam's shockwave. Unlike a character
+## leaning on it (see Rock), nothing holds it back.
+func shove(impulse: Vector3) -> void:
+	sleeping = false
+	apply_central_impulse(impulse)
+	_shoved = true
 
 
 ## Lets go with the given velocity. The former holder is ignored for `ignore_holder_for`
@@ -303,6 +317,11 @@ func get_recent_velocity_along(axis: Vector3) -> Vector3:
 	return best
 
 
+## Its fastest speed (m/s) over the last few steps.
+func get_recent_speed() -> float:
+	return _fastest_recent_velocity().length()
+
+
 ## Hits something that can take a Hit, with damage and knockback from the impact momentum.
 func _strike(body: Node) -> void:
 	var target_velocity := Vector3.ZERO
@@ -328,6 +347,7 @@ func _strike(body: Node) -> void:
 	var hit := Hit.create(minf(momentum * damage_per_momentum, max_damage), impulse, contact, self)
 	hit.tags.append(material_kind)
 	_hit_cooldowns[body.get_instance_id()] = HIT_COOLDOWN
+	_hit_knockbacks[body.get_instance_id()] = _hit_knockbacks.get(body.get_instance_id(), 0.0) + impulse.length()
 	body.call(&"receive_hit", hit)
 	impacted.emit(body, hit)
 	if _world != null:

@@ -10,6 +10,13 @@ extends PhysicalObject
 ## "ground": true or false). A rock landing on the ground, or striking a rock that lies on it (or
 ## on a pile of rocks that does), knocks the ground: the earth shakes a little and thuds, more for
 ## heavier and faster rocks. Two rocks meeting in the air (held or flying) only clack.
+##
+## Rocks are heavy to move too. They don't bounce, they grip the ground (friction above 1: pushing
+## one along takes more than its weight in force), and lying on something they don't roll from a
+## nudge and soon stop rolling. Characters push them only with the force a person has (see
+## GameCharacter._keep_out_of_contacts()), so a light chunk slides away, a heavy rock doesn't budge.
+## And a rock moving into a character meets an 80 kg body, not a wall: a heavy one keeps going and
+## carries the character along or knocks it aside (see _plow_through_characters()).
 
 ## Masses (kg) at the two ends of the range earth magic works with: a small chunk, and about the
 ## heaviest piece of the arena it can lift whole (the platform).
@@ -27,6 +34,37 @@ const SOFT_KNOCK := 30.0
 const HARD_KNOCK := 250000.0
 ## What counts as the ground for a knock: the terrain and structures.
 const GROUND_LAYERS := PhysicsLayers.WORLD | PhysicsLayers.STRUCTURES
+## How rock rubs on what it lies on: the friction (above 1, it takes more force to slide a rock
+## along than to lift it) and the bounce (none: heavy rock lands and stays).
+const FRICTION := 1.3
+const BOUNCE := 0.0
+## Lying on something, a rock resists rolling: its spin slows by ROLL_RESISTANCE x gravity / its
+## radius each second (a nudge that would set it rolling slower than that does nothing), and on top
+## of its usual damping, by ROLL_DAMP more per second (1/s).
+const ROLL_RESISTANCE := 0.1
+const ROLL_DAMP := 2.0
+## A rock that has lain still for SEAT_TIME (s) has settled into the ground: it resists rolling
+## SEATED_ROLL_RESISTANCE instead, so pushing or rubbing against it hardly turns it, until it is
+## knocked loose: tipped more than SEAT_TILT (rad) or moved more than SEAT_SHIFT (share of its
+## size) from where it settled, or set moving faster than LOOSE_SPEED (m/s). Loose, it tumbles
+## and topples freely again.
+const SEAT_TIME := 0.3
+const SEATED_ROLL_RESISTANCE := 0.5
+const SEAT_TILT := 0.17
+const SEAT_SHIFT := 0.25
+const LOOSE_SPEED := 2.0
+## Contacts it reports each step (see _init()). A rock rolling over the terrain can take 20 or more.
+const CONTACTS_REPORTED := 32
+## When a rock lying still gains more in a step than a person's push could give it, a character
+## is taken to be the cause only if the excess is more than CHARACTER_KICK (m/s, or rad/s of
+## spin), the character is within TOUCH_MARGIN (m) of the rock, and its centre within
+## CHARACTER_REACH (m) of the rock's box.
+const CHARACTER_KICK := 0.05
+const TOUCH_MARGIN := 0.05
+const CHARACTER_REACH := 1.2
+## A rock carries a character along only if it was itself moving into it faster than this (m/s);
+## slower, it is the character leaning on it (see _limit_character_push()).
+const PLOW_SPEED := 0.5
 
 ## Average size (m) of its bounding box.
 var size := 1.0
@@ -42,6 +80,18 @@ var _off_ground_time := INF
 var _knock_cooldown := 0.0
 ## The strongest knock of the last step, sent on the next frame (empty when none).
 var _pending_knock: Dictionary = {}
+## Settled into the ground (see SEAT_TIME), and how it lay then; how long it has lain still so far.
+var _seated := false
+var _seat := Transform3D.IDENTITY
+var _still_time := 0.0
+## Its velocity and spin as it was left for the next physics step (_integrate_forces() runs right
+## after a step), and its velocity as it went into the last one.
+var _last_velocity := Vector3.ZERO
+var _last_spin := Vector3.ZERO
+var _step_velocity := Vector3.ZERO
+
+static var _rock_material: PhysicsMaterial
+static var _touch_query: PhysicsShapeQueryParameters3D
 
 
 func _init() -> void:
@@ -51,6 +101,13 @@ func _init() -> void:
 	# Some chunks of earth (lumps, pieces that broke off) have a rounded underside: damp their
 	# spin so they settle instead of rocking for seconds after landing.
 	angular_damp = 1.8
+	physics_material_override = _heavy_material()
+	# Lying on the ground takes several contacts already: report enough to also see what else
+	# touches it (a character leaning on it, a rock knocking into it).
+	max_contacts_reported = CONTACTS_REPORTED
+	# Before the characters move: a rock that ran into one pushes it on this frame (see
+	# _plow_through_characters()).
+	process_physics_priority = -1
 	# Rocks are part of the battlefield: they never vanish on their own. When there are too
 	# many, World puts the oldest resting one back into the ground.
 	rest_lifetime = INF
@@ -106,10 +163,13 @@ static func knock_strength(momentum: float) -> float:
 
 
 func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
+	_step_velocity = _last_velocity
+	_limit_character_push(state)
 	super(state)
 	_off_ground_time += state.step
 	_knock_cooldown -= state.step
 	var touching: Dictionary[int, bool] = {}
+	var lying_on := false
 	for i in state.get_contact_count():
 		var id := state.get_contact_collider_id(i)
 		var other := instance_from_id(id) as CollisionObject3D
@@ -119,6 +179,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		var ground := other_rock == null and other.collision_layer & GROUND_LAYERS != 0
 		if ground or (other_rock != null and other_rock.is_on_ground()):
 			_off_ground_time = 0.0
+			lying_on = true
 		if touching.has(id):
 			continue
 		touching[id] = true
@@ -128,10 +189,151 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 			continue # Both rocks of a pair may see the contact: the striking one sends the knock.
 		_consider_knock(state, i, other_rock, ground)
 	_touching = touching
+	_update_seat(state, lying_on and holder == null)
+	if lying_on and holder == null:
+		_resist_rolling(state)
+	_last_velocity = state.linear_velocity
+	_last_spin = state.angular_velocity
+
+
+## Takes back what a character did to the rock in the last step beyond the push a person has
+## (GameCharacter.PUSH_FORCE). To the physics engine a moving character is infinitely heavy: in
+## the rare step where one touches a rock despite keeping its distance (see
+## GameCharacter._keep_out_of_contacts()), the rock would be shoved or spun whatever its weight.
+## A rock moving fast is left alone: it is the one striking (see PhysicalObject), and so is a rock
+## given a blow meant to move it (shove()).
+func _limit_character_push(state: PhysicsDirectBodyState3D) -> void:
+	if holder != null or _shoved or _last_velocity.length_squared() > LOOSE_SPEED * LOOSE_SPEED:
+		return
+	var push := GameCharacter.PUSH_FORCE * state.step / maxf(mass, 0.1)
+	var gained := state.linear_velocity - _last_velocity
+	gained.y = maxf(gained.y, 0.0) # Down is gravity.
+	var excess := gained - gained.limit_length(push)
+	var spun := state.angular_velocity - _last_spin
+	var excess_spin := spun - spun.limit_length(push / maxf(get_radius(), 0.1))
+	if excess.length_squared() < CHARACTER_KICK * CHARACTER_KICK and excess_spin.length_squared() < CHARACTER_KICK * CHARACTER_KICK:
+		return # Nothing a character could have done (a rock settling, small knocks).
+	# Lying on the ground, the rock reports only the ground's many contacts: look around it.
+	if not _character_against(state):
+		return
+	# The step just taken moved and turned the rock with the velocities it ended with: take back
+	# the excess motion too, not just the velocities.
+	var corrected := state.transform
+	corrected.origin -= excess * state.step
+	var turn := excess_spin.length() * state.step
+	if turn > 1e-6:
+		corrected.basis = Basis(excess_spin / excess_spin.length(), -turn) * corrected.basis
+	state.transform = corrected
+	state.linear_velocity -= excess
+	state.angular_velocity -= excess_spin
+
+
+## To the physics engine a character is infinitely heavy, so a rock flying or rolling into one
+## stopped dead against it, as against a wall (a 3 t rock lost half its speed on an 80 kg dummy).
+## After each physics step, before the characters move, the rock reads the blow each character it
+## ran into gave it, and turns that into the collision of two real bodies: against a body of the
+## character's mass the rock would only have lost the share M / (m + M) of it, so it gets the rest
+## back, and the character takes the push the rock gave it (less what a hit's knockback already
+## gave it). Both end up moving together: a heavy rock keeps going and carries the character along,
+## a light one is stopped. A character it falls on is pushed out from under it.
+func _plow_through_characters() -> void:
+	if sleeping or _step_velocity.length_squared() < PLOW_SPEED * PLOW_SPEED:
+		return # Lying still: nothing to plow with (a character leaning on it is _limit_character_push()).
+	var state := PhysicsServer3D.body_get_direct_state(get_rid())
+	if state == null:
+		return
+	var blows: Dictionary[GameCharacter, Vector3] = {}
+	var levers: Dictionary[GameCharacter, Vector3] = {}
+	var center := state.transform.origin + state.center_of_mass
+	for i in state.get_contact_count():
+		var character := instance_from_id(state.get_contact_collider_id(i)) as GameCharacter
+		if character == null:
+			continue
+		var impulse := state.get_contact_impulse(i)
+		blows[character] = blows.get(character, Vector3.ZERO) + impulse
+		levers[character] = levers.get(character, Vector3.ZERO) + (state.get_contact_local_position(i) - center).cross(impulse)
+	var plowed := false
+	for character: GameCharacter in blows:
+		var blow: Vector3 = blows[character]
+		if blow.length_squared() < 1e-4:
+			continue
+		var into := -blow.normalized() # The way the rock pressed on the character.
+		var was := _step_velocity.dot(into)
+		if was < PLOW_SPEED:
+			continue # The rock wasn't moving into it: the character ran into the rock.
+		plowed = true
+		var share := 1.0 / (mass + character.mass)
+		var velocity := linear_velocity - blow * share
+		# Split by mass alone, a spinning rock could get back more than it had: never faster than
+		# it was going.
+		velocity -= into * maxf(velocity.dot(into) - was, 0.0)
+		linear_velocity = velocity
+		angular_velocity -= state.inverse_inertia_tensor * levers[character] * (mass * share)
+		# The character takes the push the rock gave it (the share of the blow a body of its mass
+		# takes: no more momentum than the rock lost), up to moving on with the rock. A hit's
+		# knockback already gave it some: only what goes beyond is added.
+		var pushed := blow.length() * share * character.mass
+		var id := character.get_instance_id()
+		if _hit_knockbacks.has(id):
+			var knocked := minf(_hit_knockbacks[id], pushed)
+			_hit_knockbacks[id] -= knocked
+			pushed -= knocked
+		var along := velocity.dot(into)
+		var away := into
+		if away.y < 0.0 and character.is_on_floor():
+			away.y = 0.0 # The ground holds it up: it is pushed aside.
+			if away.length_squared() < 0.09:
+				away = character.get_center() - center
+				away.y = 0.0
+				if away.length_squared() < 0.0001:
+					away = Vector3(_step_velocity.x, 0.0, _step_velocity.z)
+				if away.length_squared() < 0.0001:
+					away = -character.get_facing_direction()
+		away = away.normalized()
+		var gain := minf(along - character.velocity.dot(away), pushed / character.mass)
+		if gain > 0.05:
+			character.apply_push(away * gain, mass * along)
+	if plowed:
+		# What goes into the next step (see _integrate_forces()).
+		_last_velocity = linear_velocity
+		_last_spin = angular_velocity
+
+
+## Lying on the ground or on rocks: rolling slows by a fixed amount each step (so a small push
+## never starts it, and a settled rock takes a strong one) and dies away quicker. Sliding is left
+## to the friction.
+func _resist_rolling(state: PhysicsDirectBodyState3D) -> void:
+	var resistance := SEATED_ROLL_RESISTANCE if _seated else ROLL_RESISTANCE
+	var spin := state.angular_velocity
+	var slowed := maxf(spin.length() - resistance * get_free_gravity() / maxf(get_radius(), 0.1) * state.step, 0.0)
+	state.angular_velocity = spin.limit_length(slowed) * exp(-ROLL_DAMP * state.step)
+
+
+## True if it has settled into the ground (see SEAT_TIME).
+func is_seated() -> bool:
+	return _seated
+
+
+## Settles the rock once it has lain still long enough, and knocks it loose when it is lifted,
+## tipped, moved away or sent flying.
+func _update_seat(state: PhysicsDirectBodyState3D, lying: bool) -> void:
+	var still := lying and state.linear_velocity.length_squared() < 0.0225 and state.angular_velocity.length_squared() < 0.09
+	_still_time = _still_time + state.step if still else 0.0
+	if _seated:
+		var tilt := _seat.basis.get_rotation_quaternion().angle_to(state.transform.basis.get_rotation_quaternion())
+		var shift := _seat.origin.distance_to(state.transform.origin)
+		var supported := holder == null and _off_ground_time < GROUND_MEMORY
+		if not supported or tilt > SEAT_TILT or shift > SEAT_SHIFT * size or state.linear_velocity.length() > LOOSE_SPEED:
+			_seated = false
+	elif _still_time >= SEAT_TIME:
+		_seated = true
+		_seat = state.transform
 
 
 func _physics_process(delta: float) -> void:
 	super(delta)
+	if is_inside_tree() and not freeze and not is_dissolving():
+		_plow_through_characters()
 	if not _pending_knock.is_empty() and _world != null and not is_dissolving():
 		var at: Vector3 = _pending_knock["at"]
 		_pending_knock.erase("at")
@@ -184,11 +386,42 @@ func _consider_knock(state: PhysicsDirectBodyState3D, index: int, other_rock: Ro
 	}
 
 
-## Box around the rock in the world, as it is turned now.
-func get_world_bounds() -> AABB:
+## Box around the rock in the world, as it is turned now (or placed at `at`).
+func get_world_bounds(at: Transform3D = global_transform) -> AABB:
 	if _mesh_instance == null or _mesh_instance.mesh == null:
-		return AABB(global_position - Vector3.ONE * get_radius(), Vector3.ONE * size)
-	return global_transform * _mesh_instance.mesh.get_aabb()
+		return AABB(at.origin - Vector3.ONE * get_radius(), Vector3.ONE * size)
+	return at * _mesh_instance.mesh.get_aabb()
+
+
+## True if a character is pressed against the rock, and no rock that is held or moving fast is
+## (a rock knocking into it moves it for real).
+func _character_against(state: PhysicsDirectBodyState3D) -> bool:
+	if _world == null or _collision == null:
+		return false
+	var around := get_world_bounds(state.transform).grow(CHARACTER_REACH)
+	var near := false
+	for child in _world.characters.get_children():
+		var character := child as GameCharacter
+		if character != null and around.has_point(character.get_center()):
+			near = true
+			break
+	if not near:
+		return false
+	if _touch_query == null:
+		_touch_query = PhysicsShapeQueryParameters3D.new()
+		_touch_query.collision_mask = PhysicsLayers.CHARACTERS | PhysicsLayers.OBJECTS
+		_touch_query.margin = TOUCH_MARGIN
+	_touch_query.shape = _collision.shape
+	_touch_query.transform = state.transform * _collision.transform
+	_touch_query.exclude = [get_rid()]
+	var leaning := false
+	for found in state.get_space_state().intersect_shape(_touch_query, 8):
+		var other: Object = found["collider"]
+		if other is CharacterBody3D:
+			leaning = true
+		elif other is PhysicalObject and ((other as PhysicalObject).holder != null or (other as PhysicalObject).get_recent_speed() > LOOSE_SPEED):
+			return false
+	return leaning
 
 
 ## True if it is terrain matter lying free, which could settle back into the ground.
@@ -208,3 +441,12 @@ func _add_collision(shape: Shape3D) -> void:
 	_collision = CollisionShape3D.new()
 	_collision.shape = shape
 	add_child(_collision)
+
+
+static func _heavy_material() -> PhysicsMaterial:
+	if _rock_material == null:
+		_rock_material = PhysicsMaterial.new()
+		_rock_material.friction = FRICTION
+		_rock_material.rough = true
+		_rock_material.bounce = BOUNCE
+	return _rock_material

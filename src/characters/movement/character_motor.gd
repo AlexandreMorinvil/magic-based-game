@@ -686,7 +686,9 @@ func _find_wall(direction: Vector3, reach: float, offset := Vector3.ZERO) -> Dic
 ## ("top") and how high it is ("height"). Empty otherwise.
 func _find_ledge(into: Vector3, wall_distance: float, reach: float) -> Dictionary:
 	var space := body.get_world_3d().direct_space_state
-	var feet := body.global_position
+	# The body keeps a small gap from the ground (GameCharacter._keep_out_of_contacts()): measure
+	# from the ground it stands on.
+	var feet := body.global_position + Vector3.DOWN * body.safe_margin
 	var above := feet + Vector3.UP * (reach + 0.15)
 	_ray.collision_mask = CLIMB_MASK | PhysicsLayers.BOUNDARY
 	# Nothing over the head on the way up...
@@ -966,7 +968,6 @@ func _shockwave(power: float, radius: float) -> void:
 			character.receive_hit(hit)
 		elif object.holder == null and not object.freeze:
 			var speed := (data.slam_object_speed + data.slam_object_speed_gain * power) * falloff
-			object.sleeping = false
-			object.apply_central_impulse(push * minf(object.mass * speed, data.slam_object_impulse * power))
+			object.shove(push * minf(object.mass * speed, data.slam_object_impulse * power))
 
 #endregion
