@@ -29,7 +29,9 @@ extends Node3D
 ## a tunnel's ceiling), and a waterfall is a steep slope of water rather than a falling sheet.
 ##
 ## Water taken out of it (by water magic, later) becomes a WaterBlob that carries its volume and
-## gives it back when it splashes down: see take() and add(). Presentation (WaterSurface, Vfx)
+## gives it back when it splashes down: see take() and add(). Water lying in a hollow of matter
+## that is lifted out of the terrain (a stone tank cut free) goes with it, held in the rock (see
+## WaterPocket, take_resting_on()). Presentation (WaterSurface, Vfx)
 ## reads the field and its signals; it never changes it.
 
 ## The water changed in these tiles (indices) since they were last drawn: they must be redrawn.
@@ -534,6 +536,76 @@ func add(at: Vector3, volume: float, radius: float) -> void:
 		depth[c] += volume * weights[k] / total_weight / _area
 		_wake_cell(c)
 	_total += volume
+
+
+## Volume of water (m³) lying on `matter` (a grid in world space): in the columns over it whose
+## water rests on a solid part of it. For matter just taken out of the terrain (a stone tank cut
+## free), before the water reads the ground again on its next step: until then the water still
+## lies where it lay.
+func volume_resting_on(matter: VoxelGrid) -> float:
+	var sum := 0.0
+	for c in _columns_on(matter):
+		sum += depth[c]
+	return sum * _area
+
+
+## Takes up to `limit` m³ of the water lying on `matter` (see volume_resting_on()), the same share
+## from each column. Returns the volume taken.
+func take_resting_on(matter: VoxelGrid, limit: float) -> float:
+	var cells := _columns_on(matter)
+	var lying := 0.0
+	for c in cells:
+		lying += depth[c]
+	lying *= _area
+	if lying <= 0.0 or limit <= 0.0:
+		return 0.0
+	var share := minf(limit / lying, 1.0)
+	var taken := 0.0
+	for c in cells:
+		var amount := float(depth[c]) * share
+		depth[c] -= amount
+		taken += amount * _area
+		_wake_cell(c)
+	_total -= taken
+	return taken
+
+
+## Adds `volumes[k]` m³ of water to the column under `points[k]`, each to that column alone (water
+## left in a hollow of the ground, where a rock holding it settled into it).
+func add_to_columns(points: PackedVector3Array, volumes: PackedFloat32Array) -> void:
+	if terrain == null:
+		return
+	for k in points.size():
+		if volumes[k] <= 0.0:
+			continue
+		var c := cell_of(points[k])
+		if c < 0:
+			c = _nearest_cell(points[k])
+		_ensure_ready(c)
+		depth[c] += volumes[k] / _area
+		_total += volumes[k]
+		_wake_cell(c)
+
+
+## The wet columns over `matter` whose water rests on a solid part of it.
+func _columns_on(matter: VoxelGrid) -> PackedInt32Array:
+	var result := PackedInt32Array()
+	if terrain == null or matter == null:
+		return result
+	var box := matter.get_bounds()
+	var first_x := maxi(ceili((box.position.x - origin.x) / cell_size), 1)
+	var first_z := maxi(ceili((box.position.z - origin.y) / cell_size), 1)
+	var last_x := mini(floori((box.end.x - origin.x) / cell_size), size.x - 2)
+	var last_z := mini(floori((box.end.z - origin.y) / cell_size), size.y - 2)
+	for z in range(first_z, last_z + 1):
+		for x in range(first_x, last_x + 1):
+			var c := z * size.x + x
+			if depth[c] <= WET:
+				continue
+			var under := Vector3(origin.x + x * cell_size, ground[c] - matter.spacing * 0.4, origin.y + z * cell_size)
+			if matter.sample(under) > 0.0:
+				result.append(c)
+	return result
 
 
 ## The columns of the area within `radius` of (x, z) of `at` (their ground read from the terrain).

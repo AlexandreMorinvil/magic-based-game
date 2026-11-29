@@ -619,6 +619,7 @@ class _SnapJob extends _Job:
 		rock.position = piece.center
 		world.spawn(rock, rock.kind)
 		rock.reset_physics_interpolation()
+		world.lift_water_with(rock)
 		var push := sqrt(2.0 * rock.mass * impact.energy * Breakage.SNAP_PUSH)
 		rock.apply_impulse(impact.direction * push, impact.position - rock.global_position)
 		world.emit_effect(&"terrain_broke_off", Vector3(outcrop.center.x, outcrop.cut_height, outcrop.center.z), {"radius": maxf(outcrop.footprint.x, outcrop.footprint.y) * 0.5, "mass": piece.mass})
@@ -668,7 +669,7 @@ func _swap(job: _FractureJob) -> void:
 	for k in plan.count():
 		var fragment := job.fragments[k]
 		fragment.volume = parent.volume * plan.volumes[k] / maxf(total_volume, 1e-9)
-		fragment.mass = rock.mass * plan.masses[k] / maxf(total_mass, 1e-9)
+		fragment.mass = rock.get_matter_mass() * plan.masses[k] / maxf(total_mass, 1e-9) # Its water splashes out.
 		if not job.built[k]:
 			lost_volume += fragment.volume
 			lost_mass += fragment.mass

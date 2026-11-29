@@ -7,7 +7,8 @@ extends Node3D
 ## Matter is kept, not deleted: pieces of terrain that break off become rocks, and when there
 ## are too many rocks the oldest one lying still settles back into the ground where it lies.
 ## Water is kept too: a mass of water out of its pond (a WaterBlob) splashes back into the water
-## lying on the terrain rather than vanishing.
+## lying on the terrain rather than vanishing, and water lying in a hollow of matter lifted out of
+## the terrain goes with the rock (lift_water_with(), WaterPocket).
 
 signal reset_performed
 ## Something happened that effects or sound may want to show, e.g. &"impact" or
@@ -113,6 +114,11 @@ func reset_arena() -> void:
 		var character := child as GameCharacter
 		if character != null:
 			character.reset_to_spawn()
+	# The water held in rocks is put back where it was with the rest of the water.
+	for child in spawned.get_children():
+		var rock := child as Rock
+		if rock != null and rock.water_pocket != null:
+			rock.water_pocket.discard()
 	arena.reset()
 	for child in spawned.get_children():
 		spawned.remove_child(child)
@@ -126,15 +132,36 @@ func get_spawned_count() -> int:
 	return spawned.get_child_count()
 
 
-## All the water in the arena (m³): what lies on the terrain and every mass of it out of its pond.
-## It only changes when water is added from outside the arena (nothing does, yet).
+## All the water in the arena (m³): what lies on the terrain, every mass of it out of its pond and
+## what rocks hold in their hollows. It only changes when water is added from outside the arena
+## (nothing does, yet).
 func total_water_volume() -> float:
 	var total := water.total_volume() if water != null else 0.0
 	for child in spawned.get_children():
+		if child.is_queued_for_deletion():
+			continue
 		var blob := child as WaterBlob
-		if blob != null and not blob.is_queued_for_deletion():
+		if blob != null:
 			total += blob.volume
+		var rock := child as Rock
+		if rock != null:
+			total += rock.get_held_water()
 	return total
+
+
+## A rock just made of matter taken out of the terrain (cut free, pulled out, broken off), placed
+## where that matter was: the water lying in a hollow of it (a stone tank's water) goes with it.
+## Call right after spawning it.
+func lift_water_with(rock: Rock) -> void:
+	if water == null or rock == null or rock.piece == null:
+		return
+	var lying := water.volume_resting_on(rock.piece.grid)
+	if lying < WaterPocket.EMPTY:
+		return
+	var pocket := WaterPocket.attach(rock)
+	if pocket == null:
+		return # No hollow: the water stays, and falls where the matter was.
+	pocket.fill(water.take_resting_on(rock.piece.grid, pocket.room_for(lying)))
 
 
 ## Number of live objects of a kind (as counted for OBJECT_LIMITS).
@@ -156,6 +183,8 @@ func settle_rock(rock: Rock) -> bool:
 			return false # Never bury a character.
 	if not terrain.deposit(rock.piece, rock.global_transform):
 		return false
+	if rock.water_pocket != null:
+		rock.water_pocket.pour_into_ground() # Its water stays in the hollow it leaves in the ground.
 	_settle_frame = Engine.get_physics_frames()
 	emit_effect(&"rock_settled", rock.global_position, {"radius": rock.get_radius()})
 	rock.queue_free()
@@ -235,6 +264,7 @@ func _on_terrain_piece_detached(piece: TerrainPiece) -> void:
 	rock.position = piece.center
 	spawn(rock, rock.kind)
 	rock.reset_physics_interpolation()
+	lift_water_with(rock)
 	emit_effect(&"terrain_broke_off", piece.center, {"radius": rock.get_radius(), "mass": piece.mass})
 
 

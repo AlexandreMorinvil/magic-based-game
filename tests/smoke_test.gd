@@ -18,7 +18,8 @@ extends SceneTree
 ## keeps the ground's matter, less in stone, a blast), and the water (ponds at rest costing
 ## nothing, water pouring into a trench dug from the pond and out of the cistern down its channel,
 ## rocks splashing in, sinking slowly and pushing the water aside, wading and swimming, a mass of
-## water taken out and splashing back, earth pulled out of the pond's bed, and every drop kept).
+## water taken out and splashing back, the cistern lifted with its water in it and pouring it out
+## when tipped, earth pulled out of the pond's bed, and every drop kept).
 ## Prints one PASS/FAIL line per check.
 ##
 ## Run from the project folder (exit code 0 = all checks passed):
@@ -83,7 +84,7 @@ func _run() -> void:
 		_test_mastery_limits, _test_settling, _test_rock_knocks, _test_heavy_rocks, _test_heavy_rocks_plow,
 		_test_rock_breaking, _test_craters, _test_snapping, _test_limits_and_reset,
 		_test_water_at_rest, _test_water_digging, _test_water_cistern, _test_water_bodies,
-		_test_wading_and_swimming, _test_water_blob, _test_water_bed_extraction, _test_water_reset,
+		_test_wading_and_swimming, _test_water_blob, _test_water_carried, _test_water_bed_extraction, _test_water_reset,
 		_test_hud_and_pause,
 	]
 	for test in tests:
@@ -2026,6 +2027,103 @@ func _test_water_blob() -> void:
 	var gone := not is_instance_valid(blob) or blob.is_splashed()
 	_check("thrown down, it splashes where it lands and leaves a puddle", gone and water.depth_at(land) > 0.004, "splashed %s, puddle %.4f m" % [gone, water.depth_at(land)])
 	_check("no water is lost or made on the way", absf(main.world.total_water_volume() - before) < 1e-6 and absf(water.measure_volume() - before) < 1e-6, "%.6f -> %.6f m³" % [before, water.measure_volume()])
+
+
+## The stone cistern cut free takes its water with it. Lifted level, the water stays in it; tipped
+## past its rim, it pours out over the lowest point of the rim; upside down, it empties. Water
+## poured into it stays there, and put back into the ground it leaves its water in the hollow.
+## Not a drop is lost.
+func _test_water_carried() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	var world: World = main.world
+	var water: WaterField = world.water
+	var total := world.total_water_volume()
+	var half := Arena.CISTERN_HALF
+	var tank_box := AABB(Vector3(Arena.CISTERN_CENTER.x - half, -1.0, Arena.CISTERN_CENTER.y - half), Vector3(half * 2.0, 4.0, half * 2.0))
+	var in_tank := water.volume_in(tank_box)
+	var wall_top := Vector3(Arena.CISTERN_CENTER.x - half + Arena.CISTERN_WALL * 0.5, Arena.CISTERN_TOP, Arena.CISTERN_CENTER.y)
+	var outcrop := terrain.find_outcrop(wall_top, Vector3.UP)
+	_check("the cistern can be cut free whole", outcrop != null and outcrop.cut_height < Arena.CISTERN_FLOOR, "outcrop %s" % outcrop)
+	if outcrop == null:
+		return
+	var piece := terrain.sever(outcrop)
+	var tank := Rock.new()
+	tank.build_from_piece(piece)
+	tank.position = piece.center
+	world.spawn(tank, tank.kind)
+	tank.reset_physics_interpolation()
+	var started := Time.get_ticks_usec()
+	world.lift_water_with(tank)
+	var lift_ms := (Time.get_ticks_usec() - started) / 1000.0
+	var held := tank.get_held_water()
+	_check("cut free, the cistern takes its water with it", tank.water_pocket != null and held > in_tank * 0.97 and absf(world.total_water_volume() - total) < 1e-4, "holds %.3f of the %.3f m³ in it, found in %.1f ms" % [held, in_tank, lift_ms])
+	if tank.water_pocket == null:
+		return
+	var matter := tank.get_matter_mass()
+	# Raised 3 m as magic raises it, then carried level.
+	tank.freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
+	tank.freeze = true
+	var start := tank.global_transform
+	for i in 90:
+		tank.global_position = start.origin + Vector3.UP * 3.0 * smoothstep(0.0, 1.0, float(i + 1) / 90.0)
+		await physics_frame
+	await _frames(30)
+	var surface := tank.water_pocket.surface_height()
+	var left := water.depth_at(_cistern_point())
+	_check("lifted, the water goes up in it and none is left behind or spilt", absf(tank.get_held_water() - held) < 1e-4 and world.count_objects(&"water") == 0 and absf(surface - (Arena.CISTERN_LEVEL + 3.0)) < 0.12 and left < 0.02, "holds %.3f m³, surface at %.2f m, %.3f m left on the ground" % [tank.get_held_water(), surface, left])
+	_check("the water it holds adds to its weight", absf(tank.mass - (matter + held * WaterField.DENSITY)) < 1.0, "%.0f kg of stone, %.0f kg in all" % [matter, tank.mass])
+	await _teleport(Vector3(Arena.CISTERN_CENTER.x + 6.0, 0.0, Arena.CISTERN_CENTER.y + 5.0), atan2(-6.0, -5.0) + PI)
+	await _shot("29_cistern_lifted.png")
+	# Tipped a little (less than it takes for the water to reach the rim), then further.
+	var middle := start.origin + Vector3.UP * 3.0
+	for i in 30:
+		tank.global_transform = Transform3D(Basis(Vector3.BACK, deg_to_rad(6.0) * float(i + 1) / 30.0), middle)
+		await physics_frame
+	await _frames(20)
+	_check("tipped a little, it still holds all its water", absf(tank.get_held_water() - held) < 1e-4 and world.count_objects(&"water") == 0, "holds %.3f m³" % tank.get_held_water())
+	var blobs := 0
+	for i in 40:
+		tank.global_transform = Transform3D(Basis(Vector3.BACK, deg_to_rad(6.0 + 29.0 * float(i + 1) / 40.0)), middle)
+		await physics_frame
+		blobs = maxi(blobs, world.count_objects(&"water"))
+	await _frames(10)
+	await _shot("30_cistern_pouring.png")
+	var tipped := tank.get_held_water()
+	var pour := Vector3.INF
+	for child in world.spawned.get_children():
+		if child is WaterBlob and not (child as WaterBlob).is_splashed():
+			pour = (child as WaterBlob).global_position
+			break
+	# Turned about the z axis by a positive angle, its -x side goes down: it pours out there.
+	_check("tipped past its rim, the water pours out over its low side", tipped < held * 0.8 and tipped > held * 0.2 and blobs > 0 and pour.x < middle.x - 1.0, "holds %.3f of %.3f m³, %d masses of water, pouring from %s" % [tipped, held, blobs, pour])
+	_check("no water is lost pouring out", absf(world.total_water_volume() - total) < 1e-4, "%.6f -> %.6f m³" % [total, world.total_water_volume()])
+	for i in 30:
+		tank.global_transform = Transform3D(Basis(Vector3.BACK, deg_to_rad(35.0 + 145.0 * float(i + 1) / 30.0)), middle)
+		await physics_frame
+	await _frames(180)
+	_check("upside down, it empties", tank.get_held_water() < 0.01 and not tank.water_pocket.visible, "holds %.4f m³" % tank.get_held_water())
+	# Upright again, water poured into it stays there.
+	for i in 30:
+		tank.global_transform = Transform3D(Basis(Vector3.BACK, PI * (1.0 - float(i + 1) / 30.0)), middle)
+		await physics_frame
+	await _frames(60)
+	var blob := WaterBlob.create(water.take(_pond_point(0.0), 0.8, 0.4))
+	world.spawn(blob, blob.kind)
+	blob.global_position = middle + Vector3.UP * 2.5
+	blob.reset_physics_interpolation()
+	await _frames(60)
+	_check("water poured into it stays there", absf(tank.get_held_water() - 0.4) < 1e-4, "holds %.4f m³" % tank.get_held_water())
+	_check("still no water lost", absf(world.total_water_volume() - total) < 1e-4, "%.6f -> %.6f m³" % [total, world.total_water_volume()])
+	# Put back where it stood and settled into the ground, it leaves its water in the hollow there.
+	for i in 60:
+		tank.global_transform = Transform3D(Basis.IDENTITY, middle.lerp(start.origin, float(i + 1) / 60.0))
+		await physics_frame
+	await _frames(10)
+	var settled := world.settle_rock(tank)
+	await _frames(120)
+	var kept := water.volume_in(tank_box)
+	_check("settled back into the ground, its water stays in the hollow it leaves", settled and kept > 0.38 and absf(world.total_water_volume() - total) < 1e-4, "settled %s, %.3f m³ in the cistern, total %.6f -> %.6f m³" % [settled, kept, total, world.total_water_volume()])
 
 
 ## Earth magic aims through the water at the pond's bed; a chunk pulled out of it bursts out of the

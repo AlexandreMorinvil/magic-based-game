@@ -8,6 +8,7 @@ const STONE_SHADER := preload("res://assets/shaders/stone.gdshader")
 const HIGHLIGHT_SHADER := preload("res://assets/shaders/highlight.gdshader")
 const WATER_SHADER := preload("res://assets/shaders/water.gdshader")
 const WATER_BLOB_SHADER := preload("res://assets/shaders/water_blob.gdshader")
+const HELD_WATER_SHADER := preload("res://assets/shaders/held_water.gdshader")
 
 static var _cache := {}
 
@@ -40,6 +41,14 @@ static func water_blob() -> ShaderMaterial:
 		material.shader = WATER_BLOB_SHADER
 		_cache[&"water_blob"] = material
 	return _cache[&"water_blob"]
+
+
+## Water held in a hollow of a rock (WaterPocket). Not shared: each pocket sets its own level.
+static func held_water() -> ShaderMaterial:
+	var material := ShaderMaterial.new()
+	material.shader = HELD_WATER_SHADER
+	material.render_priority = -1 # Like the water lying on the terrain.
+	return material
 
 
 ## Procedural rocks that don't come from the terrain, and impact chips.

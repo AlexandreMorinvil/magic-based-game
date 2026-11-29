@@ -383,6 +383,12 @@ func _advance_dissolve(delta: float) -> void:
 		queue_free()
 
 
+## Doesn't touch `body` for `duration` seconds (water running out of a rock's hollow doesn't
+## splash on its rim).
+func pass_through(body: PhysicsBody3D, duration: float) -> void:
+	_ignore(body, duration)
+
+
 func _ignore(body: PhysicsBody3D, duration: float) -> void:
 	if _ignored_body != body:
 		_stop_ignoring()

@@ -5,7 +5,8 @@ extends PhysicalObject
 ## held, moved and thrown. Once it is free, as soon as it touches something (the ground, a wall, a
 ## character, a rock) or falls back into water, it splashes: its water goes back into the
 ## WaterField where it lands, making waves in a pond, a puddle on dry ground, or a trickle running
-## downhill into the nearest hole.
+## downhill into the nearest hole. Landing in a hollow of a rock, it stays there instead, as much
+## as fits (WaterPocket).
 ##
 ## Its water is never lost. World's object limit splashes the oldest blob rather than removing it
 ## (see dissolve()), and resetting the arena puts all the water back where it was.
@@ -24,6 +25,9 @@ static var _sphere: SphereMesh
 
 ## Water it carries (m³).
 var volume := 0.0
+## The rock whose hollow it ran out of, if it did: it doesn't fall back in (running down the
+## rock's side, it would seem to).
+var poured_from: Rock
 
 var _radius := 0.2
 var _mesh_instance: MeshInstance3D
@@ -126,6 +130,12 @@ func _on_body_entered(body: Node) -> void:
 		return
 	if body.has_method(&"receive_hit") and not _hit_cooldowns.has(body.get_instance_id()):
 		_strike(body)
+	# Falling into a hollow of a rock (a stone tank, a bowl), the water stays there, what fits.
+	var rock := body as Rock
+	if rock != null and rock != poured_from and volume > 0.0:
+		var pocket := WaterPocket.attach(rock)
+		if pocket != null:
+			volume -= pocket.catch_water(global_position, volume, _radius)
 	splash()
 
 

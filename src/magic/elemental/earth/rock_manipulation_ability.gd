@@ -394,6 +394,7 @@ func _sever() -> void:
 	freed.position = piece.center
 	world.spawn(freed, freed.kind)
 	freed.reset_physics_interpolation()
+	world.lift_water_with(freed) # A stone tank comes up with its water.
 	_end_strain(true)
 	var cut_center := Vector3(outcrop.center.x, outcrop.cut_height, outcrop.center.z)
 	world.emit_effect(&"rock_severed", cut_center, {
@@ -502,6 +503,7 @@ func _tear_out(point: Vector3, normal: Vector3) -> bool:
 	world.spawn(rock, rock.kind)
 	rock.begin_emerging()
 	rock.reset_physics_interpolation()
+	world.lift_water_with(rock)
 	_begin_rise(piece)
 	state = State.RISING
 	_tear_press = true

@@ -22,6 +22,11 @@ extends PhysicalObject
 ## rock striking: a rock lying still may be asleep), which decides what the blow does to each of
 ## the two: nothing, a crack, a dent, a split or a shatter, and a crater in the ground. Each rock
 ## has its own hidden flaws (`flaw`), and the cracks of earlier blows weaken it (`wear`).
+##
+## Rocks hold water. Matter lifted out of the terrain with water lying in a hollow of it (the stone
+## cistern) takes the water along, and water poured into a hollow stays there: a WaterPocket child
+## (`water_pocket`) keeps it in, pours it out over the rim when the rock is tipped, and adds its
+## weight to the rock's.
 
 ## Masses (kg) at the two ends of the range earth magic works with: a small chunk, and about the
 ## heaviest piece of the arena it can lift whole (the platform).
@@ -81,6 +86,8 @@ var piece: TerrainPiece
 var flaw := 1.0
 ## How cracked it is from earlier blows, 0 to Breakage.MAX_WEAR: it is that much weaker.
 var wear := 0.0
+## Water held in a hollow of it (null when it holds none and never did): see WaterPocket.
+var water_pocket: WaterPocket
 
 var _mesh_instance: MeshInstance3D
 var _collision: CollisionShape3D
@@ -107,6 +114,10 @@ var _pending_blow: Dictionary = {}
 ## being broken (it is about to be replaced by its fragments).
 var _break_cooldown := 0.0
 var _breaking := false
+## Mass of its matter alone (kg; -1 until it holds water, which adds to its mass), and whether its
+## matter was found to have no hollow that could hold water (see WaterPocket.attach()).
+var _matter_mass := -1.0
+var _no_hollow := false
 
 static var _rock_material: PhysicsMaterial
 static var _touch_query: PhysicsShapeQueryParameters3D
@@ -213,6 +224,35 @@ func reshape() -> void:
 	shape.points = piece.hull
 	_collision.shape = shape
 	size = (piece.dimensions.x + piece.dimensions.y + piece.dimensions.z) / 3.0
+	_no_hollow = false
+	if water_pocket != null:
+		water_pocket.rebuild() # The dent may have changed its hollow.
+
+
+## Mass (kg) of the rock's matter, without the water it holds.
+func get_matter_mass() -> float:
+	return _matter_mass if _matter_mass >= 0.0 else mass
+
+
+## Water it holds weighs `water_mass` kg: the rock weighs its matter plus that.
+func set_held_water_mass(water_mass: float) -> void:
+	if _matter_mass < 0.0:
+		_matter_mass = mass
+	mass = maxf(_matter_mass + water_mass, 0.5)
+
+
+## Volume of water (m³) it holds in a hollow.
+func get_held_water() -> float:
+	return water_pocket.held_volume() if water_pocket != null else 0.0
+
+
+## True if its matter was found to have no hollow that could hold water.
+func has_no_hollow() -> bool:
+	return _no_hollow
+
+
+func mark_no_hollow() -> void:
+	_no_hollow = true
 
 
 ## How heavy rock of `mass` kg is on the scale earth magic works with, from 0 (a small chunk) to
