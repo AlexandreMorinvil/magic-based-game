@@ -3,7 +3,7 @@ extends Node3D
 ## Lightweight placeholder effects: a dry blast of dust and chips when a chunk is torn out or a
 ## rock is cut free, dust trickling from the cut while it is being cut (or from under a heavy rock
 ## being lifted), a burst when matter breaks off, dust and chips on impacts (bigger for harder
-## hits), splashes of water (rocks and characters falling in or bursting out, masses of water
+## hits; a ring of dust where a heavy rock knocks the ground), splashes of water (rocks and characters falling in or bursting out, masses of water
 ## landing), the dust of a character's moves (a dash, a jump in the air, a kick off a wall, a
 ## hard landing, the ring thrown out by a slam) and floating texts (damage numbers, a dodge).
 ## Under water there is no dust.
@@ -60,6 +60,8 @@ func _on_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
 			_trickle(details.get("source", 0), details.get("cut", at), details.get("footprint", Vector2.ONE * 0.8), details.get("mass", 500.0))
 		&"strain_ended":
 			_stop_trickle(details.get("source", 0))
+		&"impact" when details.has("ground"):
+			_knock(at, details)
 		&"impact":
 			var momentum: float = details.get("momentum", 0.0)
 			var strength := clampf(momentum / 1500.0, 0.0, 1.0)
@@ -98,6 +100,23 @@ func _on_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
 			_chips(at, int(8 + power * 22.0), 5.0 + power * 6.0)
 		&"dodged":
 			_float_text(details.get("at", at + Vector3.UP * 1.2), "Dodge", Color(0.65, 0.9, 1.0), 40)
+
+
+## A rock knocking the ground or another rock (see Rock). On the ground: dust thrown up where it
+## hit, a ring of dust running out along the ground for a heavy knock, and chips for a hard one.
+## Rocks meeting in the air: a few chips and a wisp of stone dust.
+func _knock(at: Vector3, details: Dictionary) -> void:
+	var strength: float = details.get("strength", 0.0)
+	var speed: float = details.get("speed", 0.0)
+	if details.get("ground", false):
+		if strength > 0.2 or speed > 4.0:
+			_dust_burst(at, int(4 + strength * 16.0), 0.3 + strength * 1.1, 1.2 + strength * 3.0, 0.9 + strength * 0.6)
+		if strength > 0.45:
+			_skirt(at, int(10 + strength * 24.0), 0.5 + strength * 1.1, 3.0 + strength * 7.0, 0.8 + strength * 0.5)
+	elif speed > 3.0:
+		_dust_burst(at, 3, 0.25 + strength * 0.4, 1.0, 0.5)
+	if speed > 4.0 and strength > 0.25:
+		_chips(at, int(2 + strength * 10.0), 2.5 + strength * 4.0)
 
 
 ## Water thrown up where something hit the water or burst out of it, or where a mass of water

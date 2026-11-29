@@ -8,6 +8,10 @@ extends Node3D
 ##   heavy rock is being lifted, louder and higher as the effort builds;
 ## - splashes: a small plop and hiss for a chunk or a mass of water, a deep heavy one for a big
 ##   rock or a character falling in;
+## - rocks knocking: a dull thud where a rock lands on the ground or on a rock lying on it, deep
+##   with a rumble of the ground for heavy rocks and gravel scattering for hard knocks; a hard,
+##   short clack of stone on stone where rocks meet (alone when they meet in the air), lower for
+##   heavier rocks; gentle touches are quiet;
 ## - a character's moves: a whoosh for a dash (higher for a jump in the air or off a wall, lower
 ##   for the start of a slam), a boom where a slam lands, a thud for a hard landing.
 ## Like Vfx, it only listens to the World's presentation events: removing this node changes
@@ -15,7 +19,7 @@ extends Node3D
 
 const MIX_RATE := 22050
 ## Sounds that can play at once.
-const VOICES := 6
+const VOICES := 10
 
 var _light_boom: AudioStreamWAV
 var _heavy_boom: AudioStreamWAV
@@ -23,6 +27,9 @@ var _rumble: AudioStreamWAV
 var _small_splash: AudioStreamWAV
 var _big_splash: AudioStreamWAV
 var _whoosh: AudioStreamWAV
+var _light_thud: AudioStreamWAV
+var _heavy_thud: AudioStreamWAV
+var _clack: AudioStreamWAV
 var _voices: Array[AudioStreamPlayer3D] = []
 var _next_voice := 0
 var _rumble_voice: AudioStreamPlayer3D
@@ -42,6 +49,9 @@ func _ready() -> void:
 	_small_splash = _make_splash(0.55, 520.0, 0.35, 3)
 	_big_splash = _make_splash(1.1, 260.0, 1.0, 5)
 	_whoosh = _make_whoosh(0.26)
+	_light_thud = _make_thud(140.0, 62.0, 0.06, 0.12, 0.5, 0.45)
+	_heavy_thud = _make_thud(85.0, 33.0, 0.22, 0.55, 1.0, 1.6)
+	_clack = _make_clack(0.3)
 	for i in VOICES:
 		var voice := AudioStreamPlayer3D.new()
 		voice.unit_size = 8.0
@@ -95,6 +105,9 @@ func _on_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
 				_play(_small_splash, at, lerpf(-12.0, -2.0, strength / 0.35), lerpf(1.25, 0.95, strength / 0.35))
 			else:
 				_play(_big_splash, at, lerpf(-4.0, 3.0, (strength - 0.35) / 0.65), lerpf(1.1, 0.8, (strength - 0.35) / 0.65))
+		&"impact":
+			if details.has("ground") and details.get("material", &"") != Surface.WATER:
+				_knock(at, details)
 		&"rock_extracted":
 			var heft := Rock.heft_of(details.get("mass", 50.0))
 			# The pitch scales both the pitch and the length: heavier is lower and longer.
@@ -121,6 +134,25 @@ func _on_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
 		&"strain_ended":
 			if details.get("source", 0) == _strain_source:
 				_strain_duration = 0.0
+
+
+## A rock knocking into the ground or another rock (see Rock): a thud on the ground, a clack of
+## stone on stone, both for a rock striking a rock that lies on the ground.
+func _knock(at: Vector3, details: Dictionary) -> void:
+	var strength: float = details.get("strength", 0.2)
+	# A rock set down gently barely sounds; one dropped or thrown sounds full.
+	var gentle := lerpf(-14.0, 0.0, clampf((float(details.get("speed", 3.0)) - Rock.MIN_KNOCK_SPEED) / 4.0, 0.0, 1.0))
+	if details.get("ground", false):
+		if strength < 0.45:
+			var t := strength / 0.45
+			_play(_light_thud, at, lerpf(-10.0, -1.0, t) + gentle, lerpf(1.25, 0.85, t))
+		else:
+			var t := (strength - 0.45) / 0.55
+			_play(_heavy_thud, at, lerpf(-1.0, 6.0, t) + gentle, lerpf(1.1, 0.6, t))
+		if details.get("stone", false):
+			_play(_clack, at, lerpf(-14.0, -4.0, strength) + gentle, lerpf(1.2, 0.55, strength))
+	else:
+		_play(_clack, at, lerpf(-9.0, 1.0, strength) + gentle, lerpf(1.35, 0.6, strength))
 
 
 func _stop_rumble() -> void:
@@ -172,6 +204,80 @@ static func _make_boom(start_hz: float, end_hz: float, body_decay: float, grit_d
 		if i > count - fade:
 			samples[i] *= float(count - i) / fade # No click at the end.
 	return _to_wav(samples, 0.9, false)
+
+
+## A dull thud of `seconds`: something heavy landing on the ground. A low thump whose pitch drops
+## from `start_hz` to `end_hz` (fading over `body_decay` s) with the soft smack of the contact, a
+## deep rumble of the ground fading over `rumble_decay` s, and gravel scattering (`gravel` 0..1).
+## No bright crack: it is a blow on the ground, not the ground breaking.
+static func _make_thud(start_hz: float, end_hz: float, body_decay: float, rumble_decay: float, gravel: float, seconds: float) -> AudioStreamWAV:
+	var count := int(seconds * MIX_RATE)
+	var samples := PackedFloat32Array()
+	samples.resize(count)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 41
+	var smack_k := 1.0 - exp(-TAU * 700.0 / MIX_RATE)
+	var deep_k := 1.0 - exp(-TAU * 110.0 / MIX_RATE)
+	var grain_k := 1.0 - exp(-TAU * 2600.0 / MIX_RATE)
+	var phase := 0.0
+	var smack := 0.0
+	var deep := 0.0
+	var grain := 0.0
+	var pebble := 0.0
+	var peak := 0.001
+	for i in count:
+		var t := float(i) / MIX_RATE
+		phase += TAU * lerpf(end_hz, start_hz, exp(-t / 0.045)) / MIX_RATE
+		var body := (sin(phase) + 0.25 * sin(2.0 * phase)) * exp(-t / body_decay) * (1.0 - exp(-t / 0.002))
+		var noise := rng.randf_range(-1.0, 1.0)
+		smack += (noise - smack) * smack_k
+		deep += (noise - deep) * deep_k
+		grain += (rng.randf_range(-1.0, 1.0) - grain) * grain_k
+		# Pebbles knocked loose, thinning out after the blow.
+		if rng.randf() < 0.004 * gravel * exp(-t / 0.25):
+			pebble = rng.randf_range(0.4, 1.0)
+		pebble *= 0.992
+		var value := tanh(1.6 * (1.3 * body + 1.6 * smack * exp(-t / 0.025) + 6.0 * deep * exp(-t / rumble_decay) + 0.8 * grain * pebble))
+		samples[i] = value
+		peak = maxf(peak, absf(value))
+	var fade := int(0.04 * MIX_RATE)
+	for i in count:
+		samples[i] /= peak
+		if i > count - fade:
+			samples[i] *= float(count - i) / fade
+	return _to_wav(samples, 0.9, false)
+
+
+## A clack of `seconds`: stone striking stone. A few hard, inharmonic ringing tones that die
+## almost at once, the click of the contact and a short knock under them for weight.
+static func _make_clack(seconds: float) -> AudioStreamWAV:
+	var count := int(seconds * MIX_RATE)
+	var samples := PackedFloat32Array()
+	samples.resize(count)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 53
+	# Ringing tones of the stone: frequency (Hz), decay (s), loudness.
+	var modes := [Vector3(690.0, 0.04, 1.0), Vector3(1270.0, 0.028, 0.7), Vector3(1960.0, 0.018, 0.5), Vector3(2870.0, 0.011, 0.35)]
+	var click_k := 1.0 - exp(-TAU * 4500.0 / MIX_RATE)
+	var click := 0.0
+	var peak := 0.001
+	for i in count:
+		var t := float(i) / MIX_RATE
+		var value := 0.0
+		for mode: Vector3 in modes:
+			value += sin(TAU * mode.x * t) * exp(-t / mode.y) * mode.z
+		click += (rng.randf_range(-1.0, 1.0) - click) * click_k
+		value += 1.4 * click * exp(-t / 0.004)
+		value += 0.9 * sin(TAU * 210.0 * t) * exp(-t / 0.03)
+		value = tanh(1.5 * value * (1.0 - exp(-t / 0.0004)))
+		samples[i] = value
+		peak = maxf(peak, absf(value))
+	var fade := int(0.02 * MIX_RATE)
+	for i in count:
+		samples[i] /= peak
+		if i > count - fade:
+			samples[i] *= float(count - i) / fade
+	return _to_wav(samples, 0.85, false)
 
 
 ## A seamless loop of `seconds` of rock grinding on rock: a deep rumble (dark noise) that swells

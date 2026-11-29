@@ -6,7 +6,8 @@ extends RigidBody3D
 ##   with a limited force, so heavier objects respond more slowly. Anyone can grab a free
 ##   object, which is also how a thrown object can be caught.
 ## - Impacts: when it strikes something that can take a Hit (characters now, structures later),
-##   it deals damage and knockback computed from its momentum (mass x closing speed).
+##   it deals damage and knockback computed from its momentum (mass x closing speed). What it
+##   does when it hits anything else is up to the kind of object (a rock knocks, see Rock).
 ## - Emerging: magic can raise it out of a surface before it becomes a free physical body.
 ## - Lifetime: free objects resting for `rest_lifetime` dissolve (rocks never do); World also
 ##   caps their number.
@@ -290,10 +291,16 @@ func _on_body_entered(body: Node) -> void:
 	if body.has_method(&"receive_hit"):
 		if not _hit_cooldowns.has(body.get_instance_id()):
 			_strike(body)
-	elif _world != null:
-		var speed := _fastest_recent_velocity().length()
-		if speed > 6.0:
-			_world.emit_effect(&"impact", global_position, {"momentum": mass * speed, "radius": get_radius(), "material": material_kind})
+
+
+## Its recent velocity (from the last few steps) moving fastest along `axis`, either way: its
+## velocity just before an impact along that axis.
+func get_recent_velocity_along(axis: Vector3) -> Vector3:
+	var best := _velocity_history[0]
+	for velocity in _velocity_history:
+		if absf(velocity.dot(axis)) > absf(best.dot(axis)):
+			best = velocity
+	return best
 
 
 ## Hits something that can take a Hit, with damage and knockback from the impact momentum.

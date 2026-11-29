@@ -74,7 +74,7 @@ func _run() -> void:
 		_test_rock_hits_dummy, _test_grab_drop_energy, _test_bending_on_the_move,
 		_test_digging, _test_chunk_shapes, _test_pit_shape, _test_walls_and_cliffs, _test_collapse,
 		_test_outcrops_found, _test_sever_column, _test_sever_cancel_and_tap, _test_sever_raised_cut,
-		_test_mastery_limits, _test_settling, _test_limits_and_reset,
+		_test_mastery_limits, _test_settling, _test_rock_knocks, _test_limits_and_reset,
 		_test_water_at_rest, _test_water_digging, _test_water_cistern, _test_water_bodies,
 		_test_wading_and_swimming, _test_water_blob, _test_water_bed_extraction, _test_water_reset,
 		_test_hud_and_pause,
@@ -1380,6 +1380,66 @@ func _test_settling() -> void:
 	var settled := not is_instance_valid(chunk) or chunk.is_queued_for_deletion()
 	_check("past the limit, the oldest resting rock settles back into the ground", settled and absf(gained - volume) < volume * 0.35, "settled %s, ground gained %.3f m³ for a %.3f m³ rock (%s)" % [settled, gained, volume, state])
 	await _shot("18_settled_rock.png")
+
+
+## Rocks are heavy: one landing on the ground knocks it (the ground shakes under the view, harder for
+## a heavier rock), and so does one dropped onto a rock lying on the ground. Two rocks meeting in
+## the air only clack: the ground doesn't shake.
+func _test_rock_knocks() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	var knocks: Array[Dictionary] = []
+	var listener := func(kind: StringName, _at: Vector3, details: Dictionary) -> void:
+		if kind == &"impact" and details.has("ground"):
+			knocks.append(details)
+	main.world.effect_requested.connect(listener)
+	var spot := home + Vector3(-3.0, 0.0, 4.0)
+	spot.y = terrain.get_surface_height(spot.x, spot.z)
+	var light := await _drop_rock(spot, 0.8, 60.0, 3.0, knocks)
+	var light_quake := rig._quake
+	await _frames(90)
+	var heavy := await _drop_rock(spot + Vector3(3.0, 0.0, 0.0), 1.6, 4000.0, 3.0, knocks)
+	var heavy_quake := rig._quake
+	_check("a rock landing knocks the ground, and the ground shakes", not light.is_empty() and light["ground"] and light_quake > 0.0, "knock %s, quake %.2f" % [light, light_quake])
+	_check("a heavier rock knocks harder and shakes the ground more", not heavy.is_empty() and heavy["ground"] and heavy["strength"] > light.get("strength", 1.0) + 0.2 and heavy_quake > light_quake, "light %.2f (quake %.2f), heavy %.2f (quake %.2f)" % [light.get("strength", 0.0), light_quake, heavy.get("strength", 0.0), heavy_quake])
+	await _frames(90)
+	var on_rock := await _drop_rock(spot + Vector3(3.0, 0.0, 0.0), 0.6, 60.0, 4.0, knocks)
+	_check("a rock dropped on a rock lying on the ground knocks the ground too", not on_rock.is_empty() and on_rock["ground"] and on_rock["stone"], "knock %s" % on_rock)
+	await _frames(120)
+	# Two rocks flying into each other high above the ground.
+	knocks.clear()
+	var calm := rig._quake == 0.0
+	var pair: Array[Rock] = []
+	for side in [-1.0, 1.0]:
+		var rock := Rock.new()
+		rock.build(Vector3.ONE * 0.8, 9, 300.0)
+		main.world.spawn(rock, rock.kind)
+		rock.global_position = spot + Vector3(side * 1.6, 9.0, 0.0)
+		rock.gravity_scale = 0.0
+		rock.linear_velocity = Vector3(-side * 6.0, 0.0, 0.0)
+		pair.append(rock)
+	await _frames(30)
+	var air := knocks.filter(func(details: Dictionary) -> bool: return not details["ground"])
+	_check("two rocks meeting in the air clack once, and the ground doesn't shake", air.size() == 1 and knocks.size() == 1 and air[0]["stone"] and calm and rig._quake == 0.0, "knocks %s, quake %.2f" % [knocks, rig._quake])
+	for rock in pair:
+		rock.queue_free()
+	main.world.effect_requested.disconnect(listener)
+
+
+## Drops a procedural rock of `size` m and `rock_mass` kg from `height` m above `spot` and returns
+## its first knock (empty if none) once it has landed.
+func _drop_rock(spot: Vector3, size: float, rock_mass: float, height: float, knocks: Array[Dictionary]) -> Dictionary:
+	knocks.clear()
+	var rock := Rock.new()
+	rock.build(Vector3.ONE * size, 4, rock_mass)
+	main.world.spawn(rock, rock.kind)
+	rock.global_position = spot + Vector3.UP * (height + size)
+	for i in 90:
+		await physics_frame
+		if not knocks.is_empty():
+			await _frames(2)
+			break
+	return knocks[0] if not knocks.is_empty() else {}
 
 
 func _test_limits_and_reset() -> void:

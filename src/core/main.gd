@@ -164,13 +164,20 @@ func _on_player_landed(impact_speed: float) -> void:
 		camera_rig.add_landing(impact_speed)
 
 
-## Heavy impacts close to the player shake the camera a little; a chunk torn out of the ground
+## Heavy hits close to the player shake the camera a little. A rock knocking the ground shakes the
+## ground under the view, harder and further for heavier, faster rocks; rocks meeting in the air
+## don't (they only clack). A chunk torn out of the ground
 ## nearby gives it a short, sharp jolt (stronger for heavier chunks), and so does a rock cut free.
 ## While the player strains to cut free or lift a heavy rock, the view trembles more and more.
 ## A slam shakes it (harder from higher), and so does a hard landing, a little.
 func _on_world_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
 	var distance := at.distance_to(player.global_position)
 	match kind:
+		&"impact" when details.has("ground"):
+			var strength: float = details.get("strength", 0.0)
+			var reach := lerpf(8.0, 45.0, strength)
+			if details["ground"] and strength > 0.12 and distance < reach:
+				camera_rig.add_quake(lerpf(0.1, 0.75, (strength - 0.12) / 0.88) * (1.0 - distance / reach))
 		&"impact":
 			var momentum: float = details.get("momentum", 0.0)
 			if momentum > 400.0 and distance < 14.0:

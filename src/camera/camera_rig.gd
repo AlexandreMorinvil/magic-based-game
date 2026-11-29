@@ -8,7 +8,9 @@ extends Node3D
 ## structure gets between it and the player. It steps back while the player holds something
 ## big (a boulder, a column), so it stays in view. It never goes under the water's surface.
 ## It shows speed: the view widens and the camera drops back a little in a sprint, kicks wider
-## for a dash, keeps up with fast climbs and falls, and dips on a hard landing.
+## for a dash, keeps up with fast climbs and falls, and dips on a hard landing. It shakes: sharply
+## when the player is hit, and with a slower, mostly vertical tremble when the ground shakes (a
+## heavy rock landing nearby).
 
 ## Mouse movements bigger than this (in pixels, per event) are ignored. Browsers sometimes
 ## report huge spurious jumps while the pointer is locked.
@@ -64,6 +66,8 @@ var _dip := 0.0
 var _dip_velocity := 0.0
 var _trauma := 0.0
 var _shake_time := 0.0
+## How much the ground is shaking under the view (0..1); it fades over about a second.
+var _quake := 0.0
 var _shape_query := PhysicsShapeQueryParameters3D.new()
 
 
@@ -132,6 +136,11 @@ func _process(delta: float) -> void:
 		var strength := _trauma * _trauma * 0.3
 		shake = view_basis * Vector3(sin(_shake_time * 41.0), sin(_shake_time * 53.0 + 1.3), 0.0) * strength
 		_trauma = maxf(_trauma - delta * 1.8, 0.0)
+	if _quake > 0.0:
+		_shake_time += delta * 0.5
+		var strength := _quake * _quake * 0.14
+		shake += view_basis * Vector3(0.35 * sin(_shake_time * 37.0 + 2.1), sin(_shake_time * 47.0) * sin(_shake_time * 13.0 + 0.7), 0.0) * strength
+		_quake = maxf(_quake - delta * (0.9 + _quake), 0.0)
 
 	var spot := shoulder + view_basis.z * _current_distance + shake + Vector3.DOWN * _dip
 	spot.y = maxf(spot.y, _water_level_at(spot) + 0.25)
@@ -161,6 +170,13 @@ func add_trauma(amount: float) -> void:
 	_trauma = clampf(_trauma + amount, 0.0, 1.0)
 
 
+## Shakes the ground under the view (a heavy rock landing nearby, `amount` 0..1): a short jolt
+## down and a tremble that adds up, is capped at 1 and fades over about a second.
+func add_quake(amount: float) -> void:
+	_quake = clampf(_quake + amount, 0.0, 1.0)
+	_dip_velocity -= amount * 0.9
+
+
 ## Dips the view as for a landing at `impact_speed` (m/s); it springs back.
 func add_landing(impact_speed: float) -> void:
 	_dip_velocity -= clampf(impact_speed * landing_dip, 0.0, max_landing_dip) * 12.0
@@ -176,6 +192,7 @@ func snap_behind_target(look_yaw: float) -> void:
 	yaw = look_yaw
 	pitch = deg_to_rad(-15.0)
 	_trauma = 0.0
+	_quake = 0.0
 	if target != null:
 		_pivot = target.global_position + Vector3.UP * pivot_height
 	_current_distance = distance
