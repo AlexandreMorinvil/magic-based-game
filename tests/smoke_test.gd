@@ -14,7 +14,9 @@ extends SceneTree
 ## carry a character along or knock it aside instead of stopping dead against it, rocks breaking
 ## (a long one snapping in two where a compact one only dents, harder blows shattering, soil before
 ## stone, cracks adding up, a held rock leaving its biggest piece held, a boulder crushing a rock
-## under it, the pieces holding all the matter) and denting the ground (a crater with a rim that
+## under it, the pieces holding all the matter), hollow rocks colliding as their walls and floor
+## so things fall in (solid lumps keeping one hull, the platform cut free with pits dug in it, turned
+## and overlapping, keeping every pit open and its stone solid), and denting the ground (a crater with a rim that
 ## keeps the ground's matter, less in stone, a blast), and the water (ponds at rest costing
 ## nothing, water pouring into a trench dug from the pond and out of the cistern down its channel,
 ## rocks splashing in, sinking slowly and pushing the water aside, wading and swimming, a mass of
@@ -84,7 +86,7 @@ func _run() -> void:
 		_test_mastery_limits, _test_settling, _test_rock_knocks, _test_heavy_rocks, _test_heavy_rocks_plow,
 		_test_rock_breaking, _test_craters, _test_snapping, _test_limits_and_reset,
 		_test_water_at_rest, _test_water_digging, _test_water_cistern, _test_water_bodies,
-		_test_wading_and_swimming, _test_water_blob, _test_water_carried, _test_water_bed_extraction, _test_water_reset,
+		_test_wading_and_swimming, _test_water_blob, _test_water_carried, _test_hollow_rocks, _test_pitted_platform, _test_water_bed_extraction, _test_water_reset,
 		_test_hud_and_pause,
 	]
 	for test in tests:
@@ -2124,6 +2126,141 @@ func _test_water_carried() -> void:
 	await _frames(120)
 	var kept := water.volume_in(tank_box)
 	_check("settled back into the ground, its water stays in the hollow it leaves", settled and kept > 0.38 and absf(world.total_water_volume() - total) < 1e-4, "settled %s, %.3f m³ in the cistern, total %.6f -> %.6f m³" % [settled, kept, total, world.total_water_volume()])
+
+
+## A rock collides as one convex hull, unless that hull would close over a hollow worth getting
+## into: then as convex parts (ConvexParts). Solid lumps, even rough ones, keep their one hull; a
+## bowl and the stone cistern are split, and a stone dropped into the cistern lands on its floor,
+## and someone can stand in it.
+func _test_hollow_rocks() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	var world: World = main.world
+	var split_lumps := 0
+	var test_ms := 0.0
+	var mesh_ms := 0.0
+	for k in 8:
+		var r := 0.3 + 0.2 * k
+		var started := Time.get_ticks_usec()
+		var lump := TerrainPiece.from_shape(func(p: Vector3) -> float:
+			return r - p.length() + 0.06 * sin(p.x * 9.0) * cos(p.z * 7.0), AABB(-Vector3.ONE * r, Vector3.ONE * r * 2.0), 0.1, TerrainMaterials.STONE)
+		mesh_ms += (Time.get_ticks_usec() - started) / 1000.0
+		started = Time.get_ticks_usec()
+		ConvexParts.split(lump.grid, lump.mesh.get_faces(), lump.center)
+		test_ms += (Time.get_ticks_usec() - started) / 1000.0
+		if not lump.parts.is_empty():
+			split_lumps += 1
+	_check("solid lumps keep their one hull, and finding that out costs little next to building them", split_lumps == 0 and test_ms < mesh_ms * 0.15, "%d of 8 split, %.1f ms to test, %.1f ms to build" % [split_lumps, test_ms, mesh_ms])
+	var bowl := TerrainPiece.from_shape(func(p: Vector3) -> float:
+		return minf(0.8 - p.length(), p.length() - 0.55) if p.y < 0.2 else 0.2 - p.y, AABB(Vector3(-0.9, -0.9, -0.9), Vector3(1.8, 1.2, 1.8)), 0.1, TerrainMaterials.STONE)
+	_check("a bowl collides as several convex parts", bowl != null and bowl.parts.size() >= 3 and bowl.parts.size() <= ConvexParts.MAX_PARTS, "%d parts" % (bowl.parts.size() if bowl else 0))
+	var half := Arena.CISTERN_HALF
+	var wall_top := Vector3(Arena.CISTERN_CENTER.x - half + Arena.CISTERN_WALL * 0.5, Arena.CISTERN_TOP, Arena.CISTERN_CENTER.y)
+	var outcrop := terrain.find_outcrop(wall_top, Vector3.UP)
+	var piece := terrain.sever(outcrop) if outcrop != null else null
+	if piece == null:
+		_check("the cistern can be cut free", false)
+		return
+	var tank := Rock.new()
+	tank.build_from_piece(piece)
+	tank.position = piece.center
+	world.spawn(tank, tank.kind)
+	tank.reset_physics_interpolation()
+	world.lift_water_with(tank)
+	var shapes := 0
+	for child in tank.get_children():
+		if child is CollisionShape3D:
+			shapes += 1
+	_check("the cistern cut free collides as its floor and four walls", piece.parts.size() == 5 and shapes == 5, "%d parts, %d shapes" % [piece.parts.size(), shapes])
+	await _frames(20)
+	var stone := Rock.new()
+	stone.build(Vector3(0.5, 0.4, 0.5), 3)
+	stone.position = Vector3(Arena.CISTERN_CENTER.x, 4.0, Arena.CISTERN_CENTER.y)
+	world.spawn(stone, stone.kind)
+	stone.reset_physics_interpolation()
+	await _frames(120)
+	var at := stone.global_position
+	var off_center := Vector2(at.x - Arena.CISTERN_CENTER.x, at.z - Arena.CISTERN_CENTER.y).length()
+	_check("a stone dropped into it lands on its floor, inside the walls", at.y < Arena.CISTERN_FLOOR + 0.5 and off_center < half - Arena.CISTERN_WALL, "at %s" % at)
+	await _teleport(Vector3(Arena.CISTERN_CENTER.x + 0.8, Arena.CISTERN_FLOOR + 0.3, Arena.CISTERN_CENTER.y + 0.8), 0.0)
+	await _frames(40)
+	_check("someone can stand in it", player.is_on_floor() and player.global_position.y < Arena.CISTERN_FLOOR + 0.2, "at %s" % player.global_position)
+	await _teleport(home, 0.0)
+
+
+## The platform lifted out whole after pits were dug in its top (turned every way, two of them
+## overlapping) collides with every pit open and the stone between them solid, however big the
+## platform is next to the pits: stones dropped onto the pits fall into them.
+func _test_pitted_platform() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	var world: World = main.world
+	var pits: Array[Vector2] = []
+	for row in 3:
+		for column in 3:
+			pits.append(Vector2(-20.0 + 3.0 * column, -18.0 + 3.0 * row))
+	pits.append(Vector2(-14.6, -14.4)) # Overlapping the pit at (-14, -15).
+	for k in pits.size():
+		var facing := Vector3.FORWARD.rotated(Vector3.UP, 0.37 * k)
+		terrain.extract(TerrainCarve.block(Vector3(pits[k].x, 2.0, pits[k].y), Vector3.UP, facing, 1.0 + 0.05 * (k % 4), k), 0.3)
+	terrain.flush()
+	await _frames(3)
+	var space: PhysicsDirectSpaceState3D = world.get_world_3d().direct_space_state
+	var from := Vector3(-8.0, 1.0, -19.0)
+	var hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(from, from + Vector3.LEFT * 30.0, PhysicsLayers.WORLD))
+	var outcrop := terrain.find_outcrop(hit["position"], hit["normal"], 60000.0) if not hit.is_empty() else null
+	if outcrop == null:
+		_check("the pitted platform can be cut free", false)
+		return
+	var started := Time.get_ticks_usec()
+	var piece := terrain.sever(outcrop)
+	var sever_ms := (Time.get_ticks_usec() - started) / 1000.0
+	started = Time.get_ticks_usec()
+	ConvexParts.split(piece.grid, piece.mesh.get_faces(), piece.center)
+	var split_ms := (Time.get_ticks_usec() - started) / 1000.0
+	_check("cut free, the pitted platform collides as many convex parts, found in a fraction of the cut's time", piece.parts.size() >= 12 and piece.parts.size() <= ConvexParts.MAX_PARTS and split_ms < sever_ms * 0.4, "%d parts (%.0f kg), %.1f ms to split, %.1f ms to cut free" % [piece.parts.size(), piece.mass, split_ms, sever_ms])
+	var slab := Rock.new()
+	slab.build_from_piece(piece)
+	slab.position = piece.center
+	world.spawn(slab, slab.kind)
+	slab.reset_physics_interpolation()
+	await _frames(3)
+	var query := PhysicsPointQueryParameters3D.new()
+	query.collision_mask = PhysicsLayers.OBJECTS
+	var covered: Array[int] = []
+	for k in pits.size():
+		query.position = Vector3(pits[k].x, 1.5, pits[k].y)
+		if not space.intersect_point(query, 1).is_empty():
+			covered.append(k)
+	_check("every pit is open in its collision shapes", covered.is_empty(), "covered: %s" % [covered])
+	var holes: Array[Vector3] = []
+	for row in 2:
+		for column in 2:
+			# Midway between four pits, and in from the platform's edges: solid stone.
+			holes.append(Vector3(-18.5 + 3.0 * column, 1.2, -16.5 + 3.0 * row))
+	holes.append(Vector3(-17.0, 0.4, -15.0)) # Under the middle pit.
+	holes.append(Vector3(-21.5, 1.5, -15.0)) # Near the west edge.
+	var missing: Array[Vector3] = []
+	for at in holes:
+		query.position = at
+		if space.intersect_point(query, 1).is_empty():
+			missing.append(at)
+	_check("the stone between and under the pits stays solid", missing.is_empty(), "no collision at %s" % [missing])
+	var stones: Array[Rock] = []
+	for k in [0, 4, 8, 9]:
+		var stone := Rock.new()
+		stone.build(Vector3(0.4, 0.35, 0.4), k)
+		stone.position = Vector3(pits[k].x, 3.5, pits[k].y)
+		world.spawn(stone, &"fragment")
+		stones.append(stone)
+	await _frames(120)
+	var fell := 0
+	for stone in stones:
+		if stone.global_position.y < 1.75:
+			fell += 1
+	_check("stones dropped onto the pits fall into them", fell == stones.size(), "%d of %d" % [fell, stones.size()])
+	main.world.reset_arena()
+	await _frames(5)
 
 
 ## Earth magic aims through the water at the pond's bed; a chunk pulled out of it bursts out of the

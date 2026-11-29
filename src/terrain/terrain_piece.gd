@@ -17,7 +17,12 @@ var mass := 0.0
 ## The material most of it is made of.
 var main_material := TerrainMaterials.STONE
 var mesh: ArrayMesh
+## Corners of the convex hull around it all (its outline: used for its shape, and to collide with
+## when `parts` is empty).
 var hull := PackedVector3Array()
+## When one hull would close over a hollow (the cistern), the corners of each of the convex parts
+## it collides as instead (see ConvexParts). Empty for a solid lump: almost all matter.
+var parts: Array[PackedVector3Array] = []
 ## Size of the mesh's bounding box (m).
 var dimensions := Vector3.ZERO
 ## Its shape as Fracture.shape_of() measured it (empty until then, and after it changes).
@@ -26,7 +31,8 @@ var shape_info: Dictionary = {}
 var _mechanics: MatterMechanics
 
 
-## Builds the mesh and convex collision hull from the grid. False if the grid holds no surface.
+## Builds the mesh and convex collision hull from the grid, and the convex parts if one hull isn't
+## enough. False if the grid holds no surface.
 func build_mesh() -> bool:
 	var arrays := SurfaceNets.build(grid, Vector3i.ZERO, grid.size - Vector3i.ONE, center)
 	if arrays.is_empty():
@@ -39,7 +45,23 @@ func build_mesh() -> bool:
 	if shape == null:
 		return false
 	hull = shape.points
+	parts = ConvexParts.split(grid, arrays[Mesh.ARRAY_VERTEX], center)
 	return hull.size() >= 4
+
+
+## The shapes it collides as: its convex parts, or its one hull.
+func collision_shapes() -> Array[ConvexPolygonShape3D]:
+	var shapes: Array[ConvexPolygonShape3D] = []
+	if parts.is_empty():
+		var whole := ConvexPolygonShape3D.new()
+		whole.points = hull
+		shapes.append(whole)
+		return shapes
+	for corners in parts:
+		var part := ConvexPolygonShape3D.new()
+		part.points = corners
+		shapes.append(part)
+	return shapes
 
 
 ## The piece's grid bounds, relative to its centre.

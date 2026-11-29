@@ -217,8 +217,9 @@ func fill(amount: float) -> void:
 func catch_water(at: Vector3, amount: float, radius: float) -> float:
 	if _discarded or _flooded or amount <= 0.0 or not is_inside_tree():
 		return 0.0
-	# It must come down over the hollow's opening, not hit the rock's side. (The rock's collision
-	# hull is convex: it closes over the hollow, so water falling in touches it about at the rim.)
+	# It must come down over the hollow's opening, not hit the rock's side. (A hollow big enough
+	# collides as convex parts, so water falls in down to its floor; a small one is closed over by
+	# the rock's one hull, so water falling in touches it about at the rim.)
 	var local := rock.global_transform.affine_inverse() * at
 	var spacing := _grid_spacing()
 	var low := _bounds.position - Vector3(spacing, 0.0, spacing)

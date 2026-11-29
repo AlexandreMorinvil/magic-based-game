@@ -27,6 +27,10 @@ extends PhysicalObject
 ## cistern) takes the water along, and water poured into a hollow stays there: a WaterPocket child
 ## (`water_pocket`) keeps it in, pours it out over the rim when the rock is tipped, and adds its
 ## weight to the rock's.
+##
+## A rock collides as one convex hull, unless that would close over a hollow worth getting into:
+## then as the convex parts of its piece (TerrainPiece.parts: the cistern's floor and four walls),
+## so rocks, water and characters fall or step into it.
 
 ## Masses (kg) at the two ends of the range earth magic works with: a small chunk, and about the
 ## heaviest piece of the arena it can lift whole (the platform).
@@ -53,6 +57,10 @@ const BOUNCE := 0.0
 ## of its usual damping, by ROLL_DAMP more per second (1/s).
 const ROLL_RESISTANCE := 0.1
 const ROLL_DAMP := 2.0
+## Turning slower than this (m/s at its surface), it is left alone: the physics engine stops it and
+## puts it to sleep (it sleeps below about 0.03 m/s), and then it costs nothing. Writing its spin
+## each step, even to zero, would wake it each time.
+const STILL_SPIN := 0.01
 ## A rock that has lain still for SEAT_TIME (s) has settled into the ground: it resists rolling
 ## SEATED_ROLL_RESISTANCE instead, so pushing or rubbing against it hardly turns it, until it is
 ## knocked loose: tipped more than SEAT_TILT (rad) or moved more than SEAT_SHIFT (share of its
@@ -90,7 +98,8 @@ var wear := 0.0
 var water_pocket: WaterPocket
 
 var _mesh_instance: MeshInstance3D
-var _collision: CollisionShape3D
+## What it collides as: one convex hull, or the convex parts of a hollow rock (TerrainPiece.parts).
+var _collisions: Array[CollisionShape3D] = []
 ## What it touched in the last physics step (instance ids): only a new contact is a knock.
 var _touching: Dictionary[int, bool] = {}
 ## Seconds since it last touched the ground (directly or through a rock lying on it).
@@ -149,9 +158,7 @@ func _init() -> void:
 func build_from_piece(source: TerrainPiece) -> void:
 	piece = source
 	_add_visual(source.mesh, GameMaterials.terrain())
-	var shape := ConvexPolygonShape3D.new()
-	shape.points = source.hull
-	_add_collision(shape)
+	_set_shapes(source.collision_shapes())
 	mass = maxf(source.mass, 0.5)
 	size = (source.dimensions.x + source.dimensions.y + source.dimensions.z) / 3.0
 
@@ -161,7 +168,8 @@ func build_from_piece(source: TerrainPiece) -> void:
 func build(dimensions: Vector3, seed_value: int, rock_mass: float = -1.0) -> void:
 	var mesh := RockMesh.build(dimensions, seed_value, 0.13)
 	_add_visual(mesh, GameMaterials.rock())
-	_add_collision(mesh.create_convex_shape(true, false))
+	var shapes: Array[ConvexPolygonShape3D] = [mesh.create_convex_shape(true, false) as ConvexPolygonShape3D]
+	_set_shapes(shapes)
 	size = (dimensions.x + dimensions.y + dimensions.z) / 3.0
 	if rock_mass > 0.0:
 		mass = rock_mass
@@ -213,16 +221,14 @@ func hold_together(seconds: float) -> void:
 	_break_cooldown = maxf(_break_cooldown, seconds)
 
 
-## Shows the piece's new shape (after a dent): its mesh, and its hull for collisions. The piece's
-## mesh must have been rebuilt (TerrainPiece.build_mesh()).
+## Shows the piece's new shape (after a dent): its mesh, and its hull (or parts) for collisions.
+## The piece's mesh must have been rebuilt (TerrainPiece.build_mesh()).
 func reshape() -> void:
 	if piece == null or piece.mesh == null or piece.hull.size() < 4:
 		return
 	_mesh_instance.mesh = piece.mesh
 	_mesh_instance.material_override = GameMaterials.terrain()
-	var shape := ConvexPolygonShape3D.new()
-	shape.points = piece.hull
-	_collision.shape = shape
+	_set_shapes(piece.collision_shapes())
 	size = (piece.dimensions.x + piece.dimensions.y + piece.dimensions.z) / 3.0
 	_no_hollow = false
 	if water_pocket != null:
@@ -414,8 +420,10 @@ func _plow_through_characters() -> void:
 ## never starts it, and a settled rock takes a strong one) and dies away quicker. Sliding is left
 ## to the friction.
 func _resist_rolling(state: PhysicsDirectBodyState3D) -> void:
-	var resistance := SEATED_ROLL_RESISTANCE if _seated else ROLL_RESISTANCE
 	var spin := state.angular_velocity
+	if spin.length() * maxf(get_radius(), 0.1) < STILL_SPIN:
+		return # As good as still: setting its spin (even to zero) would keep it awake for ever.
+	var resistance := SEATED_ROLL_RESISTANCE if _seated else ROLL_RESISTANCE
 	var slowed := maxf(spin.length() - resistance * get_free_gravity() / maxf(get_radius(), 0.1) * state.step, 0.0)
 	state.angular_velocity = spin.limit_length(slowed) * exp(-ROLL_DAMP * state.step)
 
@@ -546,7 +554,7 @@ func get_world_bounds(at: Transform3D = global_transform) -> AABB:
 ## True if a character is pressed against the rock, and no rock that is held or moving fast is
 ## (a rock knocking into it moves it for real).
 func _character_against(state: PhysicsDirectBodyState3D) -> bool:
-	if _world == null or _collision == null:
+	if _world == null or _collisions.is_empty():
 		return false
 	var around := get_world_bounds(state.transform).grow(CHARACTER_REACH)
 	var near := false
@@ -561,16 +569,17 @@ func _character_against(state: PhysicsDirectBodyState3D) -> bool:
 		_touch_query = PhysicsShapeQueryParameters3D.new()
 		_touch_query.collision_mask = PhysicsLayers.CHARACTERS | PhysicsLayers.OBJECTS
 		_touch_query.margin = TOUCH_MARGIN
-	_touch_query.shape = _collision.shape
-	_touch_query.transform = state.transform * _collision.transform
 	_touch_query.exclude = [get_rid()]
 	var leaning := false
-	for found in state.get_space_state().intersect_shape(_touch_query, 8):
-		var other: Object = found["collider"]
-		if other is CharacterBody3D:
-			leaning = true
-		elif other is PhysicalObject and ((other as PhysicalObject).holder != null or (other as PhysicalObject).get_recent_speed() > LOOSE_SPEED):
-			return false
+	for collision in _collisions:
+		_touch_query.shape = collision.shape
+		_touch_query.transform = state.transform * collision.transform
+		for found in state.get_space_state().intersect_shape(_touch_query, 8):
+			var other: Object = found["collider"]
+			if other is CharacterBody3D:
+				leaning = true
+			elif other is PhysicalObject and ((other as PhysicalObject).holder != null or (other as PhysicalObject).get_recent_speed() > LOOSE_SPEED):
+				return false
 	return leaning
 
 
@@ -628,10 +637,23 @@ func _add_visual(mesh: Mesh, material: Material) -> void:
 	visual_root = _mesh_instance
 
 
-func _add_collision(shape: Shape3D) -> void:
-	_collision = CollisionShape3D.new()
-	_collision.shape = shape
-	add_child(_collision)
+## Collides as `shapes` (one hull, or the parts of a hollow rock): the shapes it has are reused,
+## and any left over removed.
+func _set_shapes(shapes: Array[ConvexPolygonShape3D]) -> void:
+	var disabled := not _collisions.is_empty() and _collisions[0].disabled
+	while _collisions.size() > shapes.size():
+		var extra: CollisionShape3D = _collisions.pop_back()
+		remove_child(extra)
+		extra.queue_free()
+	for k in shapes.size():
+		if k < _collisions.size():
+			_collisions[k].shape = shapes[k]
+			continue
+		var collision := CollisionShape3D.new()
+		collision.shape = shapes[k]
+		collision.disabled = disabled
+		_collisions.append(collision)
+		add_child(collision)
 
 
 static func _heavy_material() -> PhysicsMaterial:

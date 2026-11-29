@@ -218,8 +218,35 @@ Arena (layout) ──fills──▶ VoxelGrid ◀──reads/writes── VoxelT
   - Bedrock (below `Arena.BEDROCK_HEIGHT`) is never removed: digging stops there.
   - `reset()` restores the original grid.
 - **Pieces become rocks.** `Rock.build_from_piece()` makes a `PhysicalObject` from a
-  `TerrainPiece`: same mesh, convex hull, the piece's mass. The rock remembers its piece so it can
-  settle back into the ground later.
+  `TerrainPiece`: same mesh, the piece's mass, and its collision shapes. The rock remembers its
+  piece so it can settle back into the ground later.
+- **Hollow rocks collide as convex parts.** A moving body can't collide as its triangle mesh
+  (Jolt doesn't collide two meshes, and the terrain is one), so a rock is a convex hull, which
+  closes over any hollow. When building a piece's mesh, `ConvexParts.split()` checks the piece's
+  grid along x, y and z for empty points with matter on both sides (inside the hull). Connected,
+  they form a gap. A gap counts if something could get into it, however big the rock: at least
+  0.3 m across every way, 0.05 m³, and filling a quarter of its box (not a thin crack). All the
+  gaps of a region are cut around at once, in layers along one axis: the matter under them, the
+  matter over them, rectangles filling the layer around their footprints, and in each gap's own
+  column its floor and the wedges of matter beside it (a pit turned against the grid leaves one in
+  each corner of its footprint; each convex group of them is a part). The axis chosen is the one
+  where no two gaps share a column, then the one with the fewest parts. Gaps found in a region go
+  with the pieces cut from it, since a gap at a piece's edge would not be found again there. Each
+  part is checked again, up to 64 parts, past which the smallest gaps stay filled. The cistern is
+  5 parts. The platform cut free with ten pits dug in it, turned every way, is about 45, split in
+  about 13 ms (headless) of the 95 ms it takes to cut free. The result is kept in
+  `TerrainPiece.parts`, and the rock gets one `CollisionShape3D` per part. A part's hull is made of
+  the mesh vertices of the cells touching its matter (plus its box's corners where they are
+  matter), so neighbouring parts overlap along their seam and none reaches across a gap. Almost
+  all matter is a solid lump that keeps its one hull (`parts` empty). A quick look first reads
+  every third grid line, counting only runs of empty points as long as a gap is wide, so that
+  look is all a solid lump costs. Parts also give hollow rocks a truer centre of mass: Jolt takes
+  it from the shapes. A rock resting asleep costs nothing however many parts it has. Tumbling,
+  the pitted platform measured the same frame times as its one hull.
+- **Resting rocks sleep.** Jolt puts a still body to sleep, after which it costs nothing. But
+  setting a body's velocity or spin from `_integrate_forces()`, even to zero, wakes it. So code
+  there writes only when it changes something real: rolling resistance leaves spin under
+  `Rock.STILL_SPIN` alone, and floating in water skips a body lying still on the bottom.
 - **Matter is conserved.** Pulling a chunk moves matter from the grid into a rock; a collapse and
   a rock cut free do the same; when there are too many rocks, `World` settles the oldest one lying
   still back into the grid where it lies, instead of deleting it. Only crumbs smaller than 15

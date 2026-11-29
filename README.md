@@ -283,7 +283,8 @@ it costs per frame.
    pond. Stand in front of it and tear a chunk out of the plug about half-way up: the water pours out
    through the hole (even with the top of the wall still over it), foaming, fills the ditch, floods the
    floor around and runs down the channel into the pond. Or hold the button on the cistern to cut the
-   whole of it free (1.7 t, mastery 2): its water drops out of it onto the floor.
+   whole of it free (1.7 t, mastery 2): it takes its water with it, pours it over its rim when tipped,
+   and stays open: a stone dropped in lands on its floor, and you can stand in it.
 6. **The rock pool**, north-east, past the tor: a small, shallow one.
 7. **Nothing is lost.** Whatever you do, the total in F3 doesn't change: water that leaves a pond is in
    a hole, the channel or a puddle. R puts every drop back where it was.
@@ -376,7 +377,10 @@ channel into the pond, a rock splashing in, sinking slowly, taking as much room 
 and the pond calming down again, what a disturbed pond and a flood cost, wading and swimming with the
 camera kept above the water, a mass of water taken out and splashing back into a puddle, a chunk pulled
 out of the pond's bed bursting out with a splash, not a drop lost or made at any point, and the reset
-putting all the water back (182 checks):
+putting all the water back. And hollow rocks: solid lumps keeping one collision hull, a bowl and the
+cistern colliding as convex parts, a stone dropped into the cistern landing on its floor and someone
+standing in it, and the platform cut free with pits dug in it keeping every pit open and the stone
+between them solid (232 checks):
 
 ```bash
 godot --headless --path . --script tests/smoke_test.gd
@@ -492,8 +496,8 @@ Water:
   as a cylinder).
 - Swimming is basic: no diving, and you swim at the surface wherever the water is deeper than about
   1.35 m.
-- A rock or a cistern lifted out of the water doesn't carry water with it: lift the cistern whole and
-  its water spills.
+- Only a hollow carries water: a rock lifted out of the water brings up what its hollow holds (the
+  cistern, a bowl), and nothing on its outside.
 - There is no refraction: the bottom is seen through the water straight, tinted by its depth.
 - The water uses float textures (drawn by the vertex shader); it hasn't been tried in the web export
   yet.
@@ -517,8 +521,13 @@ Earth and the rest:
   sound hooks for everything else come in Stage 3.
 - A rock is cut free with a level cut, where it meets the ground. Rock jutting sideways out of a wall or a
   cliff can't be taken whole yet (it would need a tilted cut); chunks can still be torn out of it.
-- Big rocks collide as their convex hull (the shape wrapped tight around them). That is right for columns,
-  walls, steps and boulders; a hooked or arched rock would collide as if its gaps were filled.
+- Rocks collide as their convex hull (the shape wrapped tight around them), which is right for columns,
+  walls, steps and boulders. A hollow rock (the cistern, a bowl, an arch, the platform lifted out with pits
+  dug in it) collides as up to 64 convex parts instead, so things fall into its hollows and you can stand
+  in them, however big the rock. Gaps narrower than 0.3 m or holding less than 0.05 m³ are still filled
+  in. So is the inside of an L-shaped rock's corner, which no straight line along the grid crosses from
+  matter to matter. Past 64 parts (a rock riddled with dozens of holes), the smallest holes are filled.
+  Where pits overlap into one odd-shaped hole, its collision may be a little smaller than the hole.
 - Aiming at a very big piece for the first time (the platform, at mastery 3 and 4) costs a hitch of a few
   dozen milliseconds while the game works out its shape and draws its outline; cutting it free, another.
 - Mastery has no progression yet: it is set on the player's `Magic` node or changed with M.
