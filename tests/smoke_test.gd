@@ -861,6 +861,18 @@ func _test_rock_hits_dummy() -> void:
 			child.queue_free()
 	await _frames(int(dummy.respawn_delay * Engine.physics_ticks_per_second) + 10)
 	_check("the dummy respawns at its post with full health", not dummy.is_dead and is_equal_approx(dummy.health, dummy.max_health) and dummy.global_position.distance_to(dummy.spawn_position) < 0.1, "dead %s, health %.0f, at %s" % [dummy.is_dead, dummy.health, dummy.global_position])
+	# Running fast into a rock lying still hurts nobody: only the rock's own motion makes a hit.
+	var resting := Rock.new()
+	resting.build(Vector3.ONE * 0.8, 5, 60.0)
+	main.world.spawn(resting, resting.kind)
+	resting.global_position = dummy.spawn_position + Vector3(1.8, 0.8, 0.0)
+	await _frames(90)
+	var health_before := dummy.health
+	dummy.velocity = (resting.global_position - dummy.get_center()).normalized() * 12.0
+	resting._strike(dummy)
+	dummy.velocity = Vector3.ZERO
+	_check("running into a resting rock does no damage", is_equal_approx(dummy.health, health_before), "health %.1f -> %.1f, rock speed %.2f" % [health_before, dummy.health, resting.linear_velocity.length()])
+	resting.queue_free()
 
 
 func _test_grab_drop_energy() -> void:

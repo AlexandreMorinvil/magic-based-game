@@ -306,9 +306,13 @@ func _strike(body: Node) -> void:
 	var toward := center - global_position
 	if toward.length_squared() < 0.0001:
 		toward = _fastest_recent_velocity()
-	var relative := _impact_velocity(toward.normalized()) - target_velocity
+	var own_velocity := _impact_velocity(toward.normalized())
+	var relative := own_velocity - target_velocity
+	# Only the object's own motion makes it a hit: running into a resting rock hurts nobody.
+	# Once it is a hit, the closing speed sets its strength: fleeing softens it, charging into
+	# it makes it worse.
 	var closing_speed := relative.dot(toward.normalized())
-	if closing_speed < min_impact_speed:
+	if own_velocity.dot(toward.normalized()) < min_impact_speed or closing_speed < min_impact_speed:
 		return
 	var momentum := mass * closing_speed
 	var impulse := relative.normalized() * minf(momentum * knockback_transfer, max_knockback)
