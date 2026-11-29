@@ -12,6 +12,10 @@ extends Node3D
 ##   with a rumble of the ground for heavy rocks and gravel scattering for hard knocks; a hard,
 ##   short clack of stone on stone where rocks meet (alone when they meet in the air), lower for
 ##   heavier rocks; gentle touches are quiet;
+## - rock breaking: a sharp crack of stone splitting (a snap, the ring of the stone, a crunch of
+##   grains giving way), deeper and louder for heavier rock, with the rattle of the pieces when it
+##   shatters; earth crumbling for soil (a dull, gritty burst); a crunch where a blow dents a rock
+##   or craters the ground;
 ## - a character's moves: a whoosh for a dash (higher for a jump in the air or off a wall, lower
 ##   for the start of a slam), a boom where a slam lands, a thud for a hard landing.
 ## Like Vfx, it only listens to the World's presentation events: removing this node changes
@@ -30,6 +34,8 @@ var _whoosh: AudioStreamWAV
 var _light_thud: AudioStreamWAV
 var _heavy_thud: AudioStreamWAV
 var _clack: AudioStreamWAV
+var _crack: AudioStreamWAV
+var _crumble: AudioStreamWAV
 var _voices: Array[AudioStreamPlayer3D] = []
 var _next_voice := 0
 var _rumble_voice: AudioStreamPlayer3D
@@ -52,6 +58,8 @@ func _ready() -> void:
 	_light_thud = _make_thud(140.0, 62.0, 0.06, 0.12, 0.5, 0.45)
 	_heavy_thud = _make_thud(85.0, 33.0, 0.22, 0.55, 1.0, 1.6)
 	_clack = _make_clack(0.3)
+	_crack = _make_crack(0.6)
+	_crumble = _make_crumble(0.75)
 	for i in VOICES:
 		var voice := AudioStreamPlayer3D.new()
 		voice.unit_size = 8.0
@@ -108,6 +116,15 @@ func _on_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
 		&"impact":
 			if details.has("ground") and details.get("material", &"") != Surface.WATER:
 				_knock(at, details)
+		&"rock_broke":
+			_break(at, details)
+		&"rock_dented":
+			var bite := clampf(float(details.get("depth", 0.05)) / 0.2, 0.0, 1.0)
+			_play(_crumble, at, lerpf(-15.0, -7.0, bite), lerpf(1.7, 1.3, bite))
+		&"ground_dented":
+			var size := clampf(float(details.get("radius", 0.4)) / 1.5, 0.0, 1.0)
+			var soft: bool = details.get("material", TerrainMaterials.SOIL) == TerrainMaterials.SOIL
+			_play(_crumble, at, lerpf(-12.0, -1.0, size) - (0.0 if soft else 4.0), lerpf(1.25, 0.7, size) * (1.0 if soft else 1.3))
 		&"rock_extracted":
 			var heft := Rock.heft_of(details.get("mass", 50.0))
 			# The pitch scales both the pitch and the length: heavier is lower and longer.
@@ -153,6 +170,19 @@ func _knock(at: Vector3, details: Dictionary) -> void:
 			_play(_clack, at, lerpf(-14.0, -4.0, strength) + gentle, lerpf(1.2, 0.55, strength))
 	else:
 		_play(_clack, at, lerpf(-9.0, 1.0, strength) + gentle, lerpf(1.35, 0.6, strength))
+
+
+## A rock breaking (see Breakage): stone cracks, soil crumbles; a shatter adds the rattle of its
+## pieces. Heavier rock is deeper and louder.
+func _break(at: Vector3, details: Dictionary) -> void:
+	var heft := Rock.heft_of(details.get("mass", 50.0))
+	var shatter: bool = details.get("mode", &"split") == &"shatter"
+	if details.get("material", TerrainMaterials.STONE) == TerrainMaterials.SOIL:
+		_play(_crumble, at, lerpf(-5.0, 4.0, heft) + (1.5 if shatter else 0.0), lerpf(1.15, 0.65, heft))
+		return
+	_play(_crack, at, lerpf(-3.0, 5.0, heft), lerpf(1.2, 0.6, heft))
+	if shatter:
+		_play(_crumble, at, lerpf(-9.0, -1.0, heft), lerpf(1.6, 1.0, heft))
 
 
 func _stop_rumble() -> void:
@@ -273,6 +303,86 @@ static func _make_clack(seconds: float) -> AudioStreamWAV:
 		samples[i] = value
 		peak = maxf(peak, absf(value))
 	var fade := int(0.02 * MIX_RATE)
+	for i in count:
+		samples[i] /= peak
+		if i > count - fade:
+			samples[i] *= float(count - i) / fade
+	return _to_wav(samples, 0.85, false)
+
+
+## A crack of `seconds`: stone splitting. A sharp snap (a burst of bright noise lasting a few
+## milliseconds), the stone ringing for a moment (inharmonic tones, higher and shorter than a
+## clack), a low knock for its weight and a crunch of grains giving way that thins out after it.
+static func _make_crack(seconds: float) -> AudioStreamWAV:
+	var count := int(seconds * MIX_RATE)
+	var samples := PackedFloat32Array()
+	samples.resize(count)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 67
+	var modes := [Vector3(1130.0, 0.03, 0.8), Vector3(1890.0, 0.02, 0.6), Vector3(3050.0, 0.012, 0.45), Vector3(4300.0, 0.007, 0.3)]
+	var snap_k := 1.0 - exp(-TAU * 6000.0 / MIX_RATE)
+	var grain_k := 1.0 - exp(-TAU * 3200.0 / MIX_RATE)
+	var snap := 0.0
+	var grain := 0.0
+	var crunch := 0.0
+	var phase := 0.0
+	var peak := 0.001
+	for i in count:
+		var t := float(i) / MIX_RATE
+		var value := 0.0
+		for mode: Vector3 in modes:
+			value += sin(TAU * mode.x * t) * exp(-t / mode.y) * mode.z
+		snap += (rng.randf_range(-1.0, 1.0) - snap) * snap_k
+		value += 2.2 * snap * exp(-t / 0.003)
+		phase += TAU * lerpf(70.0, 160.0, exp(-t / 0.03)) / MIX_RATE
+		value += 1.1 * sin(phase) * exp(-t / 0.07)
+		# Grains giving way along the crack, thinning out.
+		grain += (rng.randf_range(-1.0, 1.0) - grain) * grain_k
+		if rng.randf() < 0.012 * exp(-t / 0.12):
+			crunch = rng.randf_range(0.5, 1.0)
+		crunch *= 0.985
+		value += 1.3 * grain * crunch
+		value = tanh(1.5 * value * (1.0 - exp(-t / 0.0003)))
+		samples[i] = value
+		peak = maxf(peak, absf(value))
+	var fade := int(0.05 * MIX_RATE)
+	for i in count:
+		samples[i] /= peak
+		if i > count - fade:
+			samples[i] *= float(count - i) / fade
+	return _to_wav(samples, 0.9, false)
+
+
+## A crumble of `seconds`: earth breaking up. A dull thump, a gritty burst of dark noise that dies
+## away, and clods and grains pattering down after it. Played high and quiet, it is a crunch.
+static func _make_crumble(seconds: float) -> AudioStreamWAV:
+	var count := int(seconds * MIX_RATE)
+	var samples := PackedFloat32Array()
+	samples.resize(count)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 71
+	var dark_k := 1.0 - exp(-TAU * 900.0 / MIX_RATE)
+	var grit_k := 1.0 - exp(-TAU * 2400.0 / MIX_RATE)
+	var dark := 0.0
+	var grit := 0.0
+	var clod := 0.0
+	var phase := 0.0
+	var peak := 0.001
+	for i in count:
+		var t := float(i) / MIX_RATE
+		var noise := rng.randf_range(-1.0, 1.0)
+		dark += (noise - dark) * dark_k
+		grit += (rng.randf_range(-1.0, 1.0) - grit) * grit_k
+		phase += TAU * lerpf(55.0, 120.0, exp(-t / 0.04)) / MIX_RATE
+		var thump := sin(phase) * exp(-t / 0.08)
+		var burst := (1.0 - exp(-t / 0.004)) * exp(-t / (seconds * 0.22))
+		if rng.randf() < 0.006 * exp(-t / (seconds * 0.4)):
+			clod = rng.randf_range(0.4, 1.0)
+		clod *= 0.99
+		var value := tanh(1.8 * (1.2 * thump + 3.5 * dark * burst + 1.0 * grit * clod))
+		samples[i] = value
+		peak = maxf(peak, absf(value))
+	var fade := int(0.06 * MIX_RATE)
 	for i in count:
 		samples[i] /= peak
 		if i > count - fade:

@@ -591,6 +591,10 @@ func _heave(heavy: Rock, always := false) -> void:
 
 
 func _tick_holding(intent: CharacterIntent, trigger: IntentButton, secondary: IntentButton, delta: float) -> void:
+	# The held rock broke (smashed into something): its biggest piece is held instead.
+	while is_instance_valid(rock) and is_instance_valid(rock.successor) and rock.successor.holder == caster:
+		rock.set_highlight(&"")
+		rock = rock.successor as Rock
 	if not is_instance_valid(rock) or rock.holder != caster:
 		_clear_state() # Removed, or taken by someone else.
 		return
@@ -698,7 +702,9 @@ func _throw(intent: CharacterIntent) -> void:
 
 ## Where the thrown rock's centre should pass: what the crosshair is on (ignoring the caster
 ## and the held rock, which can sit in the line of sight), backed off by the rock's radius
-## along the surface so the rock's surface, not its centre, meets the aimed point.
+## along the surface so the rock's surface, not its centre, meets the aimed point. Thrown at a
+## loose rock, it goes for that rock's middle, a little high, so the two meet squarely instead of
+## the throw grazing the ground in front of a rock lying on it.
 func _throw_target(intent: CharacterIntent) -> Vector3:
 	var origin := intent.aim_origin
 	var direction := intent.aim_direction
@@ -710,6 +716,9 @@ func _throw_target(intent: CharacterIntent) -> Vector3:
 	var hit := caster.get_world_3d().direct_space_state.intersect_ray(_ray)
 	if hit.is_empty():
 		return _ray.to
+	var struck := hit["collider"] as PhysicalObject
+	if struck != null and struck.holder == null:
+		return struck.global_position + Vector3.UP * rock.get_radius() * 0.5
 	var point: Vector3 = hit["position"]
 	var normal: Vector3 = hit["normal"]
 	return point + normal * rock.get_radius()

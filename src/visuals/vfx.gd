@@ -5,7 +5,9 @@ extends Node3D
 ## being lifted), a burst when matter breaks off, dust and chips on impacts (bigger for harder
 ## hits; a ring of dust where a heavy rock knocks the ground), splashes of water (rocks and characters falling in or bursting out, masses of water
 ## landing), the dust of a character's moves (a dash, a jump in the air, a kick off a wall, a
-## hard landing, the ring thrown out by a slam) and floating texts (damage numbers, a dodge).
+## hard landing, the ring thrown out by a slam), rock breaking (a burst of chips and dust, more
+## dust and fewer chips for soil; a ring of dust along the ground for a big shatter), dents and
+## craters (dust and chips thrown out of them) and floating texts (damage numbers, a dodge).
 ## Under water there is no dust.
 ## It only listens to the World's presentation events and to characters being damaged:
 ## removing this node changes nothing in the game.
@@ -68,6 +70,10 @@ func _on_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
 			_dust_burst(at, int(4 + strength * 18.0), 0.35 + strength * 0.9, 1.5 + strength * 4.0, 0.9)
 			if momentum > 300.0:
 				_chips(at, int(3 + strength * 10.0), 3.0 + strength * 4.0)
+		&"rock_broke":
+			_break_burst(at, details)
+		&"rock_dented", &"ground_dented":
+			_dent_burst(at, details, kind == &"ground_dented")
 		&"terrain_broke_off":
 			var radius: float = details.get("radius", 0.5)
 			_dust_burst(at, int(10 + radius * 14.0), 0.7 + radius * 0.8, 2.0, 1.4)
@@ -117,6 +123,34 @@ func _knock(at: Vector3, details: Dictionary) -> void:
 		_dust_burst(at, 3, 0.25 + strength * 0.4, 1.0, 0.5)
 	if speed > 4.0 and strength > 0.25:
 		_chips(at, int(2 + strength * 10.0), 2.5 + strength * 4.0)
+
+
+## A rock breaking (see Breakage): chips flying out every way and a burst of dust; soil throws up
+## more dust and fewer chips. Heavier rock, a shatter, more of both.
+func _break_burst(at: Vector3, details: Dictionary) -> void:
+	var heft := Rock.heft_of(details.get("mass", 50.0))
+	var radius: float = details.get("radius", 0.4)
+	var pieces: int = details.get("pieces", 2)
+	var shatter: bool = details.get("mode", &"split") == &"shatter"
+	var soft: bool = details.get("material", TerrainMaterials.STONE) == TerrainMaterials.SOIL
+	_dust_burst(at, int((12 if soft else 6) + pieces * 2 + heft * 16.0), 0.4 + radius * (1.1 if soft else 0.7), 2.5 + heft * 3.0 + (1.5 if shatter else 0.0), 1.0 + heft * 0.6)
+	_chips(at, int((5 if soft else 12) + pieces * (1 if soft else 3) + heft * 18.0), 4.5 + heft * 4.0 + (2.0 if shatter else 0.0), Vector3.UP, 180.0)
+	if shatter and details.get("ground", false) and heft > 0.25:
+		_skirt(at, int(10 + heft * 20.0), 0.5 + heft, 3.0 + heft * 5.0, 0.8 + heft * 0.4)
+
+
+## A dent in a rock or a crater in the ground: dust and chips thrown out of it, more for a wider
+## one; a crater in soil throws up more dust, and a big one a ring of it along the ground.
+func _dent_burst(at: Vector3, details: Dictionary, ground: bool) -> void:
+	var radius: float = details.get("radius", 0.3)
+	var depth: float = details.get("depth", 0.05)
+	var normal: Vector3 = details.get("normal", Vector3.UP)
+	var soft: bool = details.get("material", TerrainMaterials.STONE) == TerrainMaterials.SOIL
+	var size := clampf(radius * (depth / 0.15 + 0.5), 0.1, 1.5)
+	_puff(at, normal, int((8 if soft else 4) + size * 14.0), 0.3 + size * 0.6, 2.0 + size * 3.0, 0.7 + size * 0.4)
+	_chips(at, int((3 if soft else 6) + size * 10.0), 3.0 + size * 3.0, normal)
+	if ground and radius > 0.6:
+		_skirt(at, int(8 + radius * 8.0), 0.4 + radius * 0.4, 2.5 + radius * 2.0, 0.8)
 
 
 ## Water thrown up where something hit the water or burst out of it, or where a mass of water
@@ -317,7 +351,7 @@ func _make_dust(at: Vector3, amount: int, size: float, speed: float, lifetime: f
 	return dust
 
 
-func _chips(at: Vector3, amount: int, speed: float, normal := Vector3.UP) -> void:
+func _chips(at: Vector3, amount: int, speed: float, normal := Vector3.UP, spread := 55.0) -> void:
 	if get_child_count() >= MAX_LIVE_EFFECTS:
 		return
 	var chips := CPUParticles3D.new()
@@ -329,7 +363,7 @@ func _chips(at: Vector3, amount: int, speed: float, normal := Vector3.UP) -> voi
 	chips.one_shot = true
 	chips.explosiveness = 1.0
 	chips.direction = normal
-	chips.spread = 55.0
+	chips.spread = spread
 	chips.initial_velocity_min = speed * 0.5
 	chips.initial_velocity_max = speed
 	chips.gravity = Vector3(0.0, -16.0, 0.0)

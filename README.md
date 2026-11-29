@@ -14,6 +14,10 @@ It flows downhill, makes waves, pours into the holes you dig and out of the wall
 amount never changes. It is built to be bent: water can be taken out as a mass that carries its
 volume and splashes back where it lands (the waterbender comes next).
 
+Rock breaks when it is smashed: a long rock snaps in two, a hard blow shatters a rock into pieces
+you can pick up again, a softer one only dents and cracks it, heavy rocks crater the ground, and a
+big enough blow snaps a column. Soil, stone, dressed stone and cliff rock each break their own way.
+
 Getting around is fast and chains without pauses: a dash that is also a dodge and carries on into a
 sprint, running up walls and round their corners, climbing over ledges, a second jump in the air, a
 glide, and a slam down from the air whose shockwave knocks things away. Bending is done on the move.
@@ -24,7 +28,7 @@ glide, and a slam down from the air whose shockwave knocks things away. Bending 
 
 ## Status
 
-**Milestone 1 (earth combat prototype), Stage 2 of 3 done, plus the terrain step, big rocks, water and movement.**
+**Milestone 1 (earth combat prototype), Stage 2 of 3 done, plus the terrain step, big rocks, water, movement and breaking.**
 
 | Stage | Content | State |
 | --- | --- | --- |
@@ -34,6 +38,7 @@ glide, and a slam down from the air whose shockwave knocks things away. Bending 
 | Big rocks | Cut rock that sticks out of the ground free and lift it whole; charge time, weight limit and energy drain set by mastery | Done |
 | Water | Water lying on the terrain (pond, cistern, rock pool) that flows, makes waves and splashes, follows the terrain as it is dug, lets you wade and swim, and never gains or loses a drop; ready to be bent | Done |
 | Movement | Dash and dodge, sprint, walls (run, climb, hang, corners, jump off), ledges, air jump, glide, slam, stamina; bending on the move | Done |
+| Breaking | Rocks crack, dent, split and shatter under blows depending on their matter, size, shape and earlier cracks; craters in the ground; columns and outcrops snap; nothing lost; reusable by any magic | Done |
 | 3. Complete milestone | Earth wall, pillar, turret mode, HUD and feedback polish, sound hooks, web export | Next |
 
 ## Running the game
@@ -222,6 +227,37 @@ too big to be taken whole.
 
 9. **You can't cut free what you stand on** ("You're standing on it"): try it on the platform at mastery 4.
 
+### Breaking rocks and denting the ground
+
+How hard a knock is depends on the speeds and the weights; what it does depends on the matter. Of two
+things knocking together, the one that gives more takes more of the blow: a clod of soil takes most of
+it against stone, the ground takes most of it from a stone thrown at soil.
+
+1. **Smash a rock on a rock.** Tear a chunk out and drop it on the floor, tear out another and throw it
+   at the first (aiming at a loose rock throws straight at its middle). A plain throw usually cracks and
+   dents them (a small dent and a crunch where they met), sometimes splits one; a charged throw shatters
+   both into pieces, with a crack of stone or a burst of crumbling earth. Hit a cracked rock again and it
+   breaks sooner: cracks add up.
+2. **Long rocks snap.** A long, thin rock struck across its length breaks in two across it far sooner than
+   a compact one; struck end-on, it splits along its length. Cut a cover wall free and throw it hard
+   (charged) at the platform's side or a cliff: it snaps in two. Into soft soil it only digs in.
+3. **The matter matters.** Soil (the brown top layer) breaks easily into a few clods and throws up dust;
+   grey stone (dig deeper) is strong and flies into many sharp pieces once it goes; cut stone (the
+   platform, steps, walls, columns) splits square; reddish cliff rock is the toughest. Each rock also has
+   its own hidden flaws, so the same throw breaks one and not another.
+4. **Crush a rock.** Lift a heavy rock (the tor, a column) and drop it, or throw it, on a chunk lying on
+   the ground: the chunk is crushed between it and the ground and shatters, and the heavy rock goes on
+   through to the ground.
+5. **The pieces are rocks.** Grab them, throw them, break them again. They weigh exactly what the rock
+   weighed between them, and settle back into the ground like any rock when there are too many. Holding
+   a rock that breaks (smash it into something), you keep holding its biggest piece.
+6. **Craters.** A heavy rock landing on soil leaves a crater with a low rim of the earth it pushed aside
+   (the tor dropped from a height digs one about 30 cm deep; look at it from above). Stone dents far less,
+   bedrock not at all. The ground keeps all its matter.
+7. **Snap the scenery.** Throw a heavy rock hard into a column, the spire, a step or a cover wall: a big
+   enough blow snaps the part above where it struck, which topples away as a rock. Tall, thin things go
+   first.
+
 ### Water
 
 There are no new controls yet: the water reacts to what earth magic and bodies do to it. Press F3 to
@@ -283,7 +319,15 @@ Most values are exported, so they can be changed in the Inspector:
   depth, bedrock height, extent). The shapes of the platform, steps, columns, cliffs and natural outcrops
   (`_add_outcrops()`: where they are, their size, how deep they sit) are built in the same file.
 - **Materials:** colours and mass per cubic metre of soil, stone, cut stone, cliff rock and bedrock in
-  `src/terrain/terrain_materials.gd`.
+  `src/terrain/terrain_materials.gd`, with how each stands up to blows: `STRENGTHS` (energy per kg to
+  break it), `HARDNESS` (which takes more of a knock), `CRUSH` (how easily it dents), `BRITTLENESS`
+  (how many pieces), `ROUGHNESS` and `GRAIN` (how its broken faces look).
+- **Breaking:** the rules are constants at the top of `src/matter/breakage.gd`: how much more the ground
+  gives than a loose rock, how much bigger rocks are weaker, how much sooner long rocks snap, what
+  cracks a rock and how much weaker cracks leave it, when a split becomes a shatter and into how many
+  pieces, how fast pieces fly apart, how much of a blow crushes a dent or a crater, when the scenery
+  snaps, and the time it may spend per frame. The dust and chips: `_break_burst()` and `_dent_burst()`
+  in `vfx.gd`; the crack and the crumble: `_make_crack()` and `_make_crumble()` in `sfx.gd`.
 - **Element and energy:** `data/magic/earth/earth.tres` lists the earth abilities; the `Magic` node in
   `scenes/characters/player.tscn` has the energy pool and regeneration, and the mastery level.
 - **Impacts:** damage per momentum, knockback share and minimum impact speed are on `PhysicalObject`
@@ -395,6 +439,9 @@ src/
     elemental/                 elemental_magic.gd, element_definition.gd
       earth/                   rock_manipulation_ability.gd, rock_manipulation_definition.gd
   objects/                     physical_object.gd (holdable, throwable, impacts), rock.gd
+  matter/                      breakage.gd (what blows do to rocks and the ground; blasts; the queued work),
+                               fracture.gd (cutting matter into fragments, denting it), impact.gd (a blow
+                               to matter), matter_mechanics.gd (how matter stands up to blows)
   camera/camera_rig.gd         Third-person orbit camera, wall collision, aim ray
   ui/                          hud.gd (bars, abilities, hints, controls, pause screen), crosshair.gd
   visuals/                     vfx.gd, target_marker.gd, health_bar_3d.gd, rock_mesh.gd, game_materials.gd
@@ -412,6 +459,19 @@ input and presentation; `MagicSystem` is a generic contract and elemental magic 
 are configured by data; and shared `PhysicalObject` / `Hit` / `World` types let everything interact.
 
 ## Known limitations
+
+Breaking:
+
+- Characters don't break rocks or dent the ground (fists and swords will, through the same `Impact`),
+  and a rock hitting a character doesn't break on it.
+- A crater is a round bowl whatever the angle of the blow: a rock skidding along the ground doesn't
+  plough a furrow. The cut of a snapped column is level.
+- Pieces too small to shape (under about 30 litres from a chunk, more from a big coarse rock) go to
+  their neighbours instead of flying off alone, so a shatter makes at most 8 pieces. The rest of the
+  fine debris is dust and chips that don't stay.
+- A shatter into 8 pieces takes 2 to 3 frames of work in the game window (4 ms per frame at most); the
+  pieces come out of the dust that is thrown up at once.
+- Breaking a big rock cut free of the ground (on its 1/3 m grid) gives chunky pieces, not small ones.
 
 Water:
 

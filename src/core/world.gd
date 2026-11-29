@@ -24,6 +24,9 @@ const OBJECT_LIMITS: Dictionary[StringName, int] = {
 }
 ## A rock must have lain still this long (s) to settle into the ground.
 const SETTLE_REST_TIME := 0.5
+## At most one rock settles into the ground per physics frame (each rebuilds a piece of the
+## terrain): past a limit by up to this many, the others wait their turn.
+const SETTLE_SLACK := 10
 
 @onready var arena: Arena = $Arena
 @onready var characters: Node3D = $Characters
@@ -40,11 +43,21 @@ var terrain: VoxelTerrain:
 var water: WaterField:
 	get:
 		return arena.water if arena != null else null
+## Breaks and dents matter under blows: rocks knocking together or into the ground, blasts.
+var breakage: Breakage
 
 var _objects_by_kind: Dictionary[StringName, Array] = {}
+## Kinds over their limit waiting for the next frame to retire more, and the last physics frame
+## a rock settled into the ground.
+var _over_limit: Dictionary[StringName, bool] = {}
+var _settle_frame := -1
 
 
 func _ready() -> void:
+	breakage = Breakage.new()
+	breakage.name = "Breakage"
+	add_child(breakage)
+	breakage.setup(self)
 	for child in characters.get_children():
 		var character := child as GameCharacter
 		if character != null:
@@ -54,6 +67,13 @@ func _ready() -> void:
 		terrain.crumbled.connect(_on_terrain_crumbled)
 	if water != null:
 		water.splashed.connect(_on_water_splashed)
+
+
+func _physics_process(_delta: float) -> void:
+	if not _over_limit.is_empty():
+		for kind in _over_limit.keys():
+			_over_limit.erase(kind)
+			_enforce_limit(kind)
 
 
 ## The World a node belongs to (searching up the tree), or null.
@@ -98,6 +118,7 @@ func reset_arena() -> void:
 		spawned.remove_child(child)
 		child.queue_free()
 	_objects_by_kind.clear()
+	_over_limit.clear()
 	reset_performed.emit()
 
 
@@ -135,6 +156,7 @@ func settle_rock(rock: Rock) -> bool:
 			return false # Never bury a character.
 	if not terrain.deposit(rock.piece, rock.global_transform):
 		return false
+	_settle_frame = Engine.get_physics_frames()
 	emit_effect(&"rock_settled", rock.global_position, {"radius": rock.get_radius()})
 	rock.queue_free()
 	return true
@@ -151,6 +173,9 @@ func _enforce_limit(kind: StringName) -> void:
 		if index < 0:
 			return # Everything is being held.
 		var candidate: Node = list[index]
+		if _would_settle(candidate) and _settle_frame == Engine.get_physics_frames() and list.size() <= limit + SETTLE_SLACK:
+			_over_limit[kind] = true # One rock has settled this frame already: the next one waits.
+			return
 		list.remove_at(index)
 		_retire(candidate)
 
@@ -171,6 +196,11 @@ func _pick_to_retire(list: Array) -> int:
 		if rock != null and rock.can_settle() and rock.get_rest_time() >= SETTLE_REST_TIME:
 			return i
 	return fallback
+
+
+func _would_settle(node: Node) -> bool:
+	var rock := node as Rock
+	return rock != null and rock.can_settle() and rock.get_rest_time() >= SETTLE_REST_TIME
 
 
 func _retire(node: Node) -> void:

@@ -169,7 +169,8 @@ func _on_player_landed(impact_speed: float) -> void:
 ## don't (they only clack). A chunk torn out of the ground
 ## nearby gives it a short, sharp jolt (stronger for heavier chunks), and so does a rock cut free.
 ## While the player strains to cut free or lift a heavy rock, the view trembles more and more.
-## A slam shakes it (harder from higher), and so does a hard landing, a little.
+## A slam shakes it (harder from higher), and so does a hard landing, a little. A rock breaking
+## nearby jolts it (more for heavier rock), and a big crater shakes the ground a little more.
 func _on_world_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
 	var distance := at.distance_to(player.global_position)
 	match kind:
@@ -182,6 +183,16 @@ func _on_world_effect(kind: StringName, at: Vector3, details: Dictionary) -> voi
 			var momentum: float = details.get("momentum", 0.0)
 			if momentum > 400.0 and distance < 14.0:
 				camera_rig.add_trauma(clampf(momentum / 6000.0, 0.0, 0.35) * (1.0 - distance / 14.0))
+		&"rock_broke":
+			var heft := Rock.heft_of(details.get("mass", 0.0))
+			var reach := lerpf(10.0, 35.0, heft)
+			if distance < reach:
+				camera_rig.add_trauma(lerpf(0.12, 0.55, heft) * (1.0 - distance / reach))
+		&"ground_dented":
+			var size := clampf(float(details.get("radius", 0.0)) / 2.0, 0.0, 1.0)
+			var reach := lerpf(8.0, 35.0, size)
+			if size > 0.25 and distance < reach:
+				camera_rig.add_quake(lerpf(0.05, 0.4, size) * (1.0 - distance / reach))
 		&"slam_landed":
 			if distance < 20.0:
 				camera_rig.add_trauma(lerpf(0.3, 0.85, details.get("power", 0.3)) * (1.0 - distance / 20.0))

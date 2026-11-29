@@ -17,6 +17,11 @@ extends PhysicalObject
 ## GameCharacter._keep_out_of_contacts()), so a light chunk slides away, a heavy rock doesn't budge.
 ## And a rock moving into a character meets an 80 kg body, not a wall: a heavy one keeps going and
 ## carries the character along or knocks it aside (see _plow_through_characters()).
+##
+## Rocks break. A hard knock against the ground or another rock is passed on to Breakage (from the
+## rock striking: a rock lying still may be asleep), which decides what the blow does to each of
+## the two: nothing, a crack, a dent, a split or a shatter, and a crater in the ground. Each rock
+## has its own hidden flaws (`flaw`), and the cracks of earlier blows weaken it (`wear`).
 
 ## Masses (kg) at the two ends of the range earth magic works with: a small chunk, and about the
 ## heaviest piece of the arena it can lift whole (the platform).
@@ -68,8 +73,14 @@ const PLOW_SPEED := 0.5
 
 ## Average size (m) of its bounding box.
 var size := 1.0
-## The matter it is made of, when it comes from the terrain (null for procedural stones).
+## The matter it is made of, when it comes from the terrain (null for procedural stones until
+## they are dented or broken: see get_piece()).
 var piece: TerrainPiece
+## How much stronger or weaker than its matter's strength this rock is (its own flaws): random
+## from 0.8 to 1.25, so the same blow breaks one rock and not another.
+var flaw := 1.0
+## How cracked it is from earlier blows, 0 to Breakage.MAX_WEAR: it is that much weaker.
+var wear := 0.0
 
 var _mesh_instance: MeshInstance3D
 var _collision: CollisionShape3D
@@ -89,14 +100,23 @@ var _still_time := 0.0
 var _last_velocity := Vector3.ZERO
 var _last_spin := Vector3.ZERO
 var _step_velocity := Vector3.ZERO
+## The hardest blow of the last step that Breakage should hear about, sent on the next frame
+## (empty when none).
+var _pending_blow: Dictionary = {}
+## Seconds left before a blow can break it again (a fragment just born), and whether it is
+## being broken (it is about to be replaced by its fragments).
+var _break_cooldown := 0.0
+var _breaking := false
 
 static var _rock_material: PhysicsMaterial
 static var _touch_query: PhysicsShapeQueryParameters3D
+static var _flaws := _random_generator()
 
 
 func _init() -> void:
 	super()
 	kind = &"rock"
+	flaw = _flaws.randf_range(0.8, 1.25)
 	material_kind = Surface.EARTH
 	# Some chunks of earth (lumps, pieces that broke off) have a rounded underside: damp their
 	# spin so they settle instead of rocking for seconds after landing.
@@ -142,6 +162,57 @@ func get_radius() -> float:
 
 func get_volume() -> float:
 	return piece.volume if piece != null else super()
+
+
+## The matter the rock is made of. A procedural stone gets one the first time it is asked (when a
+## blow is hard enough to dent or break it), shaped like its mesh, as heavy as it is.
+func get_piece() -> TerrainPiece:
+	if piece == null and _mesh_instance != null and _mesh_instance.mesh != null:
+		piece = _piece_from_mesh(_mesh_instance.mesh)
+	return piece
+
+
+## How the rock's matter stands up to blows (a procedural stone is stone).
+func get_mechanics() -> MatterMechanics:
+	return piece.get_mechanics() if piece != null else MatterMechanics.of(TerrainMaterials.STONE)
+
+
+## True while a blow is breaking it: it is about to be replaced by its fragments.
+func is_breaking() -> bool:
+	return _breaking
+
+
+## True if a blow may break or dent it now (not a fragment just born, not already breaking).
+func can_break() -> bool:
+	return not _breaking and _break_cooldown <= 0.0 and not is_emerging() and not is_dissolving() and is_inside_tree()
+
+
+## Marks it as being broken (Breakage replaces it with its fragments once they are ready).
+func begin_breaking() -> void:
+	_breaking = true
+
+
+## It didn't come apart after all (Breakage found no way to cut it).
+func cancel_breaking() -> void:
+	_breaking = false
+
+
+## A fragment just broken off: blows don't break it again for `seconds`.
+func hold_together(seconds: float) -> void:
+	_break_cooldown = maxf(_break_cooldown, seconds)
+
+
+## Shows the piece's new shape (after a dent): its mesh, and its hull for collisions. The piece's
+## mesh must have been rebuilt (TerrainPiece.build_mesh()).
+func reshape() -> void:
+	if piece == null or piece.mesh == null or piece.hull.size() < 4:
+		return
+	_mesh_instance.mesh = piece.mesh
+	_mesh_instance.material_override = GameMaterials.terrain()
+	var shape := ConvexPolygonShape3D.new()
+	shape.points = piece.hull
+	_collision.shape = shape
+	size = (piece.dimensions.x + piece.dimensions.y + piece.dimensions.z) / 3.0
 
 
 ## How heavy rock of `mass` kg is on the scale earth magic works with, from 0 (a small chunk) to
@@ -332,6 +403,8 @@ func _update_seat(state: PhysicsDirectBodyState3D, lying: bool) -> void:
 
 func _physics_process(delta: float) -> void:
 	super(delta)
+	if _break_cooldown > 0.0:
+		_break_cooldown -= delta
 	if is_inside_tree() and not freeze and not is_dissolving():
 		_plow_through_characters()
 	if not _pending_knock.is_empty() and _world != null and not is_dissolving():
@@ -339,6 +412,12 @@ func _physics_process(delta: float) -> void:
 		_pending_knock.erase("at")
 		_world.emit_effect(&"impact", at, _pending_knock)
 	_pending_knock = {}
+	if not _pending_blow.is_empty():
+		var blow := _pending_blow
+		_pending_blow = {}
+		var other: Variant = blow["other"] # Untyped: it may have been freed since.
+		if _world != null and _world.breakage != null and is_instance_valid(other) and not is_dissolving():
+			_world.breakage.knock(self, other as Node, blow)
 
 
 ## True if, of this rock and `other` meeting along `normal`, this one is the one striking: it was
@@ -368,6 +447,7 @@ func _consider_knock(state: PhysicsDirectBodyState3D, index: int, other_rock: Ro
 	var speed := absf(closing.dot(normal))
 	if speed < MIN_KNOCK_SPEED:
 		return
+	_consider_blow(state, index, normal, speed, reduced_mass)
 	var momentum := reduced_mass * speed
 	if not _pending_knock.is_empty() and _pending_knock["momentum"] >= momentum:
 		return
@@ -384,6 +464,36 @@ func _consider_knock(state: PhysicsDirectBodyState3D, index: int, other_rock: Ro
 		"ground": on_ground,
 		"stone": other_rock != null,
 	}
+
+
+## Keeps the blow of a new contact `index` (closing at `speed` m/s along `normal`, which points
+## from the other body to this rock) if it is the hardest of the step: Breakage hears about it on
+## the next frame. Its energy is half the push the two gave each other times their closing speed
+## (a knock that doesn't bounce), measured on every contact point between them: a rock struck
+## while it lies on the ground is pinned against it and takes more than a free one.
+func _consider_blow(state: PhysicsDirectBodyState3D, index: int, normal: Vector3, speed: float, reduced_mass: float) -> void:
+	if _world == null or _world.breakage == null:
+		return
+	var id := state.get_contact_collider_id(index)
+	var impulse := 0.0
+	var centroid := Vector3.ZERO
+	var points := 0
+	for k in state.get_contact_count():
+		if state.get_contact_collider_id(k) == id:
+			impulse += absf(state.get_contact_impulse(k).dot(normal))
+			centroid += state.get_contact_local_position(k)
+			points += 1
+	centroid /= float(maxi(points, 1))
+	var spread := 0.0
+	for k in state.get_contact_count():
+		if state.get_contact_collider_id(k) == id:
+			spread = maxf(spread, centroid.distance_to(state.get_contact_local_position(k)))
+	var energy := minf(0.5 * speed * maxf(impulse, reduced_mass * speed), 0.5 * mass * speed * speed)
+	if energy < Breakage.MIN_ENERGY:
+		return
+	if not _pending_blow.is_empty() and float(_pending_blow["energy"]) >= energy:
+		return
+	_pending_blow = {"other": instance_from_id(id), "at": centroid, "normal": normal, "speed": speed, "energy": energy, "spread": spread}
 
 
 ## Box around the rock in the world, as it is turned now (or placed at `at`).
@@ -426,7 +536,48 @@ func _character_against(state: PhysicsDirectBodyState3D) -> bool:
 
 ## True if it is terrain matter lying free, which could settle back into the ground.
 func can_settle() -> bool:
-	return piece != null and holder == null and not is_emerging() and not is_dissolving()
+	return piece != null and holder == null and not is_emerging() and not is_dissolving() and not _breaking
+
+
+## A piece shaped like a procedural stone's mesh (the space inside all its faces), centred on
+## the rock's origin, as heavy as the rock.
+func _piece_from_mesh(mesh: Mesh) -> TerrainPiece:
+	var faces := mesh.get_faces()
+	var normals := PackedVector3Array()
+	var offsets := PackedFloat32Array()
+	for t in range(0, faces.size() - 2, 3):
+		var a := faces[t]
+		var n := (faces[t + 2] - a).cross(faces[t + 1] - a)
+		if n.length_squared() < 1e-10:
+			continue
+		n = n.normalized()
+		if n.dot(a + faces[t + 1] + faces[t + 2]) < 0.0:
+			n = -n # Faces point away from the middle.
+		var offset := n.dot(a)
+		var duplicate := false
+		for k in normals.size():
+			if normals[k].dot(n) > 0.995 and absf(offsets[k] - offset) < 0.02:
+				duplicate = true
+				break
+		if not duplicate:
+			normals.append(n)
+			offsets.append(offset)
+	if normals.is_empty():
+		return null
+	var bounds := mesh.get_aabb()
+	var spacing := clampf((bounds.size.x + bounds.size.y + bounds.size.z) / 3.0 / 7.0, 0.05, 0.34)
+	var shape := func(p: Vector3) -> float:
+		var outside := -INF
+		for k in normals.size():
+			outside = maxf(outside, normals[k].dot(p) - offsets[k])
+		return -outside
+	return TerrainPiece.from_shape(shape, bounds, spacing, TerrainMaterials.STONE, mass, Vector3.ZERO)
+
+
+static func _random_generator() -> RandomNumberGenerator:
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	return rng
 
 
 func _add_visual(mesh: Mesh, material: Material) -> void:

@@ -30,11 +30,37 @@ const COLORS: Array[Color] = [
 ## with the forces of earth magic, so that a 1.5 m chunk of soil weighs about 140 kg.
 const DENSITIES: Array[float] = [0.0, 88.0, 105.0, 100.0, 105.0, 120.0]
 
+## How each kind stands up to blows (see MatterMechanics and Breakage). Game values, tuned with
+## how hard earth magic throws rock.
+## Strength (J/kg): the share of a blow's energy, per kilogram, that a 1 m piece takes before it
+## breaks. Soil breaks easily, cliff rock hardly. Bedrock never does.
+const STRENGTHS: Array[float] = [0.0, 110.0, 170.0, 190.0, 230.0, INF]
+## Hardness: how little it gives under a blow. Of two things knocking together, the one that
+## gives more takes more of the blow: a clod of soil thrown at stone takes most of it.
+const HARDNESS: Array[float] = [1.0, 0.35, 1.0, 1.0, 1.2, 3.0]
+## Crush strength (J/m³): the energy it takes to crush a cubic metre of it into a dent or a
+## crater. Soil dents easily, stone hardly.
+const CRUSH: Array[float] = [1.0, 100000.0, 600000.0, 600000.0, 800000.0, INF]
+## Brittleness (0..1): how it breaks. Brittle rock flies into many sharp pieces once it goes;
+## soil breaks into a few clods.
+const BRITTLENESS: Array[float] = [0.0, 0.25, 0.8, 0.6, 0.85, 1.0]
+## Roughness of the faces it breaks along, relative to the size of the piece: soil breaks lumpy,
+## stone rough, dressed stone clean.
+const ROUGHNESS: Array[float] = [0.0, 0.14, 0.06, 0.025, 0.07, 0.0]
+## Grain (0..1): how much it breaks along straight lines (dressed stone splits square, along the
+## lines it was cut on).
+const GRAIN: Array[float] = [0.0, 0.0, 0.0, 0.85, 0.15, 0.0]
+
 static var _linear_colors := PackedColorArray()
 
 
 static func density_of(id: int) -> float:
 	return DENSITIES[id] if id >= 0 and id < DENSITIES.size() else DENSITIES[STONE]
+
+
+## The value for material `id` in one of the tables above (stone's for an unknown id).
+static func property(table: Array[float], id: int) -> float:
+	return table[id] if id >= 0 and id < table.size() else table[STONE]
 
 
 static func name_of(id: int) -> String:

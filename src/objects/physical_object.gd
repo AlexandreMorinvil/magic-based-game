@@ -62,6 +62,8 @@ const VELOCITY_HISTORY := 4
 
 ## The character currently controlling the object, or null when it is free.
 var holder: GameCharacter = null
+## Once it has broken apart: the biggest of its pieces, which its holder now holds instead.
+var successor: PhysicalObject = null
 ## Node holding the visuals; it is scaled when the object emerges or dissolves.
 var visual_root: Node3D
 

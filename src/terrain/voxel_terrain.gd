@@ -257,6 +257,31 @@ func deposit(piece: TerrainPiece, xform: Transform3D) -> bool:
 	return true
 
 
+## Dents the terrain at `at` (a point on its surface) along `into` (the way the blow drives into
+## it): a round dent of `radius` m, `depth` m deep in the middle, whose matter is piled in a low
+## rim around it (Fracture.press()), so no matter is lost. Bedrock doesn't move. Anything the dent
+## leaves hanging breaks off. Returns "removed" and "added" (m³).
+func dent(at: Vector3, into: Vector3, radius: float, depth: float) -> Dictionary:
+	if grid == null:
+		return {"removed": 0.0, "added": 0.0}
+	var result := Fracture.press(grid, at, into, radius, depth, bedrock_height)
+	var changed: PackedInt32Array = result["changed"]
+	if changed.is_empty():
+		return result
+	version += 1
+	_mark_points(changed)
+	var loose := _break_off_unsupported(changed)
+	if loose.is_empty():
+		_rebuild_dirty(0.0, at) # The chunk it is in now; any other it reaches over the next frames.
+	else:
+		flush() # The terrain must stop drawing what is about to fall as a rock.
+	var reach := radius * Fracture.RIM_REACH + grid.spacing
+	_wake_objects(AABB(at - Vector3.ONE * reach, Vector3.ONE * reach * 2.0))
+	for broken in loose:
+		piece_detached.emit(broken)
+	return result
+
+
 ## Rebuilds every chunk changed since the last rebuild, now.
 func flush() -> void:
 	for key in _dirty.keys():

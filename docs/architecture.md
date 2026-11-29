@@ -3,8 +3,9 @@
 How the code is organised and why. It covers what exists after Milestone 1, Stage 2, the
 terrain step that made the whole arena out of matter, big rocks (cutting rock that sticks out
 of the ground free and lifting it whole, limited by mastery), water (lying on the terrain,
-flowing, and ready to be bent), and movement (the motor that chains dashes, walls, ledges,
-glides and slams). The long-term design is in
+flowing, and ready to be bent), movement (the motor that chains dashes, walls, ledges,
+glides and slams), and matter breaking under blows (rocks cracking, splitting and shattering,
+craters in the ground, columns snapping). The long-term design is in
 [`game_design.md`](game_design.md).
 
 ## Three layers
@@ -291,6 +292,77 @@ VoxelTerrain ──changed(box)──▶ WaterField ◀── bodies (World): ro
 - **Limits.** One surface per column (no water under water; a waterfall is a steep slope). Tunnels dug
   later will need water that can lie at more than one height in a column.
 
+## Breaking and deforming matter
+
+Rocks break, and the ground dents, when things are smashed together. The rules don't know what
+struck: a rock knocking into something is one source of blows, a blast another, and any later magic
+(a fireball, a spike, a sword) uses the same entry points (`src/matter/`).
+
+```
+Rock (striker) ──knock──▶ Breakage ──share of the energy──▶ strike(rock)  ─▶ crack · dent · split · shatter
+                          (World)                       └─▶ strike_ground ─▶ crater (+ rim) · snap an outcrop
+any magic ──Impact / blast()──┘          │
+                                         ▼ queued, BUDGET_MS per frame
+                         Fracture (geometry on VoxelGrids)  ─▶ fragments (Rocks of kind "fragment")
+                         VoxelTerrain.dent() · sever()      ─▶ craters, snapped columns
+```
+
+- **`Impact`** is a blow to matter: the energy the struck matter takes, where, which way, how wide
+  and what struck. It is to matter what `Hit` is to a character.
+- **`MatterMechanics`** is how matter stands up to blows: strength (J/kg a 1 m piece takes before
+  it breaks), hardness (who takes more of a knock), crush strength (J/m³ to dent it), brittleness
+  (how many pieces), roughness and grain (how its broken faces look). Each material's values are in
+  `TerrainMaterials` (soil breaks and dents easily into a few clods; stone is strong and brittle;
+  dressed stone splits square; cliff rock is the toughest; bedrock never breaks). A piece made of
+  several gets their average. Ice, wood or a frozen wall later only need their own values.
+- **`Breakage`** (a child of `World`, `world.breakage`) decides what a blow does:
+  - *Sharing a knock.* A rock that strikes something reports the energy the knock spent (half the
+    push between them times their closing speed, from the physics step's contact impulses; a rock
+    lying on the ground and struck from above counts as pinned against it). Of the two, the one
+    that gives more takes more of it, and the ground gives twice as much as a loose rock of the same
+    matter. A soil clod thrown at stone takes most of the blow; a stone thrown at soil ground leaves
+    most of it to the ground.
+  - *A rock* compares its share per kilogram with its strength: its matter's, lower for bigger
+    rocks (bigger flaws), times its own hidden flaws (`Rock.flaw`, 0.8 to 1.25), less the cracks of
+    earlier blows (`Rock.wear`). A long rock struck across its length snaps far sooner (like a
+    beam). From weakest to hardest the blow: does nothing; cracks it and, if it crushes enough to
+    show, dents it where it was struck; splits it in two (across its length if it is long, along the
+    blow if it is compact); shatters it into more pieces the harder the blow and the more brittle the
+    rock, smaller where it was struck. A rock breaking under another hardly slows the striker.
+  - *The ground's share* crushes a crater (deep in soil, shallow in stone, none in bedrock), unless
+    the blow is hard enough to snap what stands out of the ground there (a column, a wall, a step, a
+    spire, a boulder, found by `VoxelTerrain.find_outcrop()`): the part above where it was struck
+    breaks off as a rock, thrown by the blow. Tall, thin things snap far sooner when struck from the
+    side.
+  - `blast(center, energy, radius)` is an explosion: every rock in reach takes the share of the
+    energy its size catches and is thrown back, and the ground under it is cratered. It does nothing
+    to characters (a blast's `Hit`s are the caller's to give).
+- **`Fracture`** does the geometry, on any `VoxelGrid`, so a rock's piece and the terrain share it:
+  - *Breaking* cuts a piece along the planes of a Voronoi diagram: each fragment is the matter
+    nearer its seed than any other. Two seeds facing across a plane split it; more seeds, crowded
+    where it was struck, shatter it; seeds on a lattice give dressed stone its square blocks. Every
+    point of the piece goes to one fragment, so their masses add up to the rock's exactly, and the
+    broken faces get a roughness that is the same on both sides, so the pieces fit back together.
+    Fragments are sampled on the rock's own grid (only small ones on a finer one), and the dual
+    contouring mesher turns the cut planes into crisp faces.
+  - *Denting* (`press()`) pushes a surface in along the blow, a round bowl deepest in its middle,
+    following the surface whatever way it faces, and piles what it pushed away in a low rim around
+    it: the same volume, so no matter is lost. `VoxelTerrain.dent()` uses it for craters (bedrock
+    never moves; anything left hanging breaks off), a rock's piece for dents.
+- **Matter is kept.** Fragments are `Rock`s of kind `&"fragment"` with their own pieces: they can be
+  grabbed, thrown, broken again and settle back into the ground. A rock held when it breaks leaves
+  its holder holding its biggest piece (`PhysicalObject.successor`).
+- **Cost.** A weak blow is dismissed after a few multiplications, and a rock's shape (its long axis)
+  is read from its hull's corners, not its grid. The real work is queued and done a step at a time
+  (plan the cuts, build one fragment, mesh it, swap; press a dent; crater the ground), within
+  `BUDGET_MS` (4 ms) per physics frame; a shatter into 8 takes 2 to 3 frames in a window. Dust and
+  sound are sent at once, so the pieces come out of the dust. Craters merge while they wait, and
+  past World's limits at most one old rock settles into the ground per frame, so a burst of
+  fragments never costs a burst of terrain rebuilds.
+- **Presentation.** `&"rock_broke"` (`mode` split, shatter or snap), `&"rock_dented"` and
+  `&"ground_dented"` events: chips and dust (more dust for soil), a crack for stone and a crumble for
+  earth, a jolt of the camera for a nearby break and a shake of the ground for a big crater.
+
 ## Shared physical vocabulary
 
 What lets abilities, objects and, later, different kinds of magic interact without pairwise rules:
@@ -304,7 +376,8 @@ What lets abilities, objects and, later, different kinds of magic interact witho
     more slowly than its mass (so a column still moves, heavily), holds it off to the side, and
     makes it cost energy every second.
   - *Impacts:* damage and knockback come from momentum (mass × closing speed), so heavier or
-    faster objects hit harder. They are delivered as a `Hit`.
+    faster objects hit harder. They are delivered as a `Hit`. What a rock's knock does to the rock
+    itself and to what it struck is `Breakage`'s (see "Breaking and deforming matter").
   - *Lifetime:* objects can *emerge* from a surface before becoming physical, and *dissolve*.
     Some kinds disappear after resting a long time; rocks never do (see "Matter is conserved").
 - **`Hit`**: damage, impulse (kg·m/s), contact point, source and tags. Anything with

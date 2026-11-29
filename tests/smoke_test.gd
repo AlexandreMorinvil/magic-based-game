@@ -11,7 +11,11 @@ extends SceneTree
 ## the ground, a charge that grows with its weight, the cut raised with the wheel, the limits of
 ## each mastery level, heavy rock draining energy while held), rocks knocking the ground, heavy
 ## rocks that running into them or pressing a light rock against them hardly moves and that
-## carry a character along or knock it aside instead of stopping dead against it, and the water (ponds at rest costing
+## carry a character along or knock it aside instead of stopping dead against it, rocks breaking
+## (a long one snapping in two where a compact one only dents, harder blows shattering, soil before
+## stone, cracks adding up, a held rock leaving its biggest piece held, a boulder crushing a rock
+## under it, the pieces holding all the matter) and denting the ground (a crater with a rim that
+## keeps the ground's matter, less in stone, a blast), and the water (ponds at rest costing
 ## nothing, water pouring into a trench dug from the pond and out of the cistern down its channel,
 ## rocks splashing in, sinking slowly and pushing the water aside, wading and swimming, a mass of
 ## water taken out and splashing back, earth pulled out of the pond's bed, and every drop kept).
@@ -76,7 +80,8 @@ func _run() -> void:
 		_test_rock_hits_dummy, _test_grab_drop_energy, _test_bending_on_the_move,
 		_test_digging, _test_chunk_shapes, _test_pit_shape, _test_walls_and_cliffs, _test_collapse,
 		_test_outcrops_found, _test_sever_column, _test_sever_cancel_and_tap, _test_sever_raised_cut,
-		_test_mastery_limits, _test_settling, _test_rock_knocks, _test_heavy_rocks, _test_heavy_rocks_plow, _test_limits_and_reset,
+		_test_mastery_limits, _test_settling, _test_rock_knocks, _test_heavy_rocks, _test_heavy_rocks_plow,
+		_test_rock_breaking, _test_craters, _test_snapping, _test_limits_and_reset,
 		_test_water_at_rest, _test_water_digging, _test_water_cistern, _test_water_bodies,
 		_test_wading_and_swimming, _test_water_blob, _test_water_bed_extraction, _test_water_reset,
 		_test_hud_and_pause,
@@ -1578,6 +1583,244 @@ func _drop_rock(spot: Vector3, size: float, rock_mass: float, height: float, kno
 			await _frames(2)
 			break
 	return knocks[0] if not knocks.is_empty() else {}
+
+
+## Rocks break and dent under blows (Breakage). The same blow for their weight snaps a long rock in
+## two across its length and only dents a compact one; a harder one shatters it into pieces that
+## hold all its matter; soil breaks under a blow stone stands; cracks from earlier blows add up; a
+## rock held when it breaks leaves its biggest piece held; a boulder dropped on a rock lying on the
+## ground crushes it; and the work is spread over frames.
+func _test_rock_breaking() -> void:
+	var breakage: Breakage = main.world.breakage
+	main.world.reset_arena()
+	await _frames(5)
+	var spot := home + Vector3(1.5, 1.8, -6.0)
+	var bar := _block_rock(Vector3(1.2, 0.22, 0.22), TerrainMaterials.STONE, spot)
+	var block := _block_rock(Vector3(0.42, 0.4, 0.4), TerrainMaterials.STONE, spot + Vector3(0.0, 0.0, -3.0))
+	await _frames(2)
+	var bar_mass := bar.mass
+	var bar_at := bar.global_position
+	# Per kilogram: well below what breaks the block, far more than a long rock takes across.
+	var blow := 0.6 * breakage.strength_of(block)
+	var bar_outcome := breakage.strike(bar, Impact.create(blow * bar.mass, bar_at + Vector3.UP * 0.22, Vector3.DOWN))
+	var block_outcome := breakage.strike(block, Impact.create(blow * block.mass, block.global_position + Vector3.UP * 0.4, Vector3.DOWN))
+	await _until_broken(breakage)
+	var halves := _pieces_near(bar_at, 2.0)
+	var halves_mass := 0.0
+	for half in halves:
+		halves_mass += half.mass
+	var apart := absf(halves[0].global_position.x - halves[1].global_position.x) if halves.size() == 2 else 0.0
+	_check("a long rock struck across its length snaps in two", bar_outcome == Breakage.Outcome.SPLIT and halves.size() == 2 and absf(halves_mass - bar_mass) < bar_mass * 0.001 and apart > 0.8, "outcome %d, %d pieces of %.2f kg (was %.2f kg), %.2f m apart along it" % [bar_outcome, halves.size(), halves_mass, bar_mass, apart])
+	var block_whole := is_instance_valid(block) and not block.is_queued_for_deletion()
+	_check("a compact rock of the same stone struck alike only dents and cracks", block_outcome == Breakage.Outcome.DENT and block_whole and block.wear > 0.0, "outcome %d, whole %s" % [block_outcome, block_whole])
+	await _shot("19_rock_split.png")
+	# A much harder blow shatters the block.
+	var block_mass := block.mass
+	var block_at := block.global_position
+	breakage.longest_step_ms = 0.0
+	var shatter := breakage.strike(block, Impact.create(2.5 * breakage.strength_of(block) * block.mass, block_at + Vector3.UP * 0.4, Vector3.DOWN))
+	var frames := await _until_broken(breakage)
+	var shards := _pieces_near(block_at, 1.5)
+	var shards_mass := 0.0
+	for shard in shards:
+		shards_mass += shard.mass
+	_check("a much harder blow shatters it into pieces that hold all its matter", shatter == Breakage.Outcome.SHATTER and shards.size() >= 4 and absf(shards_mass - block_mass) < block_mass * 0.001, "outcome %d, %d pieces of %.2f kg (was %.2f kg)" % [shatter, shards.size(), shards_mass, block_mass])
+	_check("breaking is spread over frames, never one long one", frames <= 30 and breakage.longest_step_ms < 20.0, "%d frames, longest step %.1f ms" % [frames, breakage.longest_step_ms])
+	await _frames(3)
+	await _shot("20_rock_shattered.png")
+	if shots_dir != "":
+		await _frames(60)
+		await _shot("20b_pieces_landed.png")
+	var shard := shards[0] if not shards.is_empty() else null
+	_check("its pieces are rocks that can be grabbed and settle into the ground", shard != null and shard.can_be_grabbed_by(player) and shard.piece != null and shard.kind == &"fragment")
+
+	# Soil breaks under a blow that stone stands, and cracks add up.
+	main.world.reset_arena()
+	await _frames(5)
+	var clod := _block_rock(Vector3(0.4, 0.4, 0.4), TerrainMaterials.SOIL, spot)
+	var stone := _block_rock(Vector3(0.4, 0.4, 0.4), TerrainMaterials.STONE, spot + Vector3(0.0, 0.0, -3.0))
+	await _frames(2)
+	var per_kg := 130.0
+	var soil_outcome := breakage.strike(clod, Impact.create(per_kg * clod.mass, clod.global_position + Vector3.UP * 0.4, Vector3.DOWN))
+	var stone_outcome := breakage.strike(stone, Impact.create(per_kg * stone.mass, stone.global_position + Vector3.UP * 0.4, Vector3.DOWN))
+	_check("soil breaks under a blow stone stands", soil_outcome >= Breakage.Outcome.SPLIT and stone_outcome < Breakage.Outcome.SPLIT, "soil %d, stone %d" % [soil_outcome, stone_outcome])
+	var hits := 1
+	while is_instance_valid(stone) and not stone.is_breaking() and hits < 6:
+		await _until_broken(breakage)
+		breakage.strike(stone, Impact.create(per_kg * stone.mass, stone.global_position + Vector3.UP * 0.4, Vector3.DOWN))
+		hits += 1
+	_check("blows that each leave a rock whole break it in the end", hits <= 4 and is_instance_valid(stone) and stone.is_breaking(), "broke on blow %d" % hits)
+	await _until_broken(breakage)
+
+	# A rock held when it breaks: the caster holds its biggest piece.
+	main.world.reset_arena()
+	await _frames(5)
+	await _pull_rock(home + Vector3(2.0, 0.0, -5.0), rock_ability.data.max_chunk_size)
+	var held := rock_ability.rock
+	held.flaw = 1.0
+	breakage.strike(held, Impact.create(1.6 * breakage.strength_of(held) * held.mass, held.global_position + Vector3.UP * 0.3, Vector3.DOWN))
+	await _until_broken(breakage)
+	await _frames(3)
+	var kept := rock_ability.rock
+	var biggest := 0.0
+	for piece in _pieces_near(held.global_position if is_instance_valid(held) else kept.global_position, 3.0):
+		biggest = maxf(biggest, piece.mass)
+	_check("a rock held when it breaks leaves its biggest piece held", is_instance_valid(kept) and kept != held and kept.kind == &"fragment" and kept.holder == player and rock_ability.state == RockManipulationAbility.State.HOLDING and is_equal_approx(kept.mass, biggest), "held %s, kind %s, state %d" % [kept, kept.kind if is_instance_valid(kept) else &"", rock_ability.state])
+	await _press(&"ability_secondary")
+
+	# Smashing one rock on another for real: a boulder dropped on a clod lying on the ground.
+	main.world.reset_arena()
+	await _frames(5)
+	var broke: Array[Dictionary] = []
+	var listener := func(kind: StringName, _at: Vector3, details: Dictionary) -> void:
+		if kind == &"rock_broke":
+			broke.append(details)
+	main.world.effect_requested.connect(listener)
+	var ground := home + Vector3(-3.0, 0.0, 4.0)
+	ground.y = terrain.get_surface_height(ground.x, ground.z)
+	var lying := _block_rock(Vector3(0.4, 0.35, 0.4), TerrainMaterials.SOIL, ground + Vector3.UP * 0.4, true)
+	for i in 60:
+		await physics_frame
+		if lying.sleeping:
+			break
+	var lying_mass := lying.mass
+	var boulder := Rock.new()
+	boulder.build(Vector3.ONE * 1.5, 4, 3000.0)
+	main.world.spawn(boulder, boulder.kind)
+	boulder.global_position = lying.global_position + Vector3.UP * 3.5
+	await _frames(90)
+	var crushed := broke.filter(func(details: Dictionary) -> bool: return absf(float(details["mass"]) - lying_mass) < 0.5)
+	_check("a boulder dropped on a rock lying on the ground crushes it", not crushed.is_empty() and crushed[0]["mode"] == &"shatter", "breaks %s" % [broke])
+	main.world.effect_requested.disconnect(listener)
+
+
+## A heavy rock landing on soil leaves a crater with a rim, and the ground keeps all its matter;
+## landing on stone, the same rock leaves a far smaller dent. A blast breaks the rocks around it
+## and craters the ground under it.
+func _test_craters() -> void:
+	var breakage: Breakage = main.world.breakage
+	main.world.reset_arena()
+	await _frames(5)
+	var spot := home + Vector3(4.0, 0.0, 2.0)
+	spot.y = terrain.get_surface_height(spot.x, spot.z)
+	var box := AABB(spot - Vector3(3.0, 2.0, 3.0), Vector3(6.0, 4.0, 6.0))
+	var before := terrain.measure_volume(box)
+	var soil_dent := await _drop_heavy(spot)
+	var after := terrain.measure_volume(box)
+	_check("a heavy rock landing on soil leaves a crater with a rim", soil_dent["depth"] > 0.15 and soil_dent["rim"] > 0.01, "crater %.2f m deep, rim %.3f m high" % [soil_dent["depth"], soil_dent["rim"]])
+	_check("the crater keeps the ground's matter (pushed into its rim)", absf(after - before) < 0.01, "ground in the box %.4f m³ -> %.4f m³" % [before, after])
+	if shots_dir != "":
+		await _teleport(spot + Vector3(-2.5, 0.0, 3.5), 0.0)
+		await _aim_at(spot + Vector3(1.5, 0.0, -1.0))
+		await _frames(60)
+		await _shot("21_crater.png")
+	var platform := Vector3(-17.0, 0.0, -15.0)
+	platform.y = terrain.get_surface_height(platform.x, platform.z)
+	var stone_dent := await _drop_heavy(platform)
+	_check("on stone the same rock leaves a far smaller dent", stone_dent["depth"] < soil_dent["depth"] * 0.5, "soil %.2f m, stone %.2f m" % [soil_dent["depth"], stone_dent["depth"]])
+	# A blast among two rocks lying on soil.
+	main.world.reset_arena()
+	await _frames(5)
+	var center := spot + Vector3.UP * 0.6
+	var near: Array[Rock] = [
+		_block_rock(Vector3(0.4, 0.4, 0.4), TerrainMaterials.SOIL, center + Vector3(1.1, 0.0, 0.0)),
+		_block_rock(Vector3(0.4, 0.4, 0.4), TerrainMaterials.STONE, center + Vector3(-0.9, 0.0, 0.6)),
+	]
+	await _frames(2)
+	breakage.blast(center, 800000.0, 5.0)
+	await _until_broken(breakage)
+	# Untyped: the rocks that broke are freed.
+	var still_whole := near.filter(func(rock: Variant) -> bool: return is_instance_valid(rock) and not (rock as Node).is_queued_for_deletion())
+	var blasted := spot.y - terrain.get_surface_height(spot.x, spot.z)
+	_check("a blast breaks the rocks around it and craters the ground", still_whole.is_empty() and blasted > 0.08, "%d rocks left whole, ground %.2f m lower" % [still_whole.size(), blasted])
+
+
+## What stands out of the ground snaps under a hard enough blow, where it was struck: a column
+## struck from the side halfway up loses its top, which falls as a rock pushed by the blow, while a
+## weaker blow leaves it standing.
+func _test_snapping() -> void:
+	var breakage: Breakage = main.world.breakage
+	main.world.reset_arena()
+	await _frames(5)
+	var column := Vector3(21.0, 0.0, 11.0)
+	var side := Vector3(column.x - 0.95, 3.0, column.z)
+	var weak := breakage.strike_ground(Impact.create(20000.0, side, Vector3.RIGHT))
+	await _until_broken(breakage)
+	_check("a weak blow leaves a column standing", weak < Breakage.Outcome.SPLIT and terrain.is_solid(column + Vector3.UP * 5.0), "outcome %d" % weak)
+	var rocks_before: int = main.world.count_objects(&"rock")
+	var strong := breakage.strike_ground(Impact.create(150000.0, side, Vector3.RIGHT))
+	await _until_broken(breakage)
+	await _frames(10)
+	var top: Rock = null
+	for child in main.world.spawned.get_children():
+		if child is Rock and (child as Rock).mass > 300.0:
+			top = child
+	var standing := terrain.is_solid(column + Vector3.UP * 1.5)
+	_check("a hard blow from the side snaps a column where it was struck", strong >= Breakage.Outcome.SPLIT and not terrain.is_solid(column + Vector3.UP * 5.0) and standing and top != null and main.world.count_objects(&"rock") == rocks_before + 1, "outcome %d, base standing %s, top %s" % [strong, standing, "%.0f kg" % top.mass if top != null else "none"])
+	_check("the part it snapped off is pushed by the blow", top != null and top.linear_velocity.x > 0.3, "velocity %s" % (top.linear_velocity if top != null else Vector3.ZERO))
+	if shots_dir != "":
+		await _teleport(column + Vector3(-6.0, 0.0, 6.0), -PI * 0.25)
+		await _aim_at(column + Vector3.UP * 2.0)
+		await _frames(40)
+		await _shot("22_column_snapped.png")
+
+
+## Drops a 4 t stone from 3 m onto `spot` (on the ground), takes it away once it has landed and
+## returns the dent it left: how deep under where the ground was ("depth") and the highest the
+## ground stands around it ("rim"), both in metres.
+func _drop_heavy(spot: Vector3) -> Dictionary:
+	var heavy := Rock.new()
+	heavy.build(Vector3.ONE * 1.6, 4, 4000.0)
+	heavy.flaw = 1.0
+	main.world.spawn(heavy, heavy.kind)
+	heavy.global_position = spot + Vector3.UP * 4.6
+	await _frames(90)
+	var landed := heavy.global_position
+	heavy.queue_free()
+	await _until_broken(main.world.breakage)
+	await _frames(3)
+	var rim := -INF
+	for k in 16:
+		var around := Vector2.from_angle(TAU * k / 16.0) * 1.5
+		rim = maxf(rim, terrain.get_surface_height(landed.x + around.x, landed.z + around.y) - spot.y)
+	return {"depth": spot.y - terrain.get_surface_height(landed.x, landed.z), "rim": rim}
+
+
+## A stone of `material` shaped like a box of half size `half` (m) centred on `at`, made as real
+## matter (a TerrainPiece sampled every 0.1 m), with no hidden flaws; weightless unless `falls`.
+func _block_rock(half: Vector3, material: int, at: Vector3, falls := false) -> Rock:
+	var shape := func(p: Vector3) -> float:
+		var q := (p - at).abs() - half
+		return -(Vector3(maxf(q.x, 0.0), maxf(q.y, 0.0), maxf(q.z, 0.0)).length() + minf(maxf(q.x, maxf(q.y, q.z)), 0.0))
+	var piece := TerrainPiece.from_shape(shape, AABB(at - half, half * 2.0), 0.1, material)
+	var rock := Rock.new()
+	rock.build_from_piece(piece)
+	rock.position = piece.center
+	rock.flaw = 1.0
+	main.world.spawn(rock, rock.kind)
+	if not falls:
+		rock.gravity_scale = 0.0
+	rock.reset_physics_interpolation()
+	return rock
+
+
+## Waits until Breakage has done all its queued work (at most 60 frames); returns the frames waited.
+func _until_broken(breakage: Breakage) -> int:
+	var waited := 0
+	while breakage.is_busy() and waited < 60:
+		await physics_frame
+		waited += 1
+	return waited
+
+
+## The fresh pieces of broken rock within `reach` m of `at`.
+func _pieces_near(at: Vector3, reach: float) -> Array[Rock]:
+	var found: Array[Rock] = []
+	for child in main.world.spawned.get_children():
+		var rock := child as Rock
+		if rock != null and rock.kind == &"fragment" and not rock.is_queued_for_deletion() and rock.global_position.distance_to(at) < reach:
+			found.append(rock)
+	return found
 
 
 func _test_limits_and_reset() -> void:
