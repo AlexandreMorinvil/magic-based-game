@@ -4,7 +4,9 @@ extends Node3D
 ## rock is cut free, dust trickling from the cut while it is being cut (or from under a heavy rock
 ## being lifted), a burst when matter breaks off, dust and chips on impacts (bigger for harder
 ## hits), splashes of water (rocks and characters falling in or bursting out, masses of water
-## landing) and floating damage numbers. Under water there is no dust.
+## landing), the dust of a character's moves (a dash, a jump in the air, a kick off a wall, a
+## hard landing, the ring thrown out by a slam) and floating texts (damage numbers, a dodge).
+## Under water there is no dust.
 ## It only listens to the World's presentation events and to characters being damaged:
 ## removing this node changes nothing in the game.
 
@@ -73,6 +75,29 @@ func _on_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
 			_dust_burst(at, int(6 + radius * 10.0), 0.4 + radius, 1.2, 1.0)
 		&"rock_thrown", &"rock_grabbed", &"rock_dropped", &"object_dissolved":
 			_dust_burst(at, 5, 0.4, 1.2, 0.6)
+		&"dash":
+			# Dust kicked up behind a dash from the ground; a thin puff in the air.
+			var back: Vector3 = -(details.get("direction", Vector3.FORWARD) as Vector3)
+			if details.get("airborne", false):
+				_puff(at + Vector3.UP * 0.9, back, 5, 0.3, 3.0, 0.3)
+			else:
+				_puff(at, (back + Vector3.UP * 0.5).normalized(), 9, 0.5, 5.0, 0.45)
+		&"air_jump":
+			_puff(at, Vector3.DOWN, 7, 0.35, 2.5, 0.35)
+		&"wall_jump":
+			_puff(at + Vector3.UP * 0.6, -(details.get("normal", Vector3.BACK) as Vector3), 6, 0.35, 2.0, 0.4)
+		&"wall_run_started", &"mantle":
+			_dust_burst(at, 4, 0.3, 1.0, 0.4)
+		&"hard_landing":
+			var weight := clampf(float(details.get("speed", 15.0)) / 40.0, 0.2, 1.0)
+			_skirt(at, int(8 + weight * 14.0), 0.4 + weight * 0.5, 3.0 + weight * 4.0, 0.7)
+		&"slam_landed":
+			var power: float = details.get("power", 0.3)
+			_skirt(at, int(18 + power * 30.0), 0.7 + power * 0.9, 7.0 + power * 9.0, 0.9 + power * 0.4)
+			_dust_burst(at, int(8 + power * 12.0), 0.6 + power * 0.6, 2.0 + power * 3.0, 1.1)
+			_chips(at, int(8 + power * 22.0), 5.0 + power * 6.0)
+		&"dodged":
+			_float_text(details.get("at", at + Vector3.UP * 1.2), "Dodge", Color(0.65, 0.9, 1.0), 40)
 
 
 ## Water thrown up where something hit the water or burst out of it, or where a mass of water
@@ -127,19 +152,27 @@ func _is_underwater(at: Vector3) -> bool:
 
 
 func _on_character_damaged(hit: Hit, _character: GameCharacter) -> void:
-	if hit.damage < 0.5 or get_child_count() >= MAX_LIVE_EFFECTS:
+	if hit.damage < 0.5:
+		return
+	var color := Color(1.0, 0.9, 0.4).lerp(Color(1.0, 0.3, 0.2), clampf(hit.damage / 40.0, 0.0, 1.0))
+	_float_text(hit.position, str(roundi(hit.damage)), color, int(clampf(36.0 + hit.damage * 1.2, 36.0, 96.0)))
+
+
+## A short text that rises from `at` and fades: damage numbers, a dodge.
+func _float_text(at: Vector3, text: String, color: Color, font_size: int) -> void:
+	if get_child_count() >= MAX_LIVE_EFFECTS:
 		return
 	var label := Label3D.new()
-	label.text = str(roundi(hit.damage))
+	label.text = text
 	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	label.no_depth_test = true
-	label.font_size = int(clampf(36.0 + hit.damage * 1.2, 36.0, 96.0))
+	label.font_size = font_size
 	label.outline_size = 12
 	label.pixel_size = 0.006
-	label.modulate = Color(1.0, 0.9, 0.4).lerp(Color(1.0, 0.3, 0.2), clampf(hit.damage / 40.0, 0.0, 1.0))
+	label.modulate = color
 	label.outline_modulate = Color(0.0, 0.0, 0.0, 0.8)
 	add_child(label)
-	label.global_position = hit.position + Vector3(randf_range(-0.2, 0.2), 0.4, randf_range(-0.2, 0.2))
+	label.global_position = at + Vector3(randf_range(-0.2, 0.2), 0.4, randf_range(-0.2, 0.2))
 	var tween := label.create_tween()
 	tween.set_parallel(true)
 	tween.tween_property(label, "global_position", label.global_position + Vector3.UP * 1.1, 0.9).set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_CUBIC)
@@ -204,6 +237,33 @@ func _dust_burst(at: Vector3, amount: int, size: float, speed: float, lifetime: 
 	if get_child_count() >= MAX_LIVE_EFFECTS:
 		return
 	var dust := _make_dust(at, amount, size, speed, lifetime)
+	dust.finished.connect(dust.queue_free)
+	dust.emitting = true
+
+
+## A short puff of dust thrown along `direction` (a dash, a jump in the air, a kick off a wall).
+func _puff(at: Vector3, direction: Vector3, amount: int, size: float, speed: float, lifetime: float) -> void:
+	if get_child_count() >= MAX_LIVE_EFFECTS:
+		return
+	var dust := _make_dust(at, amount, size, speed, lifetime, direction)
+	dust.spread = 28.0
+	dust.damping_min = 6.0
+	dust.damping_max = 10.0
+	dust.global_position = at + Vector3.UP * 0.1
+	dust.finished.connect(dust.queue_free)
+	dust.emitting = true
+
+
+## A ring of dust thrown out along the ground from `at` (a hard landing, a slam).
+func _skirt(at: Vector3, amount: int, size: float, speed: float, lifetime: float) -> void:
+	if get_child_count() >= MAX_LIVE_EFFECTS:
+		return
+	var dust := _make_dust(at, amount, size, speed, lifetime)
+	dust.spread = 88.0
+	dust.initial_velocity_min = speed * 0.6
+	dust.emission_sphere_radius = 0.5
+	dust.damping_min = 5.0
+	dust.damping_max = 8.0
 	dust.finished.connect(dust.queue_free)
 	dust.emitting = true
 

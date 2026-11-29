@@ -17,10 +17,13 @@ extends Node3D
 ## Characters spawn wherever they are placed in main.tscn; keep the centre and the south side
 ## of the arena clear for them.
 
-## The playable area is a square of 2 x HALF_SIZE metres.
+## The arena floor is a square of 2 x HALF_SIZE metres, ringed by cliffs.
 const HALF_SIZE := 30.0
+## The invisible boundary stands this far from the centre: behind the cliff faces, on top of the
+## cliffs, so they can be run up and stood on, short of their outer edge.
+const BOUNDARY_DISTANCE := 33.5
 ## Height of the invisible boundary walls. Taller than the cliffs so nothing escapes.
-const BOUNDARY_HEIGHT := 16.0
+const BOUNDARY_HEIGHT := 18.0
 const COMBAT_RING_RADIUS := 13.0
 
 ## Distance between terrain grid points (m): smaller is more detailed but slower to rebuild.
@@ -598,20 +601,21 @@ func _add_cistern(grid: VoxelGrid) -> void:
 
 #endregion
 
-## Invisible walls at the edge of the playable area. They are on their own physics layer:
-## they stop characters, objects and the camera, but the crosshair passes through them, so the
-## cliff faces behind them can still be targeted.
+## Invisible walls at the edge of the playable area: on top of the cliffs, a few metres behind
+## their faces, so the cliffs can be climbed and stood on but not left. They are on their own
+## physics layer: they stop characters, objects and the camera, but the crosshair passes through
+## them.
 func _build_boundary() -> void:
 	var sides := {"North": Vector3.FORWARD, "East": Vector3.RIGHT, "South": Vector3.BACK, "West": Vector3.LEFT}
 	for side_name: String in sides:
 		var outward: Vector3 = sides[side_name]
-		var span := HALF_SIZE * 2.0 + 8.0
+		var span := BOUNDARY_DISTANCE * 2.0 + 8.0
 		var wall_size := Vector3(span, BOUNDARY_HEIGHT, 4.0) if absf(outward.z) > 0.5 else Vector3(4.0, BOUNDARY_HEIGHT, span)
 		var wall := StaticBody3D.new()
 		wall.name = "Boundary" + side_name
 		wall.collision_layer = PhysicsLayers.BOUNDARY
 		wall.collision_mask = 0
-		wall.position = outward * (HALF_SIZE + 2.0) + Vector3.UP * (BOUNDARY_HEIGHT * 0.5 - 1.0)
+		wall.position = outward * (BOUNDARY_DISTANCE + 2.0) + Vector3.UP * (BOUNDARY_HEIGHT * 0.5 - 1.0)
 		var box := BoxShape3D.new()
 		box.size = wall_size
 		var collision := CollisionShape3D.new()

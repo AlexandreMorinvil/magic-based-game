@@ -1,7 +1,7 @@
 class_name Hud
 extends CanvasLayer
-## Heads-up display and menus, built from code: crosshair (with charge arc), health and magic
-## resource bars, abilities with their keys, a context hint, controls panel, debug info,
+## Heads-up display and menus, built from code: crosshair (with charge arc), health, stamina
+## and magic resource bars, abilities with their keys, a context hint, controls panel, debug info,
 ## messages, and the pause overlay (click to play, mouse settings).
 ## Presentation only: it reads the world and the player and reports clicks to Main. Magic is
 ## shown through MagicSystem's generic queries, so other kinds of magic need no HUD changes.
@@ -13,6 +13,8 @@ const ACCENT := Color(0.96, 0.63, 0.26)
 const TEXT_COLOR := Color(0.95, 0.94, 0.91)
 const MUTED_TEXT := Color(0.78, 0.77, 0.74)
 const PANEL_COLOR := Color(0.07, 0.08, 0.11, 0.84)
+const STAMINA_COLOR := Color(0.55, 0.85, 0.42)
+const STAMINA_REFUSED_COLOR := Color(0.95, 0.3, 0.25)
 const MARGIN := 20
 
 var _world: World
@@ -23,6 +25,11 @@ var _crosshair: Crosshair
 var _vitals: VBoxContainer
 var _health_bar: ProgressBar
 var _health_label: Label
+## Stamina (what dashing, walls and gliding cost): its bar, and the red flash when a move is
+## refused for lack of it.
+var _stamina_bar: ProgressBar
+var _stamina_fill: StyleBoxFlat
+var _stamina_flash := 0.0
 var _resource_bars: Array[ProgressBar] = []
 var _resource_labels: Array[Label] = []
 var _ability_row: HBoxContainer
@@ -53,6 +60,7 @@ func _process(delta: float) -> void:
 		_message_label.modulate.a = clampf(_message_time / 0.4, 0.0, 1.0)
 	if _debug_label.visible:
 		_update_debug_text()
+	_update_stamina(delta)
 	_update_magic_display()
 
 
@@ -62,6 +70,7 @@ func setup(world: World, player: GameCharacter) -> void:
 	_player.health_changed.connect(_on_health_changed)
 	_player.died.connect(_on_player_died)
 	_player.respawned.connect(_on_player_respawned)
+	_player.movement_event.connect(_on_player_movement_event)
 	_on_health_changed(_player.health, _player.max_health)
 	_build_magic_display()
 
@@ -139,6 +148,16 @@ func _build_health() -> void:
 	_health_bar.add_theme_stylebox_override("background", _flat_box(Color(0.0, 0.0, 0.0, 0.5), 4))
 	_health_bar.add_theme_stylebox_override("fill", _flat_box(Color(0.86, 0.27, 0.22), 4))
 	box.add_child(_health_bar)
+	# Stamina: a thin bar right under the health, as it changes all the time.
+	_stamina_fill = _flat_box(STAMINA_COLOR, 3)
+	_stamina_bar = ProgressBar.new()
+	_stamina_bar.custom_minimum_size = Vector2(280.0, 7.0)
+	_stamina_bar.show_percentage = false
+	_stamina_bar.max_value = 1.0
+	_stamina_bar.value = 1.0
+	_stamina_bar.add_theme_stylebox_override("background", _flat_box(Color(0.0, 0.0, 0.0, 0.5), 3))
+	_stamina_bar.add_theme_stylebox_override("fill", _stamina_fill)
+	box.add_child(_stamina_bar)
 	_add_anchored(box, Control.PRESET_BOTTOM_LEFT)
 
 
@@ -335,6 +354,15 @@ func _update_magic_display() -> void:
 	_crosshair.charge = magic.get_charge()
 
 
+func _update_stamina(delta: float) -> void:
+	if _player == null or _player.motor == null:
+		return
+	_stamina_bar.value = _player.motor.get_stamina_share()
+	if _stamina_flash > 0.0 or _stamina_fill.bg_color != STAMINA_COLOR:
+		_stamina_flash = maxf(_stamina_flash - delta * 2.5, 0.0)
+		_stamina_fill.bg_color = STAMINA_COLOR.lerp(STAMINA_REFUSED_COLOR, _stamina_flash)
+
+
 ## Two columns: the keys currently bound to each action, and what they do.
 func _make_controls_grid() -> GridContainer:
 	var grid := GridContainer.new()
@@ -401,7 +429,7 @@ func _update_debug_text() -> void:
 	lines.append("Draw calls: %d" % RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME))
 	if _player != null:
 		var at := _player.global_position
-		lines.append("Player: %s  ·  %.1f m/s" % [_player.get_state_name(), _player.get_horizontal_speed()])
+		lines.append("Player: %s  ·  %.1f m/s  ·  stamina %d" % [_player.get_state_name(), _player.velocity.length(), roundi(_player.motor.stamina)])
 		lines.append("Position: %.1f, %.1f, %.1f" % [at.x, at.y, at.z])
 	if _world != null:
 		lines.append("Objects created: %d" % _world.get_spawned_count())
@@ -431,6 +459,11 @@ func _on_health_changed(current: float, maximum: float) -> void:
 	_health_bar.max_value = maximum
 	_health_bar.value = current
 	_health_label.text = "Health  %d / %d" % [ceili(current), roundi(maximum)]
+
+
+func _on_player_movement_event(kind: StringName, _details: Dictionary) -> void:
+	if kind == &"stamina_refused":
+		_stamina_flash = 1.0
 
 
 func _on_player_died() -> void:

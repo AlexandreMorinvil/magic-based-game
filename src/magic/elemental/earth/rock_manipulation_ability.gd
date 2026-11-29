@@ -10,7 +10,9 @@ extends Ability
 ##   faces the caster, on a wall its sides are level. While aiming, `adjust` (mouse wheel)
 ##   picks its size. It is the matter that was there, so it weighs what that matter weighs:
 ##   open ground gives a full chunk, a thin wall or the edge of a hole less, and bedrock
-##   nothing. Cutting through something's support makes it break off.
+##   nothing. Cutting through something's support makes it break off. Keeping the trigger
+##   held on plain earth tears the chunk out and winds up a throw at once: letting go throws
+##   it at the crosshair, so a rock can be ripped out and flung in one motion, on the run.
 ## - Cut free and lift whole: aiming at something that sticks out of the ground (a column, a
 ##   step, a boulder, a spire), a short click still tears a chunk out of it, but holding the
 ##   trigger cuts the whole of it free, level with the ground, and lifts it. The heavier it is
@@ -75,6 +77,10 @@ var _follow_through := 0.0
 var _follow_through_point := Vector3.ZERO
 ## Trigger still down from a cut or a heavy lift: nothing new starts until it is let go.
 var _await_release := false
+## The trigger is still down from the click that tore the held chunk out, and for how long (s):
+## held long enough, it winds up a throw.
+var _tear_press := false
+var _tear_press_time := 0.0
 ## Seconds the trigger has been held (primed, cutting free, lifting), and how long it must be.
 var _press_time := 0.0
 var _strain_time := 0.0
@@ -116,6 +122,11 @@ func tick(intent: CharacterIntent, delta: float) -> void:
 		return
 	if _await_release and not trigger.held:
 		_await_release = false
+	if _tear_press:
+		if trigger.held:
+			_tear_press_time += delta
+		else:
+			_tear_press = false
 	match state:
 		State.IDLE:
 			if intent.adjust != 0:
@@ -176,14 +187,14 @@ func get_move_speed_multiplier() -> float:
 	match state:
 		State.SEVERING, State.LIFTING:
 			return data.strain_speed
-		State.RISING:
-			return 0.7
 		State.HOLDING:
+			# Only the weight slows the caster: tearing a chunk out or charging a throw is done
+			# on the run.
 			if not is_instance_valid(rock):
 				return 1.0
 			var heaviness := clampf(inverse_lerp(data.light_rock_mass, data.heavy_rock_mass, rock.mass), 0.0, 1.0)
 			var burden := smoothstep(0.1, 1.0, rock.mass / get_capacity())
-			return lerpf(1.0, 0.7, heaviness) * lerpf(1.0, data.full_load_speed, burden) * (0.85 if _charging else 1.0)
+			return lerpf(1.0, 0.7, heaviness) * lerpf(1.0, data.full_load_speed, burden)
 	return 1.0
 
 
@@ -216,7 +227,10 @@ func get_hint() -> String:
 		&"extract":
 			var parts := PackedStringArray()
 			if _target.get("valid", false):
-				parts.append("{primary} tear out %s · {adjust} size" % _describe(_target_estimate))
+				var tear := "{primary} tear out %s · {adjust} size" % _describe(_target_estimate)
+				if data.quick_throw_hold > 0.0 and _target.get("outcrop") == null:
+					tear += " · hold to throw it at once"
+				parts.append(tear)
 			else:
 				parts.append(String(_target.get("reason", "")))
 			var outcrop: TerrainOutcrop = _target.get("outcrop")
@@ -490,6 +504,8 @@ func _tear_out(point: Vector3, normal: Vector3) -> bool:
 	rock.reset_physics_interpolation()
 	_begin_rise(piece)
 	state = State.RISING
+	_tear_press = true
+	_tear_press_time = 0.0
 	world.emit_effect(&"rock_extracted", point, {
 		"normal": _pull_normal,
 		"radius": carve.get_surface_radius(),
@@ -594,6 +610,11 @@ func _tick_holding(intent: CharacterIntent, trigger: IntentButton, secondary: In
 	if intent.adjust != 0:
 		hold_distance = clampf(hold_distance + intent.adjust * data.hold_distance_step, data.min_hold_distance, data.max_hold_distance)
 	if trigger.pressed and not _charging and not _await_release:
+		_charging = true
+		_charge_time = 0.0
+	elif _tear_press and not _charging and data.quick_throw_hold > 0.0 and _tear_press_time >= data.quick_throw_hold:
+		# Still holding the click that tore it out: wind up the throw.
+		_tear_press = false
 		_charging = true
 		_charge_time = 0.0
 	if _charging:
@@ -887,6 +908,7 @@ func _clear_state() -> void:
 	_outcrop = null
 	_strain_rock = null
 	_heave_time = 0.0
+	_tear_press = false
 
 
 func _carve_at(point: Vector3, normal: Vector3, facing: Vector3, size: float, seed_value: int) -> TerrainCarve:

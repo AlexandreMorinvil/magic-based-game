@@ -1,7 +1,8 @@
 class_name GameCharacter
 extends CharacterBody3D
-## A physical fighter: movement physics, health, damage and knockback. In water it wades (slower
-## the deeper it is) and, where it is too deep to stand, swims with its head out.
+## A physical fighter: health, damage, knockback, and a body that a CharacterMotor moves (run,
+## sprint, dash, walls, ledges, glide, slam: see CharacterMotor). In water it wades (slower the
+## deeper it is) and, where it is too deep to stand, swims with its head out.
 ##
 ## Game logic only. It never reads input devices: a CharacterController child fills `intent`
 ## at the start of every physics tick (local player, training dummy, or a network peer later).
@@ -11,41 +12,26 @@ extends CharacterBody3D
 
 signal health_changed(current: float, maximum: float)
 signal damaged(hit: Hit)
+## A hit passed through the character because it was dodging (the start of a dash).
+signal dodged(hit: Hit)
 signal died
 signal respawned
+## Emitted for every jump: from the ground, in the air, off a wall, out of the water.
 signal jumped
 ## Emitted when touching the ground after being airborne, with the downward speed (m/s).
 signal landed(impact_speed: float)
+## Something the motor did that presentation may want to show: &"dash", &"air_jump",
+## &"wall_run_started", &"wall_jump", &"mantle", &"glide_started", &"glide_ended",
+## &"slam_started", &"slam_landed", &"hard_landing", &"dodged", &"stamina_refused".
+## The same events go out on the World's effect channel, tagged with who moved ("source").
+signal movement_event(kind: StringName, details: Dictionary)
 
 @export_group("Movement")
-## Default movement speed (m/s).
-@export var walk_speed := 5.5
-## Speed while holding Run (m/s).
-@export var run_speed := 9.0
-## How quickly the target speed is reached on the ground (m/s²).
-@export var ground_acceleration := 60.0
-## Deceleration on the ground when stopping or reversing (m/s²).
-@export var ground_braking := 80.0
-## Steering acceleration while airborne (m/s²).
-@export var air_acceleration := 22.0
-## Horizontal slowdown in the air when there is no movement input (m/s²).
-@export var air_drag := 2.0
+## Every speed, height, time and cost of how this character moves, and which moves it has.
+## Left empty, the character gets the defaults of MovementDefinition.
+@export var movement: MovementDefinition
 ## How quickly the body turns towards its movement or aim direction.
-@export var turn_speed := 14.0
-
-@export_group("Jump")
-## Apex height of a full jump (m).
-@export var jump_height := 1.5
-@export var gravity := 24.0
-## Extra gravity while falling, for snappier jumps.
-@export var fall_gravity_multiplier := 1.6
-## Extra gravity while still rising after Jump was released (short hop).
-@export var jump_cut_gravity_multiplier := 2.5
-@export var max_fall_speed := 45.0
-## A jump still works this long after walking off a ledge (s).
-@export var coyote_time := 0.12
-## A jump pressed this long before landing happens on landing (s).
-@export var jump_buffer_time := 0.12
+@export var turn_speed := 18.0
 
 @export_group("Physical")
 ## Height of the middle of the body above the feet (m): where hits and aim are centred.
@@ -80,6 +66,8 @@ signal landed(impact_speed: float)
 const PUSH_FORCE := 900.0
 
 var controller: CharacterController
+## Moves the body: built in _ready() from `movement`.
+var motor: CharacterMotor
 ## The character's magic (a MagicSystem child), or null.
 var magic: MagicSystem
 ## The World this character lives in (set by World).
@@ -94,13 +82,8 @@ var speed_multiplier := 1.0
 var spawn_position := Vector3.ZERO
 var spawn_yaw := 0.0
 
-var _coyote_timer := 0.0
-var _jump_buffer_timer := 0.0
-var _jump_rising := false
 var _stagger_timer := 0.0
 var _respawn_timer := 0.0
-var _was_on_floor := false
-var _vertical_speed_before_move := 0.0
 ## Height of the water surface at the character (m), or -INF out of the water.
 var _water_level := -INF
 var _swimming := false
@@ -126,6 +109,10 @@ func _ready() -> void:
 			controller = child
 		elif child is MagicSystem and magic == null:
 			magic = child
+	if movement == null:
+		movement = MovementDefinition.new()
+	motor = CharacterMotor.new()
+	motor.setup(self, movement)
 
 
 func _physics_process(delta: float) -> void:
@@ -136,14 +123,9 @@ func _physics_process(delta: float) -> void:
 	if controller != null:
 		controller.update_intent(intent, self, delta)
 	_update_water()
-	_update_timers(delta)
-	_apply_gravity(delta)
-	_apply_horizontal_movement(delta)
-	_try_jump()
-	_vertical_speed_before_move = velocity.y
-	move_and_slide()
+	_stagger_timer = maxf(_stagger_timer - delta, 0.0)
+	motor.tick(delta)
 	_push_physical_objects(delta)
-	_after_move()
 	# Magic acts after moving, so whatever it holds follows the character's new position.
 	if magic != null:
 		magic.tick(intent, delta)
@@ -154,9 +136,14 @@ func _physics_process(delta: float) -> void:
 
 #region Public API
 
-## Applies damage and knockback. Anything that hurts a character goes through here.
+## Applies damage and knockback. Anything that hurts a character goes through here. While the
+## character dodges (the first moments of a dash), the hit passes through it instead.
 func receive_hit(hit: Hit) -> void:
 	if is_dead:
+		return
+	if motor.is_dodging():
+		dodged.emit(hit)
+		announce(&"dodged", {"at": hit.position})
 		return
 	health = maxf(health - hit.damage, 0.0)
 	if hit.impulse != Vector3.ZERO:
@@ -168,13 +155,11 @@ func receive_hit(hit: Hit) -> void:
 
 
 ## Changes velocity by impulse / mass (kg·m/s) and staggers the character for a moment,
-## during which momentum dominates and the controller only nudges it.
+## during which momentum dominates and the controller only nudges it. Whatever move was in
+## progress (a dash, a wall run, a glide) ends.
 func apply_knockback(impulse: Vector3) -> void:
 	var velocity_change := impulse / maxf(mass, 0.001)
 	velocity += velocity_change
-	_jump_rising = false
-	if velocity_change.y > 0.0:
-		_coyote_timer = 0.0
 	var stagger := clampf(velocity_change.length() * stagger_per_speed, 0.1, max_stagger)
 	_stagger_timer = maxf(_stagger_timer, stagger)
 
@@ -185,8 +170,8 @@ func set_spawn(spawn_at: Vector3, yaw: float) -> void:
 	spawn_yaw = yaw
 
 
-## Puts the character back at its spawn point with full health, full magic resources and
-## no momentum. Whatever its magic was doing is cancelled.
+## Puts the character back at its spawn point with full health, full stamina, full magic
+## resources and no momentum. Whatever it or its magic was doing is cancelled.
 func reset_to_spawn() -> void:
 	if magic != null:
 		magic.cancel_all(true)
@@ -196,12 +181,9 @@ func reset_to_spawn() -> void:
 	health = max_health
 	is_dead = false
 	speed_multiplier = 1.0
-	_coyote_timer = 0.0
-	_jump_buffer_timer = 0.0
-	_jump_rising = false
 	_stagger_timer = 0.0
 	_respawn_timer = 0.0
-	_was_on_floor = false
+	motor.reset()
 	_water_level = -INF
 	_swimming = false
 	reset_physics_interpolation()
@@ -231,7 +213,7 @@ func get_horizontal_speed() -> float:
 
 
 func get_jump_velocity() -> float:
-	return sqrt(2.0 * gravity * jump_height)
+	return movement.get_jump_velocity()
 
 
 func is_staggered() -> bool:
@@ -243,39 +225,35 @@ func get_submersion() -> float:
 	return maxf(_water_level - global_position.y, 0.0)
 
 
+## Height of the water surface at the character (m), or -INF out of the water.
+func get_water_level() -> float:
+	return _water_level
+
+
 func is_swimming() -> bool:
 	return _swimming
 
 
+## Out of the water at once (a kick up from swimming), whatever its depth.
+func stop_swimming() -> void:
+	_swimming = false
+
+
 ## Short description of the current movement state (debug display).
 func get_state_name() -> String:
-	if is_dead:
-		return "defeated"
-	if is_staggered():
-		return "staggered"
-	if _swimming:
-		return "swimming"
-	if not is_on_floor():
-		return "airborne"
-	if get_submersion() > 0.2:
-		return "wading"
-	var speed := get_horizontal_speed()
-	if speed < 0.2:
-		return "idle"
-	return "running" if speed > walk_speed + 0.5 else "walking"
+	return "defeated" if is_dead else motor.get_state_name()
+
+
+## Tells presentation about something the motor did: on this character (movement_event) and on
+## the World's effect channel, at the character's feet, tagged with who it is ("source").
+func announce(kind: StringName, details: Dictionary = {}) -> void:
+	movement_event.emit(kind, details)
+	if world != null:
+		var tagged := details.duplicate()
+		tagged["source"] = get_instance_id()
+		world.emit_effect(kind, global_position, tagged)
 
 #endregion
-
-
-func _update_timers(delta: float) -> void:
-	if is_on_floor():
-		_coyote_timer = coyote_time
-	else:
-		_coyote_timer = maxf(_coyote_timer - delta, 0.0)
-	_jump_buffer_timer = maxf(_jump_buffer_timer - delta, 0.0)
-	if intent.jump_pressed:
-		_jump_buffer_timer = jump_buffer_time
-	_stagger_timer = maxf(_stagger_timer - delta, 0.0)
 
 
 func _update_water() -> void:
@@ -283,83 +261,6 @@ func _update_water() -> void:
 	_water_level = water.level_around(global_position, 0.6) if water != null else -INF
 	var submersion := get_submersion()
 	_swimming = submersion > (swim_depth - 0.25 if _swimming else swim_depth)
-
-
-func _apply_gravity(delta: float) -> void:
-	if _swimming:
-		# Floats with the head out: drawn towards its floating depth, gently.
-		var wanted := clampf((_water_level - float_depth - global_position.y) * 4.0, -3.0, 2.0)
-		velocity.y = move_toward(velocity.y, wanted, 22.0 * delta)
-		_jump_rising = false
-		return
-	var submersion := get_submersion()
-	if submersion > 0.0 and velocity.y < 0.0:
-		velocity.y *= exp(-3.0 * minf(submersion, 1.0) * delta) # The water brakes a fall.
-	if is_on_floor() and velocity.y <= 0.0:
-		_jump_rising = false
-		return
-	var g := gravity
-	if velocity.y < 0.0:
-		g *= fall_gravity_multiplier
-		_jump_rising = false
-	elif _jump_rising and not intent.jump_held:
-		g *= jump_cut_gravity_multiplier
-	velocity.y = maxf(velocity.y - g * delta, -max_fall_speed)
-
-
-## Moves the horizontal velocity towards the wished velocity at a rate that depends on the
-## situation, so knockbacks and jumps keep their momentum but walking feels immediate.
-func _apply_horizontal_movement(delta: float) -> void:
-	var wish := get_wish_direction()
-	var magic_multiplier := magic.get_move_speed_multiplier() if magic != null else 1.0
-	var top_speed := (run_speed if intent.run else walk_speed) * speed_multiplier * magic_multiplier
-	if _swimming:
-		top_speed = swim_speed * speed_multiplier * magic_multiplier
-	elif get_submersion() > 0.05:
-		top_speed *= lerpf(1.0, wading_speed_share, clampf(get_submersion() / swim_depth, 0.0, 1.0))
-	var horizontal := Vector3(velocity.x, 0.0, velocity.z)
-	var target := wish * top_speed
-	var rate: float
-	if _swimming and not is_staggered():
-		rate = ground_acceleration * 0.3
-	elif is_staggered():
-		rate = knockback_friction if is_on_floor() else air_acceleration * stagger_air_control
-	elif is_on_floor():
-		var stopping_or_reversing := wish == Vector3.ZERO or horizontal.dot(target) < 0.0
-		rate = ground_braking if stopping_or_reversing else ground_acceleration
-	elif wish == Vector3.ZERO:
-		rate = air_drag
-	else:
-		# Steering in the air never slows you below your current speed.
-		target = wish * maxf(top_speed, horizontal.length())
-		rate = air_acceleration
-	horizontal = horizontal.move_toward(target, rate * delta)
-	velocity.x = horizontal.x
-	velocity.z = horizontal.z
-
-
-func _try_jump() -> void:
-	if _swimming and _jump_buffer_timer > 0.0 and not is_staggered():
-		# A kick up out of the water, enough to climb onto a low bank.
-		velocity.y = get_jump_velocity() * 0.8
-		_jump_buffer_timer = 0.0
-		_swimming = false
-		jumped.emit()
-		return
-	if _jump_buffer_timer <= 0.0 or _coyote_timer <= 0.0 or is_staggered():
-		return
-	velocity.y = get_jump_velocity()
-	_jump_buffer_timer = 0.0
-	_coyote_timer = 0.0
-	_jump_rising = true
-	jumped.emit()
-
-
-func _after_move() -> void:
-	var on_floor := is_on_floor()
-	if on_floor and not _was_on_floor:
-		landed.emit(maxf(-_vertical_speed_before_move, 0.0))
-	_was_on_floor = on_floor
 
 
 ## Shoves loose physical objects the character walks into: light rocks roll away, heavy ones
@@ -377,12 +278,16 @@ func _push_physical_objects(delta: float) -> void:
 		body.apply_central_impulse(push.normalized() * PUSH_FORCE * delta)
 
 
+## The body turns to where the move in progress takes it (a dash, a wall, a sprint), or else to
+## where it aims (combat stance), or else to where it walks.
 func _update_facing(delta: float) -> void:
-	var desired := Vector3.ZERO
-	if intent.face_aim or (magic != null and magic.wants_aim_stance()):
-		desired = Vector3(intent.aim_direction.x, 0.0, intent.aim_direction.z)
-	elif not is_staggered():
-		desired = get_wish_direction()
+	var staggered := is_staggered()
+	var desired := Vector3.ZERO if staggered else motor.get_facing_override()
+	if desired.length_squared() < 0.0001:
+		if intent.face_aim or (magic != null and magic.wants_aim_stance()):
+			desired = Vector3(intent.aim_direction.x, 0.0, intent.aim_direction.z)
+		elif not staggered:
+			desired = get_wish_direction()
 	if desired.length_squared() < 0.0001:
 		return
 	var target_yaw := atan2(-desired.x, -desired.z)
@@ -392,6 +297,7 @@ func _update_facing(delta: float) -> void:
 func _die() -> void:
 	is_dead = true
 	_respawn_timer = respawn_delay
+	motor.interrupt()
 	if magic != null:
 		magic.cancel_all(false)
 	died.emit()
@@ -400,7 +306,7 @@ func _die() -> void:
 ## While defeated the body keeps falling and sliding, without control, until it respawns.
 func _process_dead(delta: float) -> void:
 	if not is_on_floor():
-		velocity.y = maxf(velocity.y - gravity * fall_gravity_multiplier * delta, -max_fall_speed)
+		velocity.y = maxf(velocity.y - movement.gravity * movement.fall_gravity_multiplier * delta, -movement.max_fall_speed)
 	var horizontal := Vector3(velocity.x, 0.0, velocity.z).move_toward(Vector3.ZERO, knockback_friction * delta)
 	velocity.x = horizontal.x
 	velocity.z = horizontal.z

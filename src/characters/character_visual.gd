@@ -1,15 +1,21 @@
 @tool
 class_name CharacterVisual
 extends Node3D
-## Placeholder body made of primitive shapes, with simple procedural animation: walk cycle,
-## lean, jump pose, landing squash, hit flash and recoil, and a fall when defeated.
+## Placeholder body made of primitive shapes, with simple procedural animation: a run cycle
+## that lengthens into a sprint, leaning into speed and banking into turns, a pose for every
+## move of the motor (dash and step back, running on a wall, climbing over a ledge, gliding,
+## the somersault of a jump in the air, the dive and the landing of a slam), jump pose, landing
+## squash, hit flash and recoil, and a fall when defeated.
 ##
 ## Presentation only: it reads its parent GameCharacter and never changes it. Transforms are
 ## updated in _physics_process so physics interpolation keeps them smooth at any frame rate.
 ## It also builds in the editor (@tool) so characters are visible while editing scenes.
 
-## Distance covered by one full walk cycle (two steps), in metres.
-const STRIDE_LENGTH := 1.7
+## Distance covered by one full run cycle (two steps), in metres: running, and sprinting.
+const STRIDE_LENGTH := 1.9
+const SPRINT_STRIDE_LENGTH := 3.4
+## How long the somersault of a jump in the air lasts (s).
+const FLIP_TIME := 0.42
 
 @export var body_color := Color(0.20, 0.28, 0.45)
 @export var accent_color := Color(0.93, 0.52, 0.16)
@@ -26,7 +32,17 @@ var _right_arm: Node3D
 var _materials: Array[StandardMaterial3D] = []
 
 var _walk_phase := 0.0
-var _lean := 0.0
+## The pose of the whole body, eased towards what the current move asks for: how far it
+## pitches forward (rad), the height that pitch turns around (m), how far it is moved forward
+## and lowered (m), and how far it banks into a turn (rad).
+var _pitch := 0.0
+var _pivot := 0.0
+var _push := 0.0
+var _drop := 0.0
+var _bank := 0.0
+var _last_flat := Vector3.ZERO
+## Seconds left of the somersault of a jump in the air.
+var _flip := 0.0
 var _squash := 0.0
 var _squash_velocity := 0.0
 var _recoil := Vector3.ZERO
@@ -45,21 +61,32 @@ func _ready() -> void:
 		_character.landed.connect(_on_landed)
 		_character.damaged.connect(_on_damaged)
 		_character.respawned.connect(_on_respawned)
+		_character.movement_event.connect(_on_movement_event)
 
 
 func _physics_process(delta: float) -> void:
-	if _character == null:
+	if _character == null or _character.motor == null:
 		return
+	var motor := _character.motor
+	var moves := _character.movement
+	var mode := motor.mode
 	var speed := _character.get_horizontal_speed()
 	var on_floor := _character.is_on_floor()
-	var moving := on_floor and speed > 0.3
-	var run_amount := clampf(inverse_lerp(_character.walk_speed, _character.run_speed, speed), 0.0, 1.0)
+	var moving := on_floor and mode == CharacterMotor.Mode.NORMAL and speed > 0.3
+	var run_amount := clampf(inverse_lerp(moves.run_speed, maxf(moves.sprint_speed, moves.run_speed + 0.1), speed), 0.0, 1.0)
 
-	# Walk cycle: the phase advances with the distance travelled, so feet don't slide.
+	# Run cycle: the phase advances with the distance travelled, so feet don't slide.
 	var swing := 0.0
+	var cycle_speed := 0.0
+	var stride_length := lerpf(STRIDE_LENGTH, SPRINT_STRIDE_LENGTH, run_amount)
 	if moving:
-		_walk_phase = fmod(_walk_phase + speed * delta * TAU / STRIDE_LENGTH, TAU)
-		swing = lerpf(0.45, 0.8, run_amount) * clampf(speed / _character.walk_speed, 0.0, 1.0)
+		cycle_speed = speed
+		swing = lerpf(0.5, 0.95, run_amount) * clampf(speed / maxf(moves.run_speed, 0.1), 0.0, 1.0)
+	elif mode == CharacterMotor.Mode.WALL:
+		cycle_speed = _character.velocity.length()
+		swing = 0.85 * clampf(cycle_speed / 3.0, 0.0, 1.0)
+		stride_length = 2.2
+	_walk_phase = fmod(_walk_phase + cycle_speed * delta * TAU / stride_length, TAU)
 	var stride := sin(_walk_phase) * swing
 
 	var left_leg := stride
@@ -67,12 +94,83 @@ func _physics_process(delta: float) -> void:
 	var left_arm := -stride * 0.9
 	var right_arm := stride * 0.9
 	var arm_spread := 0.1
-	if not on_floor:
-		left_leg = 0.55
-		right_leg = -0.3
-		left_arm = 0.4
-		right_arm = 0.4
-		arm_spread = 0.45
+	var pitch := (0.06 + run_amount * 0.3) if moving else 0.0
+	var pivot := 0.0
+	var push := 0.0
+	var drop := 0.0
+	match mode:
+		CharacterMotor.Mode.DASH:
+			if motor.is_backstep():
+				pitch = -0.3
+				left_leg = 0.55
+				right_leg = -0.2
+				left_arm = 0.8
+				right_arm = 0.8
+			else:
+				# Thrown forward, arms swept back.
+				pitch = 0.62
+				left_leg = 0.95
+				right_leg = -0.8
+				left_arm = -1.15
+				right_arm = -1.15
+				arm_spread = 0.35
+		CharacterMotor.Mode.WALL:
+			# Leaning back off the wall, feet on it, hands reaching up it.
+			pitch = -0.75
+			push = 0.26
+			left_arm = 1.3 - stride
+			right_arm = 1.3 + stride
+		CharacterMotor.Mode.MANTLE:
+			var over := motor.get_mantle_progress()
+			pitch = 0.35
+			left_arm = lerpf(2.9, 0.5, over)
+			right_arm = lerpf(2.9, 0.5, over)
+			left_leg = 1.1 * (1.0 - over)
+			right_leg = 0.3 * (1.0 - over)
+		CharacterMotor.Mode.SLAM:
+			if motor.is_winding_up_slam():
+				# Curled up at the top, one beat before the dive.
+				pitch = 0.25
+				pivot = 1.0
+				left_leg = 1.3
+				right_leg = 1.1
+				left_arm = 2.7
+				right_arm = 2.7
+				arm_spread = 0.45
+			else:
+				pitch = 0.15
+				left_leg = -0.15
+				right_leg = 0.55
+				left_arm = -0.6
+				right_arm = 2.9
+				arm_spread = 0.2
+		_:
+			if motor.is_recovering():
+				# Down on one fist where the slam landed.
+				pitch = 0.5
+				drop = 0.3
+				left_leg = 0.95
+				right_leg = -0.95
+				left_arm = 1.0
+				right_arm = -0.5
+			elif not on_floor and motor.is_gliding():
+				# Laid out on the air, arms wide.
+				pitch = 0.95
+				pivot = 1.0
+				left_leg = -0.2
+				right_leg = -0.38
+				left_arm = 0.0
+				right_arm = 0.0
+				arm_spread = 1.4
+			elif not on_floor:
+				left_leg = 0.55
+				right_leg = -0.3
+				left_arm = 0.4
+				right_arm = 0.4
+				arm_spread = 0.45
+				if _character.velocity.y < -14.0:
+					left_arm = 2.4 # A long fall: arms thrown up.
+					right_arm = 2.4
 	if _character.is_staggered():
 		left_arm = 1.3
 		right_arm = 1.1
@@ -86,17 +184,38 @@ func _physics_process(delta: float) -> void:
 	_left_arm.rotation.z = lerpf(_left_arm.rotation.z, -arm_spread, limb_blend)
 	_right_arm.rotation.z = lerpf(_right_arm.rotation.z, arm_spread, limb_blend)
 
-	# Body: lean into runs, squash and stretch, recoil from hits, fall over when defeated.
-	var lean_target := run_amount * 0.2 if moving else 0.0
-	_lean = lerpf(_lean, lean_target, 1.0 - exp(-10.0 * delta))
+	# Banking: the body rolls into a turn, more the faster it runs.
+	var flat := Vector3(_character.velocity.x, 0.0, _character.velocity.z)
+	var bank := 0.0
+	if moving and flat.length_squared() > 1.0 and _last_flat.length_squared() > 1.0:
+		bank = clampf(_last_flat.signed_angle_to(flat, Vector3.UP) / delta * speed * 0.0035, -0.3, 0.3)
+	_last_flat = flat
+
+	# Body: the pose of the move, squash and stretch, recoil from hits, fall over when defeated.
+	var pose_blend := 1.0 - exp(-16.0 * delta)
+	_pitch = lerpf(_pitch, pitch, pose_blend)
+	_pivot = lerpf(_pivot, pivot, pose_blend)
+	_push = lerpf(_push, push, pose_blend)
+	_drop = lerpf(_drop, drop, pose_blend)
+	_bank = lerpf(_bank, bank, 1.0 - exp(-8.0 * delta))
 	_squash_velocity += (-_squash * 320.0 - _squash_velocity * 18.0) * delta
 	_squash += _squash_velocity * delta
 	_recoil = _recoil.lerp(Vector3.ZERO, 1.0 - exp(-6.0 * delta))
 	var defeat_target := 1.0 if _character.is_dead else 0.0
 	_defeat = move_toward(_defeat, defeat_target, delta * 3.0)
 
-	_body.rotation = Vector3(-_lean + _recoil.x - _defeat * 1.45, _character.facing_yaw, _recoil.z)
-	_body.position.y = absf(sin(_walk_phase)) * 0.06 * swing
+	# The somersault of a jump in the air: one full turn forward, around the middle of the body.
+	var turn_height := _pivot
+	var lean := -_pitch
+	if _flip > 0.0:
+		_flip = maxf(_flip - delta, 0.0)
+		lean -= TAU * smoothstep(0.0, 1.0, 1.0 - _flip / FLIP_TIME)
+		turn_height = 1.0
+	_body.rotation = Vector3(lean + _recoil.x - _defeat * 1.45, _character.facing_yaw, _recoil.z + _bank)
+	# Turning around a point above the feet: move the body so that point stays where it is.
+	var offset := Vector3(0.0, turn_height * (1.0 - cos(lean)), -turn_height * sin(lean))
+	offset += Vector3(0.0, absf(sin(_walk_phase)) * 0.06 * swing - _drop, -_push)
+	_body.position = Basis(Vector3.UP, _character.facing_yaw) * offset
 	var squash := clampf(_squash, -0.35, 0.35)
 	_body.scale = Vector3(1.0 - squash * 0.5, 1.0 + squash, 1.0 - squash * 0.5)
 	_reach_for_focus(1.0 - exp(-22.0 * delta))
@@ -141,13 +260,28 @@ func _on_damaged(hit: Hit) -> void:
 	_recoil = Vector3(local_push.z, 0.0, -local_push.x) * strength
 
 
+func _on_movement_event(kind: StringName, _details: Dictionary) -> void:
+	match kind:
+		&"air_jump":
+			_flip = FLIP_TIME
+		&"dash":
+			_squash_velocity += 1.8
+		&"wall_jump", &"mantle":
+			_squash_velocity += 1.2
+
+
 func _on_respawned() -> void:
 	_squash = 0.0
 	_squash_velocity = 0.0
 	_recoil = Vector3.ZERO
 	_flash = 0.0
 	_defeat = 0.0
-	_lean = 0.0
+	_pitch = 0.0
+	_pivot = 0.0
+	_push = 0.0
+	_drop = 0.0
+	_bank = 0.0
+	_flip = 0.0
 
 
 func _build() -> void:

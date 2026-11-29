@@ -1,0 +1,13 @@
+[gd_resource type="Resource" script_class="MovementDefinition" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://src/characters/movement/movement_definition.gd" id="1_move"]
+
+[resource]
+script = ExtResource("1_move")
+can_dash = false
+can_wall_run = false
+can_glide = false
+can_slam = false
+air_jumps = 0
+run_speed = 2.4
+sprint_speed = 2.4

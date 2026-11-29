@@ -9,8 +9,9 @@ const MOVE_FORWARD := &"move_forward"
 const MOVE_BACK := &"move_back"
 const MOVE_LEFT := &"move_left"
 const MOVE_RIGHT := &"move_right"
-const RUN := &"run"
+const DASH := &"dash"
 const JUMP := &"jump"
+const SLAM := &"slam"
 const RESET_ARENA := &"reset_arena"
 const TOGGLE_HELP := &"toggle_help"
 const TOGGLE_DEBUG := &"toggle_debug"
@@ -33,10 +34,13 @@ const INTENT_BUTTON_ACTIONS: Dictionary[StringName, StringName] = {
 ## (their current bindings are shown) or a literal String for things that aren't actions.
 const CONTROL_ROWS := [
 	["Move", [MOVE_FORWARD, MOVE_LEFT, MOVE_BACK, MOVE_RIGHT]],
-	["Run (hold)", [RUN]],
-	["Jump (hold for a higher jump)", [JUMP]],
+	["Dash and dodge (no direction: step back) · hold to sprint", [DASH]],
+	["Run up a wall, climb over a ledge: sprint or dash into it", [DASH]],
+	["Jump (hold for a higher jump) · again in the air · off a wall", [JUMP]],
+	["Glide: hold a jump pressed in the air", [JUMP]],
+	["Slam down from the air · let go of a wall", [SLAM]],
 	["Look and aim", "Mouse"],
-	["Rock: click to tear a chunk of earth out", [ABILITY_PRIMARY]],
+	["Rock: click to tear a chunk of earth out (hold: tear and throw)", [ABILITY_PRIMARY]],
 	["Rock: hold on a rock sticking out to cut it free whole", [ABILITY_PRIMARY]],
 	["Rock: raise or lower the cut (while cutting free)", [MANIPULATE_PUSH, MANIPULATE_PULL]],
 	["Rock: size of the chunk (while aiming at earth)", [MANIPULATE_PUSH, MANIPULATE_PULL]],

@@ -111,6 +111,9 @@ extends AbilityDefinition
 @export var min_heavy_throw_speed := 6.0
 ## Seconds of holding the button to reach a full charge.
 @export var charge_time := 0.9
+## Keeping the button held this long (s) after the click that tears a chunk out winds up a throw
+## as soon as the chunk is held: letting go throws it. 0 turns this off.
+@export var quick_throw_hold := 0.3
 ## Launch speed multiplier at full charge.
 @export var charge_speed_multiplier := 1.4
 ## Extra energy cost of a fully charged throw.

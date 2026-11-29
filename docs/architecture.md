@@ -2,8 +2,9 @@
 
 How the code is organised and why. It covers what exists after Milestone 1, Stage 2, the
 terrain step that made the whole arena out of matter, big rocks (cutting rock that sticks out
-of the ground free and lifting it whole, limited by mastery), and water (lying on the terrain,
-flowing, and ready to be bent). The long-term design is in
+of the ground free and lifting it whole, limited by mastery), water (lying on the terrain,
+flowing, and ready to be bent), and movement (the motor that chains dashes, walls, ledges,
+glides and slams). The long-term design is in
 [`game_design.md`](game_design.md).
 
 ## Three layers
@@ -22,12 +23,12 @@ flowing, and ready to be bent). The long-term design is in
 ```
 
 - **Input → intent.** A `CharacterController` fills a `CharacterIntent` each physics tick: move
-  direction, run, jump, the aim ray, and logical magic buttons (`primary`, `secondary`) plus an
-  `adjust` axis (the mouse wheel). `PlayerInput` is the only code that reads the keyboard and
+  direction, dash (pressed) and sprint (held), jump, slam, the aim ray, and logical magic buttons
+  (`primary`, `secondary`) plus an `adjust` axis (the mouse wheel). `PlayerInput` is the only code that reads the keyboard and
   mouse, and `GameActions.INTENT_BUTTON_ACTIONS` is the one place where logical buttons meet real
   Input Map actions. The training dummy, future AI or a network peer are just other controllers.
-- **Game logic** never reads input devices or depends on visuals. `GameCharacter` simulates
-  movement from the intent, then ticks its `MagicSystem`. This split is the main preparation for
+- **Game logic** never reads input devices or depends on visuals. `GameCharacter` has its
+  `CharacterMotor` move it from the intent, then ticks its `MagicSystem`. This split is the main preparation for
   multiplayer: intents could be sent over the network and the simulation run from them.
   No networking is built.
 - **Presentation** only reads state and reacts to signals (`damaged`, `landed`...) and to the
@@ -38,6 +39,79 @@ flowing, and ready to be bent). The long-term design is in
   free, lifting a heavy one) is announced by `&"strain_started"` (with its mass, duration and where
   it is cut), `&"strain_changed"` and `&"strain_ended"`, tagged with who strains, so the dust, the
   rumble and the camera tremble can follow it without polling the ability.
+
+## Movement
+
+```
+CharacterIntent ──▶ CharacterMotor ──velocity, move_and_slide──▶ GameCharacter (the body)
+ move, dash, sprint,   one mode at a time:                        announce(kind) ─▶ movement_event (signal)
+ jump, slam            NORMAL · DASH · WALL · MANTLE · SLAM                       └▶ World.effect_requested
+                             ▲
+                   MovementDefinition (data: player.tres): every speed, time and cost, which moves exist
+```
+
+- **`CharacterMotor`** (`src/characters/movement/`) is everything about how a character gets around.
+  `GameCharacter` keeps what a fighter is (health, hits, knockback, stagger, water, facing) and calls
+  `motor.tick()` once per physics tick. The motor is in one **mode** at a time: `NORMAL` (running,
+  sprinting, jumping, falling, gliding, wading, swimming, staggered), `DASH`, `WALL`, `MANTLE`
+  (climbing over a ledge) or `SLAM`. Each mode sets the velocity for the tick; the motor then moves
+  the body and looks at what happened (landed, reached the ground, the ledge is passed).
+- **Moves chain.** A mode's tick first checks what can take over from it (a dash from a run, a jump
+  or a slam out of a dash, a wall or a ledge met while dashing or airborne), and the new mode runs
+  in the same tick, so nothing waits a frame. Each move hands its speed to the next: a dash ends at
+  sprint speed, a jump out of it keeps most of it, speed above what is wished bleeds off slowly
+  instead of being cut, and climbing over a ledge resumes at the pace it arrived with.
+- **Steering, not braking.** On the ground and in the air the direction of travel turns towards the
+  wished one at a rate (fast at a run, slower at a sprint) while the speed is brought to its target
+  separately. That is what lets a sprint carve an arc at full speed.
+- **Walls and ledges are found, not marked.** Nothing in the arena says "climbable": the motor
+  casts a few rays at the terrain (which changes all the time). A wall is a surface too steep to
+  stand on in front of the body; a ledge is where that wall ends within reach, level enough to stand
+  on, with room for the body. On a wall the motor follows the surface: it blends what its probes
+  see ahead with what the body touches, turns onto a wall met sideways (an inside corner), and
+  looks round the end of a wall for its other face (an outside corner). The keys are then read
+  against the wall, not the camera, so the camera is free to look around and aim.
+- **Free movement while climbing.** `CharacterBody3D`'s own rules for floors and walls are made
+  for walking, and stop the body dead where a wall bends. In `WALL` and `MANTLE` the body is
+  switched to its floating motion mode (plain sliding), and back when the move ends; the motor then
+  finds the ground with a ray instead of `is_on_floor()`.
+- **Stamina** belongs to the motor (it is the movement's resource, as energy is the magic's): dashes,
+  getting onto and staying on walls, and gliding spend it; it comes back on the ground.
+- **Data-driven.** A `MovementDefinition` resource holds every value and a switch per move, so a
+  character's movement set is an Inspector edit: the dummy's has no dash, walls, glide or slam.
+  Later, a kind of magic could bring its own set (an air bender that glides for free, an earth
+  bender that doesn't).
+- **Telling presentation.** The motor calls `GameCharacter.announce(kind, details)` for what is
+  worth showing (`&"dash"`, `&"air_jump"`, `&"wall_run_started"`, `&"wall_jump"`, `&"mantle"`,
+  `&"glide_started"`, `&"slam_landed"`, `&"hard_landing"`, `&"dodged"`, `&"stamina_refused"`...). It
+  goes out twice: as the character's `movement_event` signal (the body's poses, the HUD's stamina
+  flash) and on the World's effect channel tagged with who moved (dust, sounds, camera shake).
+  `CharacterVisual` and `CameraRig` otherwise just read the motor's state (its mode, whether it
+  glides or sprints, how far through a climb it is).
+- **Bending on the move.** Magic is ticked after the motor in every mode, so abilities work in the
+  air, in a dash and on a wall. The body faces where the move takes it (`get_facing_override()`:
+  a dash, a wall, a sprint) and otherwise where it aims.
+
+### Room for fighting hand to hand and with weapons
+
+Not built, but the controls and the motor were laid out for it:
+
+- **The dash is already the dodge.** `CharacterMotor.is_dodging()` is true for the first moments
+  of a dash, `GameCharacter.receive_hit()` lets hits through then and emits `dodged(hit)`: the hook
+  for a counter-attack or a slowed moment after a close dodge.
+- **The two mouse buttons are "the two hands".** Abilities read the logical buttons `primary` and
+  `secondary` from the intent, never the mouse. A sword or bare hands would be another thing that
+  reads them (a light attack and a heavy one or a guard), chosen by a stance or by what is
+  equipped, with the same hints and HUD. Q, E, F, the middle button and the number keys are free
+  for a stance switch, a lock-on and skills.
+- **An attack would be one more motor mode.** A strike that carries the body forward, can be
+  cancelled by a dash and can't be walked out of is exactly what `DASH` and `SLAM` already are: a
+  mode that sets the velocity for a while, with rules for what may take over from it.
+- **The slam is the plunging attack.** Its shockwave already delivers a `Hit` (tagged `&"slam"`)
+  with damage and knockback from the height fallen; a weapon would change its numbers, not its
+  plumbing.
+- **Hits are generic.** A blade or a fist delivers the same `Hit` as a rock, so knockback, stagger,
+  the dodge and the damage numbers work unchanged.
 
 ## Magic
 
@@ -197,8 +271,8 @@ VoxelTerrain ──changed(box)──▶ WaterField ◀── bodies (World): ro
   measured again. Falling in fast or bursting out makes a `splashed` signal, which `World` passes on
   as a `water_splash` effect. `PhysicalObject` reads the surface around itself to be held up by the
   water it displaces and slowed down (water is 40 kg/m³ on the game's scale, about 40% of rock, as in
-  reality). `GameCharacter` wades (slower the deeper it is) and swims with its head out where it is
-  too deep to stand; `CameraRig` stays above the surface.
+  reality). A character wades (slower the deeper it is) and swims with its head out where it is
+  too deep to stand (the motor's `NORMAL` mode; no dashing or climbing while swimming); `CameraRig` stays above the surface.
 - **Ready to be bent.** `take()` removes water from the columns around a point (a dip that refills,
   waves); a `WaterBlob` carries it: a `PhysicalObject` that any magic can hold, move and throw, weighing
   what its water weighs. When it touches something while free, or falls back into water, it splashes:
@@ -250,8 +324,8 @@ What lets abilities, objects and, later, different kinds of magic interact witho
 - Physics runs at 60 Hz with physics interpolation. Anything moved per rendered frame (camera,
   target marker, effects) has interpolation turned off.
 - Collision layers are named in `PhysicsLayers` and in Project Settings: world (the terrain),
-  characters, structures, objects, boundary (the invisible arena walls, which the crosshair passes
-  through so the cliffs behind them can be targeted).
+  characters, structures, objects, boundary (the invisible arena walls, standing on top of the
+  cliffs; the crosshair passes through them).
 - Matter is never created or destroyed by accident: every change to the terrain goes through
   `VoxelTerrain`, which measures what it removes or adds.
 - Scenes stay small: scripts build their own parts, and the arena and bodies also build in the

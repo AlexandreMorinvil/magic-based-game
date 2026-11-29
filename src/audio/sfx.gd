@@ -7,7 +7,9 @@ extends Node3D
 ## - the grinding rumble of rock straining against the ground while it is being cut free or a
 ##   heavy rock is being lifted, louder and higher as the effort builds;
 ## - splashes: a small plop and hiss for a chunk or a mass of water, a deep heavy one for a big
-##   rock or a character falling in.
+##   rock or a character falling in;
+## - a character's moves: a whoosh for a dash (higher for a jump in the air or off a wall, lower
+##   for the start of a slam), a boom where a slam lands, a thud for a hard landing.
 ## Like Vfx, it only listens to the World's presentation events: removing this node changes
 ## nothing in the game.
 
@@ -20,6 +22,7 @@ var _heavy_boom: AudioStreamWAV
 var _rumble: AudioStreamWAV
 var _small_splash: AudioStreamWAV
 var _big_splash: AudioStreamWAV
+var _whoosh: AudioStreamWAV
 var _voices: Array[AudioStreamPlayer3D] = []
 var _next_voice := 0
 var _rumble_voice: AudioStreamPlayer3D
@@ -38,6 +41,7 @@ func _ready() -> void:
 	_rumble = _make_rumble(2.0)
 	_small_splash = _make_splash(0.55, 520.0, 0.35, 3)
 	_big_splash = _make_splash(1.1, 260.0, 1.0, 5)
+	_whoosh = _make_whoosh(0.26)
 	for i in VOICES:
 		var voice := AudioStreamPlayer3D.new()
 		voice.unit_size = 8.0
@@ -72,6 +76,17 @@ func _process(delta: float) -> void:
 
 func _on_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
 	match kind:
+		&"dash":
+			_play(_whoosh, at, -7.0, 0.85 if details.get("backstep", false) else 1.0)
+		&"air_jump", &"wall_jump":
+			_play(_whoosh, at, -11.0, 1.45)
+		&"slam_started":
+			_play(_whoosh, at, -5.0, 0.6)
+		&"slam_landed":
+			var power: float = details.get("power", 0.3)
+			_play(_heavy_boom, at, lerpf(-3.0, 5.0, power), lerpf(1.05, 0.7, power))
+		&"hard_landing":
+			_play(_light_boom, at, -9.0, 0.8)
 		&"water_splash":
 			var strength := clampf(float(details.get("mass", 20.0)) * float(details.get("speed", 3.0)) / 1500.0, 0.0, 1.0)
 			if details.get("blob", false):
@@ -244,6 +259,33 @@ static func _make_splash(seconds: float, plop_hz: float, weight: float, bubbles:
 		if i > count - fade:
 			samples[i] *= float(count - i) / fade
 	return _to_wav(samples, 0.8, false)
+
+
+## A whoosh of `seconds`: air rushing past, swelling and dying away, its tone rising then
+## falling as it passes. Played lower for a dive, higher for a jump in the air.
+static func _make_whoosh(seconds: float) -> AudioStreamWAV:
+	var count := int(seconds * MIX_RATE)
+	var samples := PackedFloat32Array()
+	samples.resize(count)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 31
+	var low := 0.0
+	var band := 0.0
+	var peak := 0.001
+	for i in count:
+		var t := float(i) / count
+		var swell := pow(sin(PI * t), 1.5)
+		# A noise band whose centre sweeps up and back down (a state-variable filter).
+		var f := 2.0 * sin(PI * lerpf(500.0, 2400.0, sin(PI * minf(t * 1.3, 1.0))) / MIX_RATE)
+		var noise := rng.randf_range(-1.0, 1.0)
+		low += f * band
+		var high := noise - low - 0.9 * band
+		band += f * high
+		samples[i] = band * swell
+		peak = maxf(peak, absf(samples[i]))
+	for i in count:
+		samples[i] /= peak
+	return _to_wav(samples, 0.7, false)
 
 
 static func _to_wav(samples: PackedFloat32Array, gain: float, loop: bool) -> AudioStreamWAV:

@@ -1,6 +1,8 @@
 extends SceneTree
 ## Automated smoke test. It loads the real main scene, drives it with simulated Input Map
-## actions and mouse motion, and checks movement numbers, jumping, camera, damage, respawn,
+## actions and mouse motion, and checks movement (running, sprinting, jumping, the dash and its
+## dodge, jumps and glides in the air, the slam and its shockwave, running up walls, hanging on
+## them and jumping off, climbing over ledges and out of pits, stamina), camera, damage, respawn,
 ## the arena reset, the terrain (real holes, matter that adds up, digging down to bedrock,
 ## pulling from walls and cliffs, collapse, rocks settling back), rock extraction (instant, a
 ## burst out of the hole that is slower for heavier chunks, block-shaped chunks by default
@@ -15,6 +17,10 @@ extends SceneTree
 ##
 ## Run from the project folder (exit code 0 = all checks passed):
 ##   godot --headless --path . --script tests/smoke_test.gd
+## Only some of the tests (those whose name contains one of the words; much quicker):
+##   godot --headless --path . --script tests/smoke_test.gd -- --only=dash,wall,slam
+## A few tests carry on from the one before (rock manipulation from rock extraction, the water
+## reset from the water at rest): name both.
 ## Optional screenshots (needs a real display, not --headless):
 ##   godot --path . --script tests/smoke_test.gd -- --shots=/some/folder
 
@@ -29,6 +35,8 @@ var terrain: VoxelTerrain
 var home := Vector3.ZERO
 var failures := 0
 var shots_dir := ""
+## Words from --only=: when not empty, only the tests whose name contains one of them run.
+var only := PackedStringArray()
 ## All the water in the arena as it was built (m³).
 var water_volume_at_start := 0.0
 ## Where the digging test digs (open floor, away from everything).
@@ -39,6 +47,8 @@ func _initialize() -> void:
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--shots="):
 			shots_dir = arg.substr(8)
+		elif arg.begins_with("--only="):
+			only = arg.substr(7).split(",", false)
 	main = (load("res://scenes/main.tscn") as PackedScene).instantiate()
 	main.require_mouse_capture = false
 	root.add_child(main)
@@ -55,43 +65,35 @@ func _run() -> void:
 	rock_ability = magic.abilities[0] as RockManipulationAbility
 	terrain = main.world.terrain
 	home = player.spawn_position
-	await _test_flow()
-	await _test_walk_and_run()
-	await _test_jumps()
-	await _test_mouse_look()
-	await _test_damage_and_respawn()
-	await _test_reset()
-	await _test_terrain()
-	await _test_camera_collision()
-	await _test_rock_extraction()
-	await _test_rock_manipulation()
-	await _test_rise_weight()
-	await _test_rock_throw_accuracy()
-	await _test_rock_hits_dummy()
-	await _test_grab_drop_energy()
-	await _test_digging()
-	await _test_chunk_shapes()
-	await _test_pit_shape()
-	await _test_walls_and_cliffs()
-	await _test_collapse()
-	await _test_outcrops_found()
-	await _test_sever_column()
-	await _test_sever_cancel_and_tap()
-	await _test_sever_raised_cut()
-	await _test_mastery_limits()
-	await _test_settling()
-	await _test_limits_and_reset()
-	await _test_water_at_rest()
-	await _test_water_digging()
-	await _test_water_cistern()
-	await _test_water_bodies()
-	await _test_wading_and_swimming()
-	await _test_water_blob()
-	await _test_water_bed_extraction()
-	await _test_water_reset()
-	await _test_hud_and_pause()
+	var tests: Array[Callable] = [
+		_test_flow, _test_walk_and_run, _test_jumps, _test_mouse_look, _test_damage_and_respawn,
+		_test_reset, _test_terrain, _test_camera_collision,
+		_test_dash, _test_dodge, _test_air_moves, _test_slam, _test_ledges, _test_wall_run,
+		_test_wall_hang_and_jump, _test_stamina,
+		_test_rock_extraction, _test_rock_manipulation, _test_rise_weight, _test_rock_throw_accuracy,
+		_test_rock_hits_dummy, _test_grab_drop_energy, _test_bending_on_the_move,
+		_test_digging, _test_chunk_shapes, _test_pit_shape, _test_walls_and_cliffs, _test_collapse,
+		_test_outcrops_found, _test_sever_column, _test_sever_cancel_and_tap, _test_sever_raised_cut,
+		_test_mastery_limits, _test_settling, _test_limits_and_reset,
+		_test_water_at_rest, _test_water_digging, _test_water_cistern, _test_water_bodies,
+		_test_wading_and_swimming, _test_water_blob, _test_water_bed_extraction, _test_water_reset,
+		_test_hud_and_pause,
+	]
+	for test in tests:
+		# The first one always runs: it starts the game.
+		if test == tests[0] or _is_wanted(test.get_method()):
+			await test.call()
 	print("DONE failures=", failures)
 	quit(1 if failures > 0 else 0)
+
+
+func _is_wanted(test_name: String) -> bool:
+	if only.is_empty():
+		return true
+	for word in only:
+		if test_name.contains(word):
+			return true
+	return false
 
 
 func _test_flow() -> void:
@@ -107,24 +109,36 @@ func _test_flow() -> void:
 
 
 func _test_walk_and_run() -> void:
+	var moves := player.movement
 	var start := player.global_position
 	Input.action_press(&"move_forward")
 	await _frames(60)
-	var walked := player.global_position - start
-	_check("walks ~5.5 m/s towards the camera's forward", walked.z < -4.8 and walked.z > -5.6 and absf(walked.x) < 0.05, "moved %s" % walked)
+	var ran := player.global_position - start
+	_check("runs ~6.5 m/s towards the camera's forward", ran.z < -(moves.run_speed - 0.9) and ran.z > -(moves.run_speed + 0.1) and absf(ran.x) < 0.05, "moved %s" % ran)
 	_check("body faces the movement", absf(player.facing_yaw) < 0.05, "yaw %.3f" % player.facing_yaw)
 	Input.action_release(&"move_forward")
 	await _frames(10)
 	_check("stops within 10 frames", player.get_horizontal_speed() < 0.05, "speed %.2f" % player.get_horizontal_speed())
 
+	# Holding the dash button: a dash, then a sprint.
 	await _teleport(home, 0.0)
 	Input.action_press(&"move_forward")
-	Input.action_press(&"run")
-	await _frames(30)
-	_check("runs at ~9 m/s", absf(player.get_horizontal_speed() - player.run_speed) < 0.1, "speed %.2f" % player.get_horizontal_speed())
+	Input.action_press(&"dash")
+	await _frames(40)
+	_check("holding the dash button sprints at ~11 m/s", absf(player.get_horizontal_speed() - moves.sprint_speed) < 0.1 and player.motor.is_sprinting(), "speed %.2f (%s)" % [player.get_horizontal_speed(), player.get_state_name()])
 	await _shot("03_running.png")
+	# A sprint carves its turns: the speed is kept while the direction comes round.
+	Input.action_release(&"move_forward")
+	Input.action_press(&"move_right")
+	var slowest := INF
+	for i in 20:
+		await physics_frame
+		slowest = minf(slowest, player.get_horizontal_speed())
+	var heading := player.velocity.normalized()
+	_check("a sprint carves through a turn without losing speed", slowest > moves.sprint_speed - 0.5 and heading.x > 0.97, "slowest %.2f m/s, heading %s" % [slowest, heading])
 	_release_all()
-	await _frames(20)
+	await _frames(30)
+	_check("letting go, it comes to a stop", player.get_horizontal_speed() < 0.05, "speed %.2f" % player.get_horizontal_speed())
 
 
 func _test_jumps() -> void:
@@ -136,7 +150,7 @@ func _test_jumps() -> void:
 		await physics_frame
 		peak = maxf(peak, player.global_position.y)
 	Input.action_release(&"jump")
-	_check("held jump reaches ~1.5 m", absf(peak - base_y - player.jump_height) < 0.12, "apex %.2f m" % (peak - base_y))
+	_check("held jump reaches ~1.5 m", absf(peak - base_y - player.movement.jump_height) < 0.12, "apex %.2f m" % (peak - base_y))
 	_check("lands after the jump", player.is_on_floor())
 
 	peak = base_y
@@ -148,8 +162,12 @@ func _test_jumps() -> void:
 		peak = maxf(peak, player.global_position.y)
 	_check("tapped jump is lower (0.6-1.1 m)", peak - base_y > 0.6 and peak - base_y < 1.1, "apex %.2f m" % (peak - base_y))
 
-	# Jump buffering: a jump pressed just before landing still happens on landing.
+	# Jump buffering: a jump pressed just before landing still happens on landing (with no jump
+	# left in the air: one that is left happens at once instead).
 	await _frames(30)
+	var air_jumps := player.movement.air_jumps
+	player.movement.air_jumps = 0
+	await _frames(2)
 	Input.action_press(&"jump")
 	await _frames(2)
 	Input.action_release(&"jump")
@@ -165,6 +183,7 @@ func _test_jumps() -> void:
 		if pressed_at >= 0 and i > pressed_at + 1 and player.velocity.y > 1.0 and jumped_at < 0:
 			jumped_at = i
 	_check("buffered jump fires on landing", pressed_at >= 0 and jumped_at > pressed_at and jumped_at - pressed_at <= 8, "pressed at %d, jumped at %d" % [pressed_at, jumped_at])
+	player.movement.air_jumps = air_jumps
 	await _frames(60)
 
 
@@ -245,11 +264,10 @@ func _test_terrain() -> void:
 	for step: Vector2 in [Vector2(9.0, 0.6), Vector2(12.0, 1.2)]:
 		await _teleport(Vector3(step.x, 0.0, -13.0), 0.0)
 		Input.action_press(&"move_forward")
-		await _frames(6)
 		Input.action_press(&"jump")
-		await _frames(30)
+		await _frames(26)
 		_release_all()
-		await _frames(30)
+		await _frames(40)
 		_check("jumps onto the %.1f m step" % step.y, absf(player.global_position.y - step.y) < 0.05, str(player.global_position))
 
 
@@ -263,6 +281,412 @@ func _test_camera_collision() -> void:
 	var camera_position := rig.camera.global_position
 	_check("camera pulls in instead of entering the platform", rig.get_current_distance() < rig.distance and (camera_position.z > -10.0 or camera_position.y > 2.0), "camera at %s" % camera_position)
 	await _teleport(home, 0.0)
+
+
+#region Moves
+
+## A dash is a short burst along the wished direction, or a step back when none is held. It
+## costs stamina, eases back into a run, and a jump out of it keeps its speed.
+func _test_dash() -> void:
+	var moves := player.movement
+	var motor := player.motor
+	await _teleport(home, 0.0)
+	Input.action_press(&"move_right")
+	await _frames(20)
+	var before := player.global_position
+	var stamina_before := motor.stamina
+	Input.action_press(&"dash")
+	await _frames(2)
+	var dashing := motor.mode == CharacterMotor.Mode.DASH
+	Input.action_release(&"dash")
+	await _frames(11)
+	var burst := player.global_position.x - before.x
+	var carried := player.get_horizontal_speed()
+	_check("a dash is a burst of nearly 4 m in a fifth of a second", dashing and burst > 3.2 and burst < 4.4, "%.2f m in 13 frames (%s)" % [burst, player.get_state_name()])
+	_check("a dash costs stamina", absf(stamina_before - motor.stamina - moves.dash_cost) < 0.01, "%.1f -> %.1f" % [stamina_before, motor.stamina])
+	await _frames(30)
+	_check("then the pace eases back to a run, the momentum kept a moment", carried > moves.run_speed + 2.5 and absf(player.get_horizontal_speed() - moves.run_speed) < 0.1, "%.2f m/s just after, %.2f m/s half a second later" % [carried, player.get_horizontal_speed()])
+	_release_all()
+
+	# With no direction held: a step back, still facing forward.
+	await _teleport(home, 0.0)
+	var at := player.global_position
+	await _press(&"dash")
+	var stepping := motor.is_backstep()
+	await _frames(20)
+	var stepped := player.global_position - at
+	_check("with no direction held, the dash is a step back", stepping and stepped.z > 2.0 and stepped.z < 3.4 and absf(stepped.x) < 0.05 and absf(player.facing_yaw) < 0.05, "moved %s, yaw %.2f" % [stepped, player.facing_yaw])
+
+	# A jump out of a dash is a long jump.
+	await _teleport(home, 0.0)
+	Input.action_press(&"move_left")
+	await _press(&"dash")
+	await _frames(3)
+	Input.action_press(&"jump")
+	await _frames(3)
+	var leap_speed := player.get_horizontal_speed()
+	var leaping := not player.is_on_floor() and motor.mode == CharacterMotor.Mode.NORMAL
+	_check("a jump out of a dash keeps its speed: a long jump", leaping and leap_speed > 13.0 and leap_speed < moves.dash_jump_speed + 0.1, "%.2f m/s, %s" % [leap_speed, player.get_state_name()])
+	_release_all()
+	await _frames(70)
+
+
+## For its first moments a dash is a dodge: hits pass through.
+func _test_dodge() -> void:
+	await _teleport(home, 0.0)
+	var dodges: Array[Hit] = []
+	var listener := func(hit: Hit) -> void:
+		dodges.append(hit)
+	player.dodged.connect(listener)
+	Input.action_press(&"move_left")
+	await _frames(10)
+	await _press(&"dash")
+	await _frames(3)
+	var blow := Hit.create(10.0, Vector3(0.0, 280.0, 560.0), player.get_center())
+	player.receive_hit(blow)
+	_check("a hit in the first moments of a dash passes through: dodged", dodges.size() == 1 and is_equal_approx(player.health, player.max_health) and not player.is_staggered(), "%d dodged, health %.0f" % [dodges.size(), player.health])
+	await _frames(20)
+	player.receive_hit(blow)
+	_check("after those moments, hits land again", dodges.size() == 1 and is_equal_approx(player.health, player.max_health - 10.0) and player.is_staggered(), "%d dodged, health %.0f" % [dodges.size(), player.health])
+	player.dodged.disconnect(listener)
+	_release_all()
+	await _frames(60)
+
+
+## A second jump in the air; holding it turns the fall into a glide; one dash in the air, level;
+## and a long fall ends in a hard landing that costs nothing.
+func _test_air_moves() -> void:
+	var moves := player.movement
+	var motor := player.motor
+	await _teleport(home, 0.0)
+	var watch := _watch_moves()
+	var seen: Array[StringName] = watch[0]
+	var base_y := player.global_position.y
+	Input.action_press(&"jump")
+	await _frames(20)
+	Input.action_release(&"jump")
+	await _frames(2)
+	var first := player.global_position.y - base_y
+	Input.action_press(&"jump")
+	await _frames(2)
+	Input.action_release(&"jump")
+	var peak := first
+	for i in 50:
+		await physics_frame
+		peak = maxf(peak, player.global_position.y - base_y)
+	_check("a second jump in the air climbs higher", seen.count(&"air_jump") == 1 and first > 1.3 and peak > first + 0.3, "first jump %.2f m, second to %.2f m" % [first, peak])
+	await _frames(40)
+
+	# From the top of the east column (6 m): jump off, jump again and hold.
+	await _teleport(Vector3(21.0, 6.1, 11.0), PI / 2.0)
+	seen.clear()
+	Input.action_press(&"move_forward")
+	Input.action_press(&"jump")
+	await _frames(12)
+	Input.action_release(&"jump")
+	await _frames(2)
+	Input.action_press(&"jump")
+	var frames := 0
+	while not motor.is_gliding() and frames < 90:
+		await physics_frame
+		frames += 1
+	await _frames(20)
+	var gliding := motor.is_gliding()
+	var from_y := player.global_position.y
+	var stamina_before := motor.stamina
+	await _frames(30)
+	var sink := (from_y - player.global_position.y) / 0.5
+	var glide_speed := player.get_horizontal_speed()
+	_check("holding a jump pressed in the air turns the fall into a glide", gliding and motor.is_gliding() and absf(sink - moves.glide_fall_speed) < 0.2, "sinking %.2f m/s (%s)" % [sink, player.get_state_name()])
+	_check("the glide carries forward and drains stamina", absf(glide_speed - moves.glide_speed) < 0.3 and motor.stamina < stamina_before - 5.0, "%.2f m/s, stamina %.1f -> %.1f" % [glide_speed, stamina_before, motor.stamina])
+	await _shot("30_gliding.png")
+
+	# One dash in the air, level; a second one is refused until landing.
+	var level := player.global_position.y
+	var along := player.global_position.x
+	await _press(&"dash")
+	await _frames(11)
+	var air_dash := along - player.global_position.x
+	var rise := absf(player.global_position.y - level)
+	await _frames(20)
+	await _press(&"dash")
+	await _frames(3)
+	_check("one dash in the air, level, and no second one before landing", air_dash > 3.0 and rise < 0.12 and seen.count(&"dash") == 1 and motor.mode == CharacterMotor.Mode.NORMAL, "%.2f m forward, %.2f m up or down, %d dashes" % [air_dash, rise, seen.count(&"dash")])
+	_release_all()
+	frames = 0
+	while not player.is_on_floor() and frames < 240:
+		await physics_frame
+		frames += 1
+	_check("a long fall is a hard landing that hurts nothing", seen.has(&"hard_landing") and is_equal_approx(player.health, player.max_health), "events %s, health %.0f" % [seen, player.health])
+	await _frames(30)
+	await _press(&"dash")
+	await _frames(2)
+	_check("on the ground the dash is back", seen.count(&"dash") == 2)
+	player.movement_event.disconnect(watch[1])
+	await _frames(40)
+
+
+## From high enough, the slam dives straight down and its shockwave hurts and knocks back who
+## stands near and throws loose rocks; from higher it is stronger.
+func _test_slam() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	var motor := player.motor
+	# Beside the dummy, which stands in the middle.
+	await _teleport(Vector3(2.4, 0.0, 0.0), PI / 2.0)
+	var pebble := Rock.new()
+	pebble.build(Vector3.ONE * 0.4, 3, 8.0)
+	main.world.spawn(pebble, pebble.kind)
+	pebble.global_position = Vector3(2.4, 0.3, 1.8)
+	await _frames(40)
+	var landings: Array[Dictionary] = []
+	var listener := func(kind: StringName, details: Dictionary) -> void:
+		if kind == &"slam_landed":
+			landings.append(details)
+	player.movement_event.connect(listener)
+
+	# Too low: a small hop.
+	await _press(&"jump")
+	await _frames(4)
+	await _press(&"slam")
+	await _frames(2)
+	_check("too close to the ground, there is no slam", motor.mode == CharacterMotor.Mode.NORMAL and landings.is_empty(), player.get_state_name())
+	await _frames(50)
+
+	# Two jumps up, then down.
+	Input.action_press(&"jump")
+	await _frames(20)
+	Input.action_release(&"jump")
+	await _frames(2)
+	Input.action_press(&"jump")
+	await _frames(18)
+	Input.action_release(&"jump")
+	var top := player.global_position.y
+	var dummy_health := dummy.health
+	await _press(&"slam")
+	var hanging := motor.is_winding_up_slam()
+	var frames := 1
+	while motor.mode == CharacterMotor.Mode.SLAM and frames < 120:
+		await physics_frame
+		frames += 1
+	_check("from high enough, the slam hangs a beat then dives straight down", hanging and top > 2.5 and frames <= 16 and player.is_on_floor() and landings.size() == 1, "from %.2f m, down in %d frames, %d landings" % [top, frames, landings.size()])
+	await _frames(3)
+	_check("its shockwave hurts and knocks back who stands near", dummy.health < dummy_health - 2.0 and dummy.is_staggered(), "dummy health %.1f -> %.1f" % [dummy_health, dummy.health])
+	_check("and throws loose rocks", pebble.linear_velocity.length() > 1.0, "%.2f m/s" % pebble.linear_velocity.length())
+	await _shot("31_slam.png")
+	await _frames(60)
+
+	# From the top of the column: off its edge, then down.
+	await _teleport(Vector3(21.0, 6.1, 11.0), PI / 2.0)
+	Input.action_press(&"move_forward")
+	frames = 0
+	while player.is_on_floor() and frames < 60:
+		await physics_frame
+		frames += 1
+	await _frames(8)
+	Input.action_release(&"move_forward")
+	await _press(&"slam")
+	frames = 0
+	while (motor.mode == CharacterMotor.Mode.SLAM or not player.is_on_floor()) and frames < 120:
+		await physics_frame
+		frames += 1
+	var low: float = landings[0].get("power", 0.0) if landings.size() > 0 else 0.0
+	var high: float = landings[1].get("power", 0.0) if landings.size() > 1 else 0.0
+	_check("from higher, the slam is stronger and reaches further", landings.size() == 2 and high > low + 0.2 and float(landings[1].get("radius", 0.0)) > float(landings[0].get("radius", 0.0)) + 0.5, "power %.2f then %.2f" % [low, high])
+	player.movement_event.disconnect(listener)
+	await _frames(40)
+
+
+## Ledges: one too high to step onto stops a run, sprinting at it climbs it; a jump at a ledge too
+## high to jump onto grabs it; a pit is climbed out of.
+func _test_ledges() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	var motor := player.motor
+	var watch := _watch_moves()
+	var seen: Array[StringName] = watch[0]
+	# The 0.6 m step at x = 9 (its near face at z = -14.9).
+	await _teleport(Vector3(9.0, 0.0, -13.0), 0.0)
+	Input.action_press(&"move_forward")
+	await _frames(50)
+	_check("a ledge too high to step onto stops a run", player.global_position.y < 0.1 and player.global_position.z > -14.7 and seen.is_empty(), "at %s, %s" % [player.global_position, seen])
+	Input.action_press(&"dash")
+	await _until_over_ledge(40)
+	_release_all()
+	await _frames(30)
+	_check("sprinting at it climbs onto it without a jump", seen.has(&"mantle") and absf(player.global_position.y - 0.6) < 0.05 and player.is_on_floor(), "at %s, %s" % [player.global_position, seen])
+
+	# The 2 m platform, from the south: too high to jump onto.
+	await _teleport(Vector3(-17.0, 0.0, -8.4), 0.0)
+	seen.clear()
+	Input.action_press(&"move_forward")
+	Input.action_press(&"jump")
+	await _until_over_ledge(60)
+	_release_all()
+	await _frames(30)
+	_check("a jump at a ledge too high to jump onto grabs it and pulls up", seen.has(&"mantle") and absf(player.global_position.y - 2.0) < 0.06 and player.is_on_floor() and player.global_position.z < -10.0, "at %s, %s" % [player.global_position, seen])
+	await _shot("32_on_the_platform.png")
+
+	# A pit deeper than a jump: walking doesn't get out of it, sprinting at its wall does.
+	var pit := Vector3(6.0, 0.0, 22.0)
+	terrain.extract(TerrainCarve.block(pit, Vector3.UP, Vector3.BACK, 1.7, 5), 0.2)
+	terrain.flush()
+	await _frames(3)
+	await _teleport(pit + Vector3.DOWN * 0.8, 0.0)
+	await _frames(30)
+	var bottom := player.global_position.y
+	seen.clear()
+	Input.action_press(&"move_forward")
+	await _frames(40)
+	var stuck := player.global_position.y < bottom + 0.1
+	Input.action_press(&"dash")
+	await _until_over_ledge(60)
+	_release_all()
+	await _frames(30)
+	_check("a pit is climbed out of by sprinting at its wall", bottom < -1.2 and stuck and seen.has(&"mantle") and absf(player.global_position.y) < 0.1 and player.is_on_floor(), "pit floor %.2f m, stuck while walking %s, now at %s" % [bottom, stuck, player.global_position])
+	player.movement_event.disconnect(watch[1])
+
+
+## Sprinting into a wall runs up it; at the top the character climbs over the edge.
+func _test_wall_run() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	var moves := player.movement
+	var motor := player.motor
+	var watch := _watch_moves()
+	var seen: Array[StringName] = watch[0]
+	# Facing the east column (6 m tall, at x = 21).
+	await _teleport(Vector3(16.0, 0.0, 11.0), -PI / 2.0)
+	Input.action_press(&"move_forward")
+	Input.action_press(&"dash")
+	var on_wall := 0
+	var fastest := 0.0
+	var frames := 0
+	var shot := false
+	while motor.mode != CharacterMotor.Mode.MANTLE and frames < 240:
+		await physics_frame
+		frames += 1
+		if motor.mode == CharacterMotor.Mode.WALL:
+			on_wall += 1
+			fastest = maxf(fastest, player.velocity.y)
+			if on_wall == 18 and not shot:
+				shot = true
+				await _shot("33_wall_run.png")
+	var spent := moves.max_stamina - motor.stamina
+	_release_all()
+	await _frames(40)
+	var top := player.global_position
+	_check("sprinting into a column runs straight up it", seen.has(&"wall_run_started") and on_wall > 20 and absf(fastest - moves.wall_run_speed) < 0.6, "%d frames on it, up to %.2f m/s" % [on_wall, fastest])
+	_check("at the top, it climbs over the edge and stands on the column", seen.has(&"mantle") and absf(top.y - 6.0) < 0.15 and player.is_on_floor() and Vector2(top.x - 21.0, top.z - 11.0).length() < 1.0, "at %s" % top)
+	_check("running up a wall costs stamina", spent > 28.0 and spent < 50.0, "%.1f spent" % spent)
+	player.movement_event.disconnect(watch[1])
+
+
+## On a wall the character stays on it: it hangs when the keys are let go, moves along it, and
+## a jump kicks off it. Out of stamina, it lets go. A cliff is run up to its top.
+func _test_wall_hang_and_jump() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	var moves := player.movement
+	var motor := player.motor
+	var watch := _watch_moves()
+	var seen: Array[StringName] = watch[0]
+	# The north cliffs, about 5 m ahead.
+	await _teleport(Vector3(2.0, 0.0, -25.0), 0.0)
+	Input.action_press(&"move_forward")
+	Input.action_press(&"dash")
+	var frames := 0
+	while motor.mode != CharacterMotor.Mode.WALL and frames < 120:
+		await physics_frame
+		frames += 1
+	await _frames(12)
+	_release_all()
+	await _frames(20)
+	var held := player.global_position
+	var stamina_before := motor.stamina
+	await _frames(30)
+	var hanging := motor.mode == CharacterMotor.Mode.WALL and player.global_position.distance_to(held) < 0.15
+	_check("letting go of the keys on a wall, the character hangs there", hanging and held.y > 1.0 and motor.stamina < stamina_before and motor.stamina > stamina_before - 4.0, "at %s after %s (%s), stamina %.1f -> %.1f" % [player.global_position, held, player.get_state_name(), stamina_before, motor.stamina])
+	await _shot("34_hanging.png")
+	Input.action_press(&"move_left")
+	await _frames(25)
+	Input.action_release(&"move_left")
+	var along := held.x - player.global_position.x
+	_check("it moves sideways along the wall", motor.mode == CharacterMotor.Mode.WALL and along > 0.8 and absf(player.global_position.y - held.y) < 0.4, "%.2f m to the left, %.2f m up or down" % [along, player.global_position.y - held.y])
+	# To the right, the next block of the cliff juts out 0.85 m: in along its side, round its
+	# corner and on along its face.
+	Input.action_press(&"move_right")
+	await _frames(130)
+	Input.action_release(&"move_right")
+	var past := player.global_position
+	_check("it follows the wall round corners, in and out", motor.mode == CharacterMotor.Mode.WALL and past.x > held.x + 2.0 and past.z > held.z + 0.5 and absf(past.y - held.y) < 0.5, "from %s to %s" % [held, past])
+	await _frames(5)
+	await _press(&"jump")
+	await _frames(2)
+	_check("a jump kicks off the wall", seen.has(&"wall_jump") and motor.mode == CharacterMotor.Mode.NORMAL and player.velocity.z > 4.0 and player.velocity.y > 4.0, "velocity %s" % player.velocity)
+	await _frames(90)
+
+	# Out of stamina on the wall: it lets go.
+	await _teleport(Vector3(2.0, 0.0, -25.0), 0.0)
+	seen.clear()
+	Input.action_press(&"move_forward")
+	Input.action_press(&"dash")
+	frames = 0
+	while motor.mode != CharacterMotor.Mode.WALL and frames < 120:
+		await physics_frame
+		frames += 1
+	var was_on_wall := motor.mode == CharacterMotor.Mode.WALL
+	motor.stamina = 3.0
+	await _frames(12)
+	_check("out of stamina on a wall, the character lets go", was_on_wall and motor.mode == CharacterMotor.Mode.NORMAL and not player.is_on_floor() and motor.stamina <= 0.0 and seen.has(&"stamina_refused"), "on the wall %s, now %s, stamina %.1f, %s" % [was_on_wall, player.get_state_name(), motor.stamina, seen])
+	_release_all()
+	await _frames(90)
+
+	# All the way up: over the edge, onto the cliff top.
+	await _teleport(Vector3(2.0, 0.0, -25.0), 0.0)
+	seen.clear()
+	Input.action_press(&"move_forward")
+	Input.action_press(&"dash")
+	await _until_over_ledge(240)
+	_release_all()
+	await _frames(40)
+	var top := player.global_position
+	_check("a cliff is run up to its top, and stood on", seen.has(&"mantle") and top.y > 4.5 and top.z < -30.0 and player.is_on_floor(), "at %s, %s" % [top, seen])
+	await _shot("35_cliff_top.png")
+	player.movement_event.disconnect(watch[1])
+	await _teleport(home, 0.0)
+
+
+## Stamina: five dashes in a row, then no more until it has come back, which it does on the ground.
+func _test_stamina() -> void:
+	var moves := player.movement
+	var motor := player.motor
+	await _teleport(home, 0.0)
+	var watch := _watch_moves()
+	var seen: Array[StringName] = watch[0]
+	for i in 6:
+		var action: StringName = &"move_right" if i % 2 == 0 else &"move_left"
+		Input.action_press(action)
+		await _press(&"dash")
+		await _frames(26)
+		Input.action_release(action)
+	_check("stamina pays for five dashes in a row, then no more", seen.count(&"dash") == 5 and seen.count(&"stamina_refused") == 1 and motor.stamina < moves.dash_cost, "%d dashes, %d refused, stamina %.1f" % [seen.count(&"dash"), seen.count(&"stamina_refused"), motor.stamina])
+	await process_frame
+	await process_frame
+	_check("the stamina bar shows what is left", absf(hud._stamina_bar.value - motor.get_stamina_share()) < 0.03 and hud._stamina_bar.value < 0.3, "bar %.2f, stamina %.2f" % [hud._stamina_bar.value, motor.get_stamina_share()])
+	await _frames(int((moves.stamina_regen_delay + moves.max_stamina / moves.stamina_regen) * 60.0) + 10)
+	_check("on the ground it comes back", is_equal_approx(motor.stamina, moves.max_stamina), "stamina %.1f" % motor.stamina)
+	player.movement_event.disconnect(watch[1])
+
+
+## Waits (at most `limit` physics frames) until the player is climbing over a ledge.
+func _until_over_ledge(limit: int) -> void:
+	var frames := 0
+	while player.motor.mode != CharacterMotor.Mode.MANTLE and frames < limit:
+		await physics_frame
+		frames += 1
+
+#endregion
 
 
 func _test_rock_extraction() -> void:
@@ -469,6 +893,57 @@ func _test_grab_drop_energy() -> void:
 	magic.energy = 20.0
 	await _frames(int(4.5 * Engine.physics_ticks_per_second))
 	_check("energy regenerates", is_equal_approx(magic.energy, magic.max_energy), "energy %.1f" % magic.energy)
+
+
+## Bending is done on the move: holding the click tears a chunk out and throws it in one motion,
+## a chunk comes out while the caster is in the air, and a light rock is carried at a full sprint,
+## the body facing where it runs.
+func _test_bending_on_the_move() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	await _teleport(home, 0.0)
+	magic.energy = magic.max_energy
+	await _aim_at(home + Vector3(0.0, 0.0, -6.0))
+	Input.action_press(&"ability_primary")
+	await _frames(30)
+	var chunk := rock_ability.rock
+	var winding := rock_ability.state == RockManipulationAbility.State.HOLDING and magic.get_charge() > 0.0 and chunk != null
+	Input.action_release(&"ability_primary")
+	await _frames(3)
+	var thrown := chunk != null and chunk.holder == null and chunk.linear_velocity.length() > 8.0
+	_check("holding the click tears a chunk out and winds up a throw; letting go throws it", winding and thrown and rock_ability.state == RockManipulationAbility.State.IDLE, "winding %s, thrown %s, state %s" % [winding, thrown, rock_ability.state])
+	await _frames(40)
+
+	# In the air.
+	main.world.reset_arena()
+	await _frames(5)
+	await _teleport(home, 0.0)
+	magic.energy = magic.max_energy
+	await _aim_at(home + Vector3(1.5, 0.0, -6.0))
+	Input.action_press(&"jump")
+	await _frames(14)
+	var airborne := not player.is_on_floor()
+	await _click()
+	_check("a chunk is torn out while the caster is in the air", airborne and rock_ability.rock != null and rock_ability.state != RockManipulationAbility.State.IDLE, "airborne %s, state %s" % [airborne, rock_ability.state])
+	Input.action_release(&"jump")
+	await _frames(60)
+
+	# At a sprint, with the light rock just pulled.
+	var rock := rock_ability.rock
+	var aim := Vector3(rig.get_aim_direction().x, 0.0, rig.get_aim_direction().z).normalized()
+	Input.action_press(&"move_right")
+	Input.action_press(&"dash")
+	await _frames(45)
+	var speed := player.get_horizontal_speed()
+	var heading := player.velocity.normalized()
+	var faces_run := player.get_facing_direction().dot(heading)
+	var gap := rock.global_position.distance_to(player.get_center()) if rock != null else INF
+	_check("a rock is carried at a sprint, the body facing where it runs", rock != null and rock.holder == player and speed > player.movement.sprint_speed * magic.get_move_speed_multiplier() - 0.3 and speed > 8.0 and faces_run > 0.9 and gap < 7.0, "%.2f m/s, facing the run %.2f, rock %.2f m away" % [speed, faces_run, gap])
+	_release_all()
+	await _frames(25)
+	_check("standing again, the body turns back to where it aims", player.get_facing_direction().dot(aim) > 0.9, "facing %s, aim %s" % [player.get_facing_direction(), aim])
+	await _tap(&"ability_secondary")
+	await _frames(10)
 
 
 ## Digging: pulling again where a chunk was taken goes deeper, the ground below the soil is
@@ -1066,7 +1541,7 @@ func _test_wading_and_swimming() -> void:
 	var speed := player.get_horizontal_speed()
 	var submerged := player.get_submersion()
 	Input.action_release(&"move_forward")
-	_check("in water to the knees and deeper, the player wades, more slowly", speed > 1.0 and speed < player.walk_speed * 0.85 and submerged > 0.3, "%.2f m/s in %.2f m of water (%s)" % [speed, submerged, player.get_state_name()])
+	_check("in water to the knees and deeper, the player wades, more slowly", speed > 1.0 and speed < player.movement.run_speed * 0.85 and submerged > 0.3, "%.2f m/s in %.2f m of water (%s)" % [speed, submerged, player.get_state_name()])
 	var middle := _pond_point(0.0)
 	await _teleport(Vector3(middle.x, Arena.POND_LEVEL, middle.z), 0.0)
 	await _frames(60)
@@ -1299,6 +1774,25 @@ func _click() -> void:
 	await _frames(1)
 
 
+## Taps an action (pressed for one physics frame). When it returns, the game has handled the
+## press (see _click()).
+func _press(action: StringName) -> void:
+	Input.action_press(action)
+	await _frames(1)
+	Input.action_release(action)
+	await _frames(1)
+
+
+## Collects the names of the player's movement events while it is connected: returns the list
+## (filled as they happen) and the listener to disconnect afterwards.
+func _watch_moves() -> Array:
+	var seen: Array[StringName] = []
+	var listener := func(kind: StringName, _details: Dictionary) -> void:
+		seen.append(kind)
+	player.movement_event.connect(listener)
+	return [seen, listener]
+
+
 func _check(label: String, ok: bool, detail: String = "") -> void:
 	if not ok:
 		failures += 1
@@ -1344,7 +1838,7 @@ func _wheel(action: StringName, notches: int) -> void:
 
 
 func _release_all() -> void:
-	for action in [&"move_forward", &"move_back", &"move_left", &"move_right", &"run", &"jump"]:
+	for action in [&"move_forward", &"move_back", &"move_left", &"move_right", &"dash", &"jump", &"slam", &"ability_primary"]:
 		Input.action_release(action)
 
 

@@ -14,10 +14,16 @@ const BUTTON_NAMES: Array[StringName] = [&"primary", &"secondary"]
 var move := Vector2.ZERO
 ## Yaw (radians) of the frame `move` is expressed in. For the local player: the camera yaw.
 var view_yaw := 0.0
-var run := false
+## True only on the tick the dash button went down: a dash (a dodge) along `move`.
+var dash_pressed := false
+## The dash button is held: sprint on the ground, run rather than climb on a wall.
+var sprint := false
 ## True only on the tick the jump button went down.
 var jump_pressed := false
+## Held: a higher jump; held after a press in the air: a glide.
 var jump_held := false
+## True only on the tick the slam button went down: dive from the air, let go of a wall.
+var slam_pressed := false
 
 ## Aim ray, usually from the camera through the crosshair.
 var aim_origin := Vector3.ZERO
@@ -48,9 +54,11 @@ func button(button_name: StringName) -> IntentButton:
 ## snap them back to defaults.
 func clear() -> void:
 	move = Vector2.ZERO
-	run = false
+	dash_pressed = false
+	sprint = false
 	jump_pressed = false
 	jump_held = false
+	slam_pressed = false
 	face_aim = false
 	adjust = 0
 	for state in buttons.values():

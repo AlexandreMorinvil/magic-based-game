@@ -56,6 +56,7 @@ func _ready() -> void:
 	hud.resume_requested.connect(resume)
 	hud.settings_changed.connect(_on_settings_changed)
 	player.damaged.connect(_on_player_damaged)
+	player.landed.connect(_on_player_landed)
 	world.reset_performed.connect(_on_world_reset)
 	_load_settings()
 	_pause()
@@ -157,9 +158,16 @@ func _on_player_damaged(hit: Hit) -> void:
 	camera_rig.add_trauma(clampf(hit.damage / 25.0, 0.15, 0.6))
 
 
+## The view dips a little on every landing, more on a hard one.
+func _on_player_landed(impact_speed: float) -> void:
+	if impact_speed > 5.0:
+		camera_rig.add_landing(impact_speed)
+
+
 ## Heavy impacts close to the player shake the camera a little; a chunk torn out of the ground
 ## nearby gives it a short, sharp jolt (stronger for heavier chunks), and so does a rock cut free.
 ## While the player strains to cut free or lift a heavy rock, the view trembles more and more.
+## A slam shakes it (harder from higher), and so does a hard landing, a little.
 func _on_world_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
 	var distance := at.distance_to(player.global_position)
 	match kind:
@@ -167,6 +175,12 @@ func _on_world_effect(kind: StringName, at: Vector3, details: Dictionary) -> voi
 			var momentum: float = details.get("momentum", 0.0)
 			if momentum > 400.0 and distance < 14.0:
 				camera_rig.add_trauma(clampf(momentum / 6000.0, 0.0, 0.35) * (1.0 - distance / 14.0))
+		&"slam_landed":
+			if distance < 20.0:
+				camera_rig.add_trauma(lerpf(0.3, 0.85, details.get("power", 0.3)) * (1.0 - distance / 20.0))
+		&"hard_landing":
+			if details.get("source") == player.get_instance_id():
+				camera_rig.add_trauma(clampf(float(details.get("speed", 0.0)) / 90.0, 0.1, 0.3))
 		&"rock_extracted", &"rock_severed":
 			if distance < 30.0:
 				camera_rig.add_trauma(lerpf(0.35, 0.8, Rock.heft_of(details.get("mass", 0.0))) * (1.0 - distance / 30.0))

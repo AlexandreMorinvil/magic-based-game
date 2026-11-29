@@ -7,6 +7,8 @@ extends Node3D
 ## _process, so it stays smooth on high refresh-rate screens, and it pulls in when a wall or
 ## structure gets between it and the player. It steps back while the player holds something
 ## big (a boulder, a column), so it stays in view. It never goes under the water's surface.
+## It shows speed: the view widens and the camera drops back a little in a sprint, kicks wider
+## for a dash, keeps up with fast climbs and falls, and dips on a hard landing.
 
 ## Mouse movements bigger than this (in pixels, per event) are ignored. Browsers sometimes
 ## report huge spurious jumps while the pointer is locked.
@@ -31,11 +33,19 @@ const MAX_MOUSE_DELTA := 400.0
 @export var shoulder_offset := 0.55
 @export var distance := 4.2
 @export var fov := 70.0
-## Extra field of view at full running speed.
-@export var run_fov_boost := 6.0
+## Extra field of view at full sprinting speed, and on top of it during a dash.
+@export var run_fov_boost := 8.0
+@export var dash_fov_kick := 7.0
+## How much further back the camera sits at full sprinting speed (m).
+@export var sprint_distance := 0.5
 @export var follow_sharpness := 30.0
-## Vertical following is softer, so jumps don't shake the view.
+## Vertical following is softer, so jumps don't shake the view. It tightens with vertical speed
+## (by this much per m/s), so a wall run or a dive doesn't leave the camera behind.
 @export var vertical_follow_sharpness := 14.0
+@export var vertical_speed_tightening := 0.9
+## How far the view dips on a landing, per m/s of impact (m), and the most it dips.
+@export var landing_dip := 0.022
+@export var max_landing_dip := 0.45
 ## Radius of the sphere used to keep the camera out of walls.
 @export var collision_radius := 0.25
 
@@ -49,6 +59,9 @@ var _pivot := Vector3.ZERO
 var _current_distance := 4.2
 ## How much further back the camera is to keep a big held object in view (m).
 var _extra_distance := 0.0
+## How far the view is dipped by a landing (m), and how fast that is changing: a spring.
+var _dip := 0.0
+var _dip_velocity := 0.0
 var _trauma := 0.0
 var _shake_time := 0.0
 var _shape_query := PhysicsShapeQueryParameters3D.new()
@@ -90,8 +103,10 @@ func _process(delta: float) -> void:
 	if target == null:
 		return
 	var goal := target.get_global_transform_interpolated().origin + Vector3.UP * pivot_height
+	var character := target as GameCharacter
+	var vertical_speed := absf(character.velocity.y) if character != null else 0.0
 	var horizontal_blend := 1.0 - exp(-follow_sharpness * delta)
-	var vertical_blend := 1.0 - exp(-vertical_follow_sharpness * delta)
+	var vertical_blend := 1.0 - exp(-(vertical_follow_sharpness + vertical_speed * vertical_speed_tightening) * delta)
 	_pivot = Vector3(
 		lerpf(_pivot.x, goal.x, horizontal_blend),
 		lerpf(_pivot.y, goal.y, vertical_blend),
@@ -100,7 +115,9 @@ func _process(delta: float) -> void:
 	var view_basis := Basis.from_euler(Vector3(pitch, yaw, 0.0))
 	var shoulder := _pivot + view_basis.x * shoulder_offset
 	shoulder = _pivot.lerp(shoulder, _clear_fraction(_pivot, shoulder))
-	_extra_distance = lerpf(_extra_distance, _held_object_room(), 1.0 - exp(-2.5 * delta))
+	_extra_distance = lerpf(_extra_distance, _held_object_room() + sprint_distance * _speed_amount(), 1.0 - exp(-2.5 * delta))
+	_dip_velocity += (-_dip * 140.0 - _dip_velocity * 16.0) * delta
+	_dip += _dip_velocity * delta
 	var reach := distance + _extra_distance
 	var wanted := shoulder + view_basis.z * reach
 	var allowed := reach * _clear_fraction(shoulder, wanted)
@@ -116,10 +133,12 @@ func _process(delta: float) -> void:
 		shake = view_basis * Vector3(sin(_shake_time * 41.0), sin(_shake_time * 53.0 + 1.3), 0.0) * strength
 		_trauma = maxf(_trauma - delta * 1.8, 0.0)
 
-	var spot := shoulder + view_basis.z * _current_distance + shake
+	var spot := shoulder + view_basis.z * _current_distance + shake + Vector3.DOWN * _dip
 	spot.y = maxf(spot.y, _water_level_at(spot) + 0.25)
 	global_transform = Transform3D(view_basis, spot)
-	camera.fov = lerpf(camera.fov, _target_fov(), 1.0 - exp(-5.0 * delta))
+	var wanted_fov := _target_fov()
+	# Widens fast (the kick of a dash) and settles back more slowly.
+	camera.fov = lerpf(camera.fov, wanted_fov, 1.0 - exp(-(14.0 if wanted_fov > camera.fov else 5.0) * delta))
 
 
 ## Start of the aim ray (the camera position).
@@ -142,6 +161,11 @@ func add_trauma(amount: float) -> void:
 	_trauma = clampf(_trauma + amount, 0.0, 1.0)
 
 
+## Dips the view as for a landing at `impact_speed` (m/s); it springs back.
+func add_landing(impact_speed: float) -> void:
+	_dip_velocity -= clampf(impact_speed * landing_dip, 0.0, max_landing_dip) * 12.0
+
+
 ## Keeps the camera shaking at least this much (call it every frame for a lasting tremble).
 func sustain_trauma(level: float) -> void:
 	_trauma = clampf(maxf(_trauma, level), 0.0, 1.0)
@@ -156,6 +180,8 @@ func snap_behind_target(look_yaw: float) -> void:
 		_pivot = target.global_position + Vector3.UP * pivot_height
 	_current_distance = distance
 	_extra_distance = 0.0
+	_dip = 0.0
+	_dip_velocity = 0.0
 
 
 ## How far (0..1) a sphere can travel from `from` to `to` before touching a camera blocker.
@@ -189,5 +215,15 @@ func _target_fov() -> float:
 	var character := target as GameCharacter
 	if character == null:
 		return fov
-	var run_amount := clampf(inverse_lerp(character.walk_speed, character.run_speed, character.get_horizontal_speed()), 0.0, 1.0)
-	return fov + run_fov_boost * run_amount
+	var kick := dash_fov_kick if character.motor != null and character.motor.mode == CharacterMotor.Mode.DASH else 0.0
+	return fov + run_fov_boost * _speed_amount() + kick
+
+
+## How fast the target moves, from 0 at its running speed to 1 at its sprinting speed (speed up a
+## wall or down a dive counts too).
+func _speed_amount() -> float:
+	var character := target as GameCharacter
+	if character == null or character.movement == null:
+		return 0.0
+	var moves := character.movement
+	return clampf(inverse_lerp(moves.run_speed, maxf(moves.sprint_speed, moves.run_speed + 0.1), character.velocity.length()), 0.0, 1.0)

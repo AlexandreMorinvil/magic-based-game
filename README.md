@@ -14,13 +14,17 @@ It flows downhill, makes waves, pours into the holes you dig and out of the wall
 amount never changes. It is built to be bent: water can be taken out as a mass that carries its
 volume and splashes back where it lands (the waterbender comes next).
 
+Getting around is fast and chains without pauses: a dash that is also a dodge and carries on into a
+sprint, running up walls and round their corners, climbing over ledges, a second jump in the air, a
+glide, and a slam down from the air whose shockwave knocks things away. Bending is done on the move.
+
 - Long-term vision: [`docs/game_design.md`](docs/game_design.md)
 - Current milestone brief: [`docs/milestone_1.md`](docs/milestone_1.md)
 - How the code is organised and why: [`docs/architecture.md`](docs/architecture.md)
 
 ## Status
 
-**Milestone 1 (earth combat prototype), Stage 2 of 3 done, plus the terrain step, big rocks and water.**
+**Milestone 1 (earth combat prototype), Stage 2 of 3 done, plus the terrain step, big rocks, water and movement.**
 
 | Stage | Content | State |
 | --- | --- | --- |
@@ -29,6 +33,7 @@ volume and splashes back where it lands (the waterbender comes next).
 | Terrain | The whole arena is matter: real holes, digging down to bedrock, chunks from any surface, collapse, nothing vanishes | Done |
 | Big rocks | Cut rock that sticks out of the ground free and lift it whole; charge time, weight limit and energy drain set by mastery | Done |
 | Water | Water lying on the terrain (pond, cistern, rock pool) that flows, makes waves and splashes, follows the terrain as it is dug, lets you wade and swim, and never gains or loses a drop; ready to be bent | Done |
+| Movement | Dash and dodge, sprint, walls (run, climb, hang, corners, jump off), ledges, air jump, glide, slam, stamina; bending on the move | Done |
 | 3. Complete milestone | Earth wall, pillar, turret mode, HUD and feedback polish, sound hooks, web export | Next |
 
 ## Running the game
@@ -49,11 +54,16 @@ use physical key positions, so they stay in the same place on AZERTY and other l
 
 | Action | Default |
 | --- | --- |
-| Move | W A S D (or arrow keys) |
-| Run (hold) | Shift |
-| Jump (hold for a higher jump, tap for a hop) | Space |
+| Move (on a wall: W up, S down, A and D along it) | W A S D (or arrow keys) |
+| **Dash**, which is also a dodge (with no direction held: a step back) | Shift |
+| **Sprint** (keep holding after the dash) | Shift (hold) |
+| **Run up a wall, climb over a ledge** (sprint or dash into it; on a wall, hold to run rather than climb) | Shift |
+| Jump (hold for a higher jump, tap for a hop); **again in the air**; **off a wall** | Space |
+| **Glide** (hold a jump pressed in the air) | Space (hold) |
+| **Slam** down from the air; let go of a wall | C |
 | Look and aim | Mouse |
 | **Rock: tear a chunk of earth out** of the floor, a wall, a cliff, a column... (click: it comes out at once) | Left mouse |
+| **Rock: tear out and throw in one motion** (keep holding on plain earth, let go to throw) | Left mouse (hold) |
 | **Rock: size of the chunk** (while aiming at earth) | Mouse wheel |
 | **Rock: cut a rock sticking out of the ground free and lift it whole** (hold; a short click tears a chunk out of it instead) | Left mouse (hold) |
 | **Rock: raise or lower the cut** (while cutting free) | Mouse wheel |
@@ -70,17 +80,58 @@ use physical key positions, so they stay in the same place on AZERTY and other l
 
 ## What to test
 
-### Movement and camera (Stage 1)
+### Movement
 
-- **Movement:** walk (5.5 m/s), run with Shift (9 m/s), stop, change direction. The 2 m grid painted on the floor helps judge speed.
-- **Jumping:** hold Space for a full jump (~1.5 m) or tap it for a short hop. Jumps still work just after
-  walking off a ledge, and a jump pressed slightly before landing triggers on landing.
-- **Terrain:** walk up the ramp onto the 2 m platform (north-west); jump up the steps of 0.6, 1.2, 1.8 and
-  2.4 m (north-east).
-- **Camera:** orbit with the mouse; back into the cliffs or the platform and the camera pulls in instead of
-  going through them; the view widens slightly while running.
-- **Damage:** press K to hit yourself (health bar, flash, knockback, camera shake). Ten hits defeat you and
-  you respawn after 2 seconds.
+The moves chain into each other and each keeps the momentum of the last. The green bar under the
+health is **stamina**: it pays for dashes, walls and gliding, and comes back on the ground after a
+short pause (it flashes red when a move is refused for lack of it). Running and sprinting are free.
+F3 shows the current move, the speed and the stamina.
+
+1. **Run and sprint.** You run by default (6.5 m/s). Tap Shift to dash; keep it held and the dash
+   carries straight on into a sprint (11 m/s). Running turns on the spot; a sprint carves its turns and
+   keeps its speed through them, and the body banks into them. The 2 m grid on the floor helps judge
+   speed.
+2. **Dash and dodge.** Shift with a direction held: a burst of nearly 4 m in a fifth of a second, on
+   the ground or once per stay in the air (level: gravity waits). With no direction held it is a
+   shorter step back, still facing forward. For its first quarter of a second a dash is a **dodge**:
+   hits pass through you ("Dodge" pops up). Try it with K (the test hit): dash, then K at once. Five
+   dashes empty the stamina bar.
+3. **Jumps.** Hold Space for a full jump (~1.5 m) or tap it for a hop; jump **again in the air** (a
+   somersault, and it turns your travel where you steer). Jump during a dash for a **long jump** that
+   keeps the dash's speed. Jumps still work just after leaving a ledge, and one pressed just before
+   landing happens on landing.
+4. **Glide.** Hold a jump that you pressed in the air (the second jump, or a third press): the fall
+   becomes a slow descent that carries you forward at 9 m/s, for as long as the stamina lasts. Let go
+   to drop. Try it from the top of a column or a cliff.
+5. **Walls.** Sprint or dash into any wall (a cliff, a column, the platform's side): you run straight
+   up it at 9.5 m/s. Once on a wall you stay on it, and the keys are read against the wall, whatever
+   the camera does: W up, S down, A and D along it, and round its corners, in and out. Hold Shift to
+   run, let go of it to climb slowly, let go of everything to hang there (look around, bend: you can
+   tear chunks out and throw them from a wall). Space jumps off it (with A or D: off to that side),
+   C lets go. Running drains stamina fast, hanging slowly; when it runs out you drop.
+6. **Ledges.** At the top of a wall you climb over the edge and keep going. A jump at a ledge too high
+   to jump onto (the 2 m platform) grabs it and pulls you up. Sprinting at a ledge up to 1.9 m climbs
+   it without a jump (the steps, the cover walls, the rim of a pit you dug), and small ledges (under
+   0.45 m) are stepped onto without breaking stride. The cliff tops can be stood on and walked along;
+   the invisible boundary is a few metres behind their edge.
+7. **Slam.** In the air, at least 1.5 m up, press C: a beat hanging, then a dive straight down. The
+   landing sends out a shockwave that hurts and knocks back the dummy and throws loose rocks, stronger
+   and wider the higher you fell from (jump off a cliff next to the dummy). A dash cuts the short
+   recovery.
+8. **Chains worth trying.** Dash → jump → jump again → glide. Sprint at a cliff → up → over the top →
+   off the far edge → glide → slam. Up a column → jump off → air dash back to it. Wall jump → hold
+   Space to glide away.
+9. **Bending on the move.** Tearing a chunk out and charging a throw no longer slow you; only the
+   weight of what you carry does. Keep the click held on plain earth and the chunk is torn out and the
+   throw wound up at once: let go to throw it where you aim, without stopping. While sprinting, on a
+   wall or in a dash your body faces where it goes; otherwise, holding a rock, it faces where you aim.
+10. **Terrain:** walk up the ramp onto the 2 m platform (north-west); jump up the steps of 0.6, 1.2,
+    1.8 and 2.4 m (north-east).
+11. **Camera:** orbit with the mouse; back into the cliffs or the platform and the camera pulls in
+    instead of going through them. The view widens and the camera drops back a little in a sprint,
+    kicks wider for a dash, keeps up with climbs and dives, and dips on a landing.
+12. **Damage:** press K to hit yourself (health bar, flash, knockback, camera shake). Ten hits defeat
+    you and you respawn after 2 seconds. A long fall is a hard landing (dust, a thud) but costs nothing.
 
 ### Rock extraction and manipulation (Stage 2)
 
@@ -95,7 +146,7 @@ use physical key positions, so they stay in the same place on AZERTY and other l
    a little after it clears the pit). The chunk is the floor itself: its top still carries the painted
    grid.
 2. **Move it.** Look around: the rock follows your aim. The mouse wheel pushes it away or pulls it closer.
-   You can walk, run and jump while holding it. It is a physical object: it bumps into walls and the dummy
+   You can run, sprint, dash, jump, glide and climb while holding it. It is a physical object: it bumps into walls and the dummy
    (swing it into the dummy for a light hit).
 3. **Throw it.** Click to throw it where the crosshair points; it flies in an arc and then gravity and
    collisions take over. Hold the button before releasing to charge a faster throw (the rock pulls back and
@@ -237,14 +288,32 @@ Most values are exported, so they can be changed in the Inspector:
   `scenes/characters/player.tscn` has the energy pool and regeneration, and the mastery level.
 - **Impacts:** damage per momentum, knockback share and minimum impact speed are on `PhysicalObject`
   (`src/objects/physical_object.gd`).
-- **Movement, jump, knockback, health:** the `Player` node in `scenes/main.tscn` (script `game_character.gd`).
+- **Movement:** open `data/movement/player.tres` (a `MovementDefinition`; the values it doesn't list are the
+  defaults in `src/characters/movement/movement_definition.gd`). Its groups: `Moves` (which moves the
+  character has, and how many jumps in the air), `Ground` (run and sprint speed, acceleration, braking, how
+  slowly extra speed bleeds off, how fast a run and a sprint turn), `Air`, `Jump`, `Dash` (speed, length, the
+  dodge window, the pause between dashes, the long jump, its cost), `Walls` (run, climb and descent speeds,
+  what each drains, the jump off), `Ledges` (step height, reach, how long climbing over takes), `Glide`,
+  `Slam` (minimum height, dive speed, recovery, and the shockwave: radius, damage, knockback, what it does
+  to rocks, the fall that gives full power) and `Stamina`. The dummy's set is `data/movement/training_dummy.tres`.
+  How long holding the click takes to wind up a throw: `quick_throw_hold` in the rock ability. The poses:
+  `character_visual.gd`; the dust: `vfx.gd`; the whoosh and booms: `sfx.gd`.
+- **Knockback, water, health:** the `Player` node in `scenes/characters/player.tscn` (script `game_character.gd`).
   The dummy's values are in `scenes/characters/training_dummy.tscn`.
-- **Camera:** distance, shoulder offset, field of view, smoothing, pitch limits: the `CameraRig` node.
+- **Camera:** distance, shoulder offset, field of view, smoothing, pitch limits, and how it shows speed (the
+  wider view in a sprint and a dash, the step back, the dip on landing): the `CameraRig` node.
 - **Spawn points:** move or rotate the `Player` and `TrainingDummy` nodes in `scenes/main.tscn`.
 
 ## Automated smoke test
 
-`tests/smoke_test.gd` runs the real game with simulated input and checks movement, jumping, mouse look,
+`tests/smoke_test.gd` runs the real game with simulated input and checks movement (run and sprint speeds, a
+sprint carving a turn, jumps, the dash: its length, cost, the step back, the long jump and the dodge; a second
+jump in the air, the glide, the single dash in the air, a hard landing; the slam: too low, the dive, the
+shockwave on the dummy and on a rock, stronger from higher; ledges: one that stops a run, climbed at a sprint,
+grabbed from a jump, a pit climbed out of; walls: up a column and over its top, hanging, sideways, round
+corners, the jump off, letting go when out of stamina, a cliff run up and stood on; stamina spent, shown and
+regained), bending on the move (tear and throw in one motion, a chunk torn out in the air, a rock carried at
+a sprint), mouse look,
 damage, respawn, reset, terrain features, camera collision, the rock ability against the dummy (instant
 extraction, the burst out of the hole and how heavier chunks rise more slowly, chunk sizes with the wheel,
 pushing and pulling with the wheel, throw accuracy, knockback versus mass and speed, grabbing, dropping,
@@ -263,13 +332,20 @@ channel into the pond, a rock splashing in, sinking slowly, taking as much room 
 and the pond calming down again, what a disturbed pond and a flood cost, wading and swimming with the
 camera kept above the water, a mass of water taken out and splashing back into a puddle, a chunk pulled
 out of the pond's bed bursting out with a splash, not a drop lost or made at any point, and the reset
-putting all the water back (142 checks):
+putting all the water back (182 checks):
 
 ```bash
 godot --headless --path . --script tests/smoke_test.gd
 ```
 
 Replace `godot` with the path to your Godot 4.5.1 executable. The exit code is 0 when everything passes.
+
+The whole run takes a few minutes. While working on one thing, run only the tests whose names contain one
+of the words you give (the list of tests is at the top of the file); it takes seconds:
+
+```bash
+godot --headless --path . --script tests/smoke_test.gd -- --only=dash,wall,slam
+```
 
 ## Web export
 
@@ -296,6 +372,7 @@ scenes/
   characters/player.tscn       Player: body, collision, Visual, PlayerInput, Magic (earth)
   characters/training_dummy.tscn
 data/magic/earth/              earth.tres (element), rock_manipulation.tres (ability tuning)
+data/movement/                 player.tres, training_dummy.tres (how each character moves)
 src/
   core/                        main.gd (pause, mouse capture, keys), world.gd (spawning, limits, settling,
                                reset, effect events), game_actions.gd, physics_layers.gd, hit.gd, surface.gd,
@@ -309,9 +386,11 @@ src/
   water/                       water_field.gd (the water lying on the terrain: simulation, ground, bodies in
                                it, taking and adding water), water_surface.gd (draws it), water_blob.gd (a
                                mass of water out of its pond)
-  characters/                  game_character.gd (movement, health, knockback), character_intent.gd,
+  characters/                  game_character.gd (health, hits, knockback, facing), character_intent.gd,
                                intent_button.gd, character_controller.gd, player_input.gd, character_visual.gd,
                                training_dummy_controller.gd, training_dummy_visual.gd
+    movement/                  character_motor.gd (run, sprint, jumps, dash, walls, ledges, glide, slam,
+                               stamina), movement_definition.gd (all their values)
   magic/                       magic_system.gd, ability.gd, ability_definition.gd (generic magic contract)
     elemental/                 elemental_magic.gd, element_definition.gd
       earth/                   rock_manipulation_ability.gd, rock_manipulation_definition.gd
@@ -320,7 +399,8 @@ src/
   ui/                          hud.gd (bars, abilities, hints, controls, pause screen), crosshair.gd
   visuals/                     vfx.gd, target_marker.gd, health_bar_3d.gd, rock_mesh.gd, game_materials.gd
   audio/sfx.gd                 Placeholder sounds synthesised in code (the boom of a chunk torn out or a rock
-                               cut free, the rumble of rock straining against the ground, splashes)
+                               cut free, the rumble of rock straining against the ground, splashes, the whoosh
+                               of a dash, the boom of a slam)
 assets/shaders/                terrain, water, water blob, stone, highlight, outcrop glow and outline, and health
                                bar shaders
 tests/smoke_test.gd            Automated checks (not included in exports)
@@ -358,6 +438,18 @@ Water:
 - The water uses float textures (drawn by the vertex shader); it hasn't been tried in the web export
   yet.
 
+Movement:
+
+- The body is a placeholder made of capsules, posed by code: the moves read clearly but there is no real
+  animation, and on a wall the camera mostly shows the top of the head.
+- Walls are the terrain only: loose rocks, however big, can't be run up or climbed onto (jump on them).
+- Rock that overhangs by more than about 35 degrees can't be climbed, and a ledge is only climbed over where
+  its top is level enough to stand on and has room for the body.
+- Round a sharp outside corner the character swings wide for a moment before finding the next face.
+- There is no fighting hand to hand or with a weapon yet: the dodge, the slam's shockwave and the free
+  keys (see `docs/architecture.md`) are ready for it.
+- On the cliff tops the outside of the arena shows for what it is, a backdrop: a plain and distant mesas.
+
 Earth and the rest:
 
 - Placeholder art only (primitive shapes, procedural stone). The only sounds are placeholders generated in
@@ -374,16 +466,16 @@ Earth and the rest:
   shape, but where a pit is turned relative to the terrain grid its inside corners and bottom edges are a little
   uneven (a few centimetres), a small block (under half a metre) still leaves a rougher hole than the block
   itself, and a rock that settles back into the ground becomes a softer mound than the rock was.
-- You can dig a pit deeper than you can jump out of (1.5 m), and you can't pull from right under your feet,
-  so once at the bottom you are stuck until you press R. Raising earth (pillars, Stage 3) will fix this.
+- You can't pull from right under your feet. A pit deeper than a jump is climbed out of by sprinting at its
+  wall (Shift), as long as it is wide enough to stand in.
 - Tearing out a chunk does about 18 ms of work on the frame you click (more in a browser): a small hitch.
   Building the terrain adds about a second to start-up on desktop.
 - The web export hasn't been re-tested since the terrain was added. The terrain uses about 70 MB of memory
   (measured on desktop), mostly its grid, the copy kept for the reset, and its collision shapes.
-- You can dig into the cliffs but not walk into them: the invisible boundary stays at the arena's edge.
+- The invisible boundary stands on top of the cliffs, 3.5 m behind the arena's edge: the cliffs can be dug
+  into, climbed and walked on, but not crossed.
 - A rock lying on another rock (rather than on the ground) can't settle; past the limit it crumbles instead.
 - The distant mesas and the plain outside the cliffs are backdrop, out of reach.
 - When the player backs into a wall, the camera moves close and the character can fill much of the screen.
-- The boundary collision is a flat invisible wall, so characters can overlap rock bumps on the cliffs slightly.
 - Your own thrown rock can hurt you if it bounces back after its first third of a second of flight.
 - K (hit yourself) is a testing aid and will be removed once the dummy can attack (turret mode, Stage 3).

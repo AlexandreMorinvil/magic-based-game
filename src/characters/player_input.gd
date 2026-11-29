@@ -23,7 +23,9 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func update_intent(intent: CharacterIntent, character: GameCharacter, _delta: float) -> void:
 	intent.move = Input.get_vector(GameActions.MOVE_LEFT, GameActions.MOVE_RIGHT, GameActions.MOVE_BACK, GameActions.MOVE_FORWARD)
-	intent.run = Input.is_action_pressed(GameActions.RUN)
+	intent.dash_pressed = Input.is_action_just_pressed(GameActions.DASH)
+	intent.sprint = Input.is_action_pressed(GameActions.DASH)
+	intent.slam_pressed = Input.is_action_just_pressed(GameActions.SLAM)
 	intent.jump_pressed = Input.is_action_just_pressed(GameActions.JUMP)
 	intent.jump_held = Input.is_action_pressed(GameActions.JUMP)
 	for button_name in GameActions.INTENT_BUTTON_ACTIONS:
