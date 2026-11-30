@@ -132,6 +132,84 @@ func material_at(at: Vector3) -> int:
 	return found
 
 
+## Grows the grid by `low` points before its first one and `high` points after its last one on
+## each axis. The new points are empty (air); the old ones keep their positions.
+func expand(low: Vector3i, high: Vector3i) -> void:
+	low = low.max(Vector3i.ZERO)
+	high = high.max(Vector3i.ZERO)
+	if low == Vector3i.ZERO and high == Vector3i.ZERO:
+		return
+	var grown := size + low + high
+	var air_row := PackedFloat32Array()
+	air_row.resize(grown.x)
+	air_row.fill(-spacing)
+	var air_kinds := PackedByteArray()
+	air_kinds.resize(grown.x)
+	air_kinds.fill(TerrainMaterials.AIR)
+	var before := air_row.slice(0, low.x)
+	var after := air_row.slice(0, high.x)
+	var before_kinds := air_kinds.slice(0, low.x)
+	var after_kinds := air_kinds.slice(0, high.x)
+	var new_density := PackedFloat32Array()
+	var new_material := PackedByteArray()
+	for y in grown.y:
+		for z in grown.z:
+			var oy := y - low.y
+			var oz := z - low.z
+			if oy < 0 or oz < 0 or oy >= size.y or oz >= size.z:
+				new_density.append_array(air_row)
+				new_material.append_array(air_kinds)
+				continue
+			var row := (oy * size.z + oz) * size.x
+			new_density.append_array(before)
+			new_density.append_array(density.slice(row, row + size.x))
+			new_density.append_array(after)
+			new_material.append_array(before_kinds)
+			new_material.append_array(material.slice(row, row + size.x))
+			new_material.append_array(after_kinds)
+	density = new_density
+	material = new_material
+	origin -= Vector3(low) * spacing
+	size = grown
+
+
+## Keeps only the points from `first` to `last` (grid coordinates, both inclusive).
+func crop(first: Vector3i, last: Vector3i) -> void:
+	first = first.max(Vector3i.ZERO)
+	last = last.min(size - Vector3i.ONE)
+	if first == Vector3i.ZERO and last == size - Vector3i.ONE:
+		return
+	var kept := last - first + Vector3i.ONE
+	var new_density := PackedFloat32Array()
+	var new_material := PackedByteArray()
+	for y in range(first.y, last.y + 1):
+		for z in range(first.z, last.z + 1):
+			var row := (y * size.z + z) * size.x
+			new_density.append_array(density.slice(row + first.x, row + last.x + 1))
+			new_material.append_array(material.slice(row + first.x, row + last.x + 1))
+	density = new_density
+	material = new_material
+	origin += Vector3(first) * spacing
+	size = kept
+
+
+## True if any point of the layer `at` across `axis` (0 = x, 1 = y, 2 = z) is solid.
+func layer_has_matter(axis: int, at: int) -> bool:
+	if at < 0 or at >= size[axis]:
+		return false
+	var lo := Vector3i.ZERO
+	var hi := size - Vector3i.ONE
+	lo[axis] = at
+	hi[axis] = at
+	for y in range(lo.y, hi.y + 1):
+		for z in range(lo.z, hi.z + 1):
+			var row := (y * size.z + z) * size.x
+			for x in range(lo.x, hi.x + 1):
+				if density[row + x] > 0.0:
+					return true
+	return false
+
+
 ## Adds a shape (union): every point inside `bounds` takes the shape's density where it is more
 ## solid than what is already there, and then also its material. `shape` is called with a world
 ## position and returns the signed distance (m), positive inside.

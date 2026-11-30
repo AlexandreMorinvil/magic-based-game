@@ -375,7 +375,18 @@ any magic ──Impact / blast()──┘          │
   - *Denting* (`press()`) pushes a surface in along the blow, a round bowl deepest in its middle,
     following the surface whatever way it faces, and piles what it pushed away in a low rim around
     it: the same volume, so no matter is lost. `VoxelTerrain.dent()` uses it for craters (bedrock
-    never moves; anything left hanging breaks off), a rock's piece for dents.
+    never moves; anything left hanging breaks off), a rock's piece for dents through
+    `press_loose()`. A rock's grid keeps only one point of air around its matter, and where matter
+    reaches a grid's outermost points the mesh is left open (see-through), so `press_loose()` first
+    grows the grid with air wherever the rim could reach that far (`VoxelGrid.expand()`), then
+    drops the added layers the rim didn't use (`VoxelGrid.crop()`). Under a millisecond, even on
+    the platform.
+  - *No dent goes through a wall.* Before denting a rock, `Breakage` measures the struck matter
+    along the blow (`Fracture.matter_under()`). The dent and its rim change nothing past that
+    wall's far side (`press()`'s `max_along`), so a hollow's far wall is left alone. The dent
+    leaves at least `WALL_SKIN` grid steps of the wall. A blow that would go deeper cracks the
+    rock (dented only as deep as the wall allows). One that would go `BREAK_THROUGH` times too
+    deep breaks it where it was struck: split, or shattered when it is far more.
 - **Matter is kept.** Fragments are `Rock`s of kind `&"fragment"` with their own pieces: they can be
   grabbed, thrown, broken again and settle back into the ground. A rock held when it breaks leaves
   its holder holding its biggest piece (`PhysicalObject.successor`).

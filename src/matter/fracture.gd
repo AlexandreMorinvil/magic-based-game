@@ -21,6 +21,11 @@ const CELLS_ACROSS := 3.5
 const FINEST_SHARE := 0.5
 ## A dent's rim reaches out to this many times the dent's radius.
 const RIM_REACH := 2.0
+## Most a rim's height is scaled by (up or down) to hold what its dent took, where the surface
+## around the dent isn't flat.
+const RIM_CORRECTION := 3.0
+## press_loose() doesn't grow a grid past this many points (it makes no dent instead).
+const MAX_LOOSE_POINTS := 300000
 ## Steepest slope the roughness of a broken face may have (it must stay close to a distance).
 const MAX_ROUGH_SLOPE := 0.45
 ## Wavelengths of the roughness (share of the piece's size) and their weights.
@@ -455,8 +460,11 @@ static func _measure(plan: Plan) -> void:
 ## surface whatever way it faces. What it pushes away piles up in a rim around it, up to
 ## RIM_REACH times the radius, until the rim holds as much as the dent took (as far as there is
 ## ground under it to pile on). Matter below `floor_height` (bedrock) is never moved.
+## Nothing more than `max_along` (m) past `at` along `into` is changed: given the far side of the
+## struck wall (matter_under()), the dent and its rim stay in that wall, and leave alone the
+## surfaces beyond it that face the same way (the inner face of a hollow's far wall).
 ## Returns "removed" and "added" (m³) and the grid points it changed ("changed").
-static func press(grid: VoxelGrid, at: Vector3, into: Vector3, radius: float, depth: float, floor_height: float = -INF) -> Dictionary:
+static func press(grid: VoxelGrid, at: Vector3, into: Vector3, radius: float, depth: float, floor_height: float = -INF, max_along: float = INF) -> Dictionary:
 	var result := {"removed": 0.0, "added": 0.0, "changed": PackedInt32Array()}
 	if radius <= 0.0 or depth <= 0.0:
 		return result
@@ -469,9 +477,7 @@ static func press(grid: VoxelGrid, at: Vector3, into: Vector3, radius: float, de
 	var d := grid.density
 	var m := grid.material
 	var rim_width := radius * (RIM_REACH - 1.0)
-	# The rim's height, for it to hold what the dent takes from a flat surface (a sine profile
-	# across the ring).
-	var rim := PI * radius * radius * depth / (2.0 * (4.0 * radius * rim_width + 2.0 * rim_width * rim_width))
+	var rim := _rim_height(radius, depth)
 	var dent_points := PackedInt32Array()
 	var dent_values := PackedFloat32Array()
 	var rim_points := PackedInt32Array()
@@ -486,6 +492,8 @@ static func press(grid: VoxelGrid, at: Vector3, into: Vector3, radius: float, de
 				var p := grid.origin + Vector3(x, y, z) * s
 				var v := p - at
 				var along := v.dot(u)
+				if along > max_along:
+					continue
 				var lateral := (v - u * along).length()
 				if lateral < radius:
 					if old <= -s * 0.999 or p.y < floor_height:
@@ -505,7 +513,7 @@ static func press(grid: VoxelGrid, at: Vector3, into: Vector3, radius: float, de
 	var rim_materials := PackedByteArray()
 	var added := _raise_rim(grid, rim_points, rim_lateral, at, u, radius, rim_width, rim, rim_values, rim_materials)
 	if added > 0.0 and removed > 0.0 and absf(added - removed) > removed * 0.1:
-		added = _raise_rim(grid, rim_points, rim_lateral, at, u, radius, rim_width, rim * clampf(removed / added, 0.33, 3.0), rim_values, rim_materials)
+		added = _raise_rim(grid, rim_points, rim_lateral, at, u, radius, rim_width, rim * clampf(removed / added, 1.0 / RIM_CORRECTION, RIM_CORRECTION), rim_values, rim_materials)
 	var changed := PackedInt32Array()
 	for k in dent_points.size():
 		d[dent_points[k]] = dent_values[k]
@@ -521,6 +529,106 @@ static func press(grid: VoxelGrid, at: Vector3, into: Vector3, radius: float, de
 	result["added"] = added * cell
 	result["changed"] = changed
 	return result
+
+
+## press() on a loose piece's grid (a rock's). Such a grid holds only one point of air around its
+## matter, and where matter reaches a grid's outermost points its surface is left open (the mesh
+## can be seen through there). So the grid is first grown with air wherever the rim could reach
+## that far, and the layers it added but didn't use are dropped afterwards. "changed" holds
+## indices in the grid as it is after. Makes no dent (empty result) if the grid would have to grow
+## past MAX_LOOSE_POINTS.
+static func press_loose(grid: VoxelGrid, at: Vector3, into: Vector3, radius: float, depth: float, max_along: float = INF) -> Dictionary:
+	var nothing := {"removed": 0.0, "added": 0.0, "changed": PackedInt32Array()}
+	if radius <= 0.0 or depth <= 0.0:
+		return nothing
+	var u := into.normalized()
+	var s := grid.spacing
+	var reach := radius * RIM_REACH + s
+	# The rim raises a point with the matter up to `lift` along `into` from it, so new matter can
+	# only appear within the grid's bounds swept back that far, and within the press's reach.
+	var lift := _rim_height(radius, depth) * RIM_CORRECTION
+	var bounds := grid.get_bounds()
+	var swept := bounds.merge(AABB(bounds.position - u * lift, bounds.size))
+	var cube := AABB(at - Vector3.ONE * reach, Vector3.ONE * reach * 2.0)
+	if not swept.intersects(cube):
+		return nothing
+	var region := swept.intersection(cube)
+	# Every point that may turn solid keeps at least one point of air beyond it.
+	var first := Vector3i(((region.position - grid.origin) / s).ceil())
+	var last := Vector3i(((region.end - grid.origin) / s).floor())
+	var low := (Vector3i.ONE - first).max(Vector3i.ZERO)
+	var high := (last - (grid.size - Vector3i(2, 2, 2))).max(Vector3i.ZERO)
+	var grown := grid.size + low + high
+	if grown.x * grown.y * grown.z > MAX_LOOSE_POINTS:
+		return nothing
+	grid.expand(low, high)
+	var result := press(grid, at, into, radius, depth, -INF, max_along)
+	# Drop the added layers the rim didn't reach, keeping one layer of air beyond the matter.
+	var keep_first := Vector3i.ZERO
+	var keep_last := grid.size - Vector3i.ONE
+	for axis in 3:
+		var drop := 0
+		while drop < low[axis] and not grid.layer_has_matter(axis, drop + 1):
+			drop += 1
+		keep_first[axis] = drop
+		drop = 0
+		while drop < high[axis] and not grid.layer_has_matter(axis, grid.size[axis] - 2 - drop):
+			drop += 1
+		keep_last[axis] = grid.size[axis] - 1 - drop
+	if keep_first != Vector3i.ZERO or keep_last != grid.size - Vector3i.ONE:
+		var before := grid.size
+		grid.crop(keep_first, keep_last)
+		var changed: PackedInt32Array = result["changed"]
+		var moved := PackedInt32Array()
+		var layer := before.x * before.z
+		for i in changed:
+			var y := i / layer
+			var z := (i - y * layer) / before.x
+			var c := Vector3i(i - y * layer - z * before.x, y, z) - keep_first
+			if c.x >= 0 and c.y >= 0 and c.z >= 0 and c.x < grid.size.x and c.y < grid.size.y and c.z < grid.size.z:
+				moved.append(grid.index(c.x, c.y, c.z))
+		result["changed"] = moved
+	return result
+
+
+## The matter of `grid` under `at` along `into` (unit, into the matter): where its surface is (m
+## along `into` from `at`, looked for within two grid steps of it) and how thick it is from there
+## before the first air (m), looked for up to `limit`. Returns Vector2(surface, thickness); the
+## thickness is -1 if there is no matter there, and `limit` if it is at least that thick.
+static func matter_under(grid: VoxelGrid, at: Vector3, into: Vector3, limit: float) -> Vector2:
+	var u := into.normalized()
+	var s := grid.spacing
+	var step := s * 0.5
+	var t := -2.0 * s
+	var before := clampf(grid.sample(at + u * t), -s, s)
+	var entry := t if before > 0.0 else NAN
+	while is_nan(entry) and t < 2.0 * s:
+		var next := clampf(grid.sample(at + u * (t + step)), -s, s)
+		if next > 0.0:
+			# Next to the grid's edge (or far from the surface) a sample says only "empty": the
+			# surface is then put where the solid one says it is (densities are distances).
+			entry = t + step * before / (before - next) if before > -s * 0.999 else maxf(t + step - next, t)
+		before = next
+		t += step
+	if is_nan(entry):
+		return Vector2(0.0, -1.0)
+	var inside := maxf(clampf(grid.sample(at + u * entry), -s, s), 1e-4)
+	t = entry
+	while t - entry < limit:
+		var next := clampf(grid.sample(at + u * (t + step)), -s, s)
+		if next <= 0.0:
+			var exit := t + step * inside / (inside - next) if next > -s * 0.999 else t + minf(inside, step)
+			return Vector2(entry, minf(exit - entry, limit))
+		inside = next
+		t += step
+	return Vector2(entry, limit)
+
+
+## The height (m) at its crest of the rim around a dent of `radius` and `depth`, for it to hold
+## what the dent takes from a flat surface (a sine profile across the ring).
+static func _rim_height(radius: float, depth: float) -> float:
+	var width := radius * (RIM_REACH - 1.0)
+	return PI * radius * radius * depth / (2.0 * (4.0 * radius * width + 2.0 * width * width))
 
 
 ## Works out the rim (raised `height` m at its crest) at the given points without changing the

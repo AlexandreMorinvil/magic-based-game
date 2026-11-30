@@ -84,6 +84,11 @@ const DENT_ASPECT := 0.45
 ## it, it wouldn't show.
 const MIN_DENT := 0.03
 const MIN_DENT_SHARE := 0.35
+## A dent never goes through a wall (the struck matter, measured along the blow): it leaves at
+## least WALL_SKIN grid steps of it. A blow that would dent deeper cracks the rock (dented as deep
+## as the wall allows) or, BREAK_THROUGH times too deep or more, breaks it where it was struck.
+const WALL_SKIN := 1.25
+const BREAK_THROUGH := 2.0
 ## Craters: none shallower than MIN_CRATER_DEPTH (m), none narrower than MIN_CRATER_RADIUS (m),
 ## none deeper than MAX_CRATER_DEPTH (m).
 const MIN_CRATER_DEPTH := 0.04
@@ -203,8 +208,9 @@ func strike(rock: Rock, impact: Impact) -> Outcome:
 	var cracked := maxf(ratio, snap_ratio * 0.7)
 	if cracked > CRACK_AT:
 		rock.wear = minf(rock.wear + WEAR_GAIN * (cracked - CRACK_AT), MAX_WEAR)
-	if _dent_rock(rock, impact, mechanics):
-		return Outcome.DENT
+	var dented := _dent_rock(rock, impact, mechanics)
+	if dented != Outcome.NONE:
+		return dented
 	return Outcome.CRACK if cracked > CRACK_AT else Outcome.NONE
 
 
@@ -381,29 +387,53 @@ func _break(rock: Rock, impact: Impact, count: int, mechanics: MatterMechanics) 
 	_run_jobs()
 
 
-## Dents the rock where it was struck if the blow crushes enough of it to show. False if not.
-func _dent_rock(rock: Rock, impact: Impact, mechanics: MatterMechanics) -> bool:
+## Dents the rock where it was struck if the blow crushes enough of it to show. Where the struck
+## matter is too thin for the dent (a wall), it is dented as deep as it can be and cracked, or
+## broken where it was struck if the dent would go far deeper than that. Returns DENT, CRACK,
+## SPLIT or SHATTER, or NONE if the blow leaves no mark.
+func _dent_rock(rock: Rock, impact: Impact, mechanics: MatterMechanics) -> Outcome:
 	var piece := rock.piece
 	if piece == null or not is_finite(mechanics.crush):
-		return false
+		return Outcome.NONE
 	var volume := impact.energy * CRUSH_SHARE / mechanics.crush
 	var dent := _dent_size(volume, impact.radius)
 	# A dent is no wider than half the rock nor deeper than a third of it.
 	dent.x = minf(dent.x, rock.get_radius())
-	dent.y = minf(volume / (0.5 * PI * dent.x * dent.x), rock.size * 0.33)
-	if dent.y < maxf(MIN_DENT, MIN_DENT_SHARE * piece.grid.spacing):
-		return false
+	var wanted := volume / (0.5 * PI * dent.x * dent.x)
+	dent.y = minf(wanted, rock.size * 0.33)
+	var s := piece.grid.spacing
+	var least := maxf(MIN_DENT, MIN_DENT_SHARE * s)
+	if dent.y < least:
+		return Outcome.NONE
 	for queued in _jobs:
 		var other := queued as _RockDentJob
 		if other != null and other.rock == rock:
-			return false # One dent at a time.
+			return Outcome.NONE # One dent at a time.
 	var to_piece := rock.global_transform.affine_inverse()
+	var at := to_piece * impact.position + piece.center
+	var into := (rock.global_basis.inverse() * impact.direction).normalized()
+	# How thick the struck matter is along the blow, as far as the dent could reach.
+	var reach := dent.x * Fracture.RIM_REACH + s
+	var under := Fracture.matter_under(piece.grid, at, into, reach)
+	var max_along := INF
+	if under.y >= 0.0 and under.y < reach:
+		max_along = under.x + under.y + s
+		var room := under.y - WALL_SKIN * s
+		if dent.y > room:
+			var through := wanted / maxf(room, 0.001)
+			if through >= BREAK_THROUGH:
+				return _break_through(rock, impact, mechanics, through)
+			rock.wear = minf(rock.wear + WEAR_GAIN * (through - 1.0), MAX_WEAR)
+			dent.y = room
+			if dent.y < least:
+				return Outcome.CRACK
 	var job := _RockDentJob.new()
 	job.rock = rock
-	job.at = to_piece * impact.position + piece.center
-	job.into = (rock.global_basis.inverse() * impact.direction).normalized()
+	job.at = at
+	job.into = into
 	job.radius = dent.x
 	job.depth = dent.y
+	job.max_along = max_along
 	_jobs.append(job)
 	world.emit_effect(&"rock_dented", impact.position, {
 		"radius": dent.x,
@@ -413,7 +443,25 @@ func _dent_rock(rock: Rock, impact: Impact, mechanics: MatterMechanics) -> bool:
 		"normal": -impact.direction,
 	})
 	_run_jobs()
-	return true
+	return Outcome.DENT
+
+
+## A blow that would have dented `through` times deeper than the struck wall leaves room for
+## breaks the rock where it was struck: in two, or into more pieces the further past
+## BREAK_THROUGH it is (more for brittle matter). A rock too small to break is only cracked.
+func _break_through(rock: Rock, impact: Impact, mechanics: MatterMechanics, through: float) -> Outcome:
+	var piece := rock.piece
+	var smallest := Fracture.min_fragment_volume(piece.grid.spacing, MIN_FRAGMENT_VOLUME)
+	if piece.volume < 2.0 * smallest:
+		rock.wear = MAX_WEAR
+		return Outcome.CRACK
+	var count := 2
+	var room := _fragment_room()
+	if room >= 3:
+		count = 2 + roundi((through / BREAK_THROUGH - 1.0) * (1.0 + 3.0 * mechanics.brittleness))
+		count = maxi(mini(mini(count, MAX_FRAGMENTS), mini(room, int(piece.volume / smallest))), 2)
+	_break(rock, impact, count, mechanics)
+	return Outcome.SHATTER if count >= 3 else Outcome.SPLIT
 
 
 ## The radius and depth (m) of a round dent holding `volume` m³ (a paraboloid bowl), at least
@@ -585,13 +633,15 @@ class _RockDentJob extends _Job:
 	var into := Vector3.DOWN
 	var radius := 0.1
 	var depth := 0.05
+	## How far along `into` it may change the piece (past the struck wall, nothing).
+	var max_along := INF
 	var _pressed := false
 
 	func step(_breakage: Breakage) -> bool:
 		if not is_instance_valid(rock) or rock.is_breaking() or rock.piece == null:
 			return true
 		if not _pressed:
-			var result := Fracture.press(rock.piece.grid, at, into, radius, depth)
+			var result := Fracture.press_loose(rock.piece.grid, at, into, radius, depth, max_along)
 			if (result["changed"] as PackedInt32Array).is_empty():
 				return true
 			rock.piece.grid_changed()

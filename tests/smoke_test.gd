@@ -86,7 +86,7 @@ func _run() -> void:
 		_test_mastery_limits, _test_settling, _test_rock_knocks, _test_heavy_rocks, _test_heavy_rocks_plow,
 		_test_rock_breaking, _test_craters, _test_snapping, _test_limits_and_reset,
 		_test_water_at_rest, _test_water_digging, _test_water_cistern, _test_water_bodies,
-		_test_wading_and_swimming, _test_water_blob, _test_water_carried, _test_hollow_rocks, _test_pitted_platform, _test_water_bed_extraction, _test_water_reset,
+		_test_wading_and_swimming, _test_water_blob, _test_water_carried, _test_hollow_rocks, _test_dented_rock_closed, _test_dent_never_goes_through, _test_pitted_platform, _test_water_bed_extraction, _test_water_reset,
 		_test_hud_and_pause,
 	]
 	for test in tests:
@@ -2186,6 +2186,160 @@ func _test_hollow_rocks() -> void:
 	await _frames(40)
 	_check("someone can stand in it", player.is_on_floor() and player.global_position.y < Arena.CISTERN_FLOOR + 0.2, "at %s" % player.global_position)
 	await _teleport(home, 0.0)
+
+
+## A rock's grid holds little air around its matter, so a dent's rim used to reach the grid's edge,
+## where the mesh was left open (the dented spot could be seen through). Dented anywhere, the
+## cistern cut free keeps a closed surface, its rims keep the matter the dents took (unless the dent
+## goes through a wall), and denting costs little next to rebuilding the mesh.
+func _test_dented_rock_closed() -> void:
+	var c := Vector3(Arena.CISTERN_CENTER.x, 0.0, Arena.CISTERN_CENTER.y)
+	var half := Arena.CISTERN_HALF
+	var top := Arena.CISTERN_TOP
+	var dents := [
+		["outer wall", c + Vector3(-half, 0.6, 0.0), Vector3.RIGHT, 0.6, 0.25],
+		["outer wall, deep", c + Vector3(-half, 0.6, 0.0), Vector3.RIGHT, 0.9, 0.9],
+		["wall top", c + Vector3(-half + 0.35, top, 0.0), Vector3.DOWN, 0.5, 0.4],
+		["wall top, wide", c + Vector3(-half + 0.35, top, 0.0), Vector3.DOWN, 1.2, 0.6],
+		["inner wall", c + Vector3(-half + Arena.CISTERN_WALL, 0.8, 0.0), Vector3.LEFT, 0.6, 0.3],
+		["inner floor", c + Vector3(0.0, Arena.CISTERN_FLOOR, 0.0), Vector3.DOWN, 0.8, 0.3],
+		["underside", c + Vector3(0.5, -0.6, 0.3), Vector3.UP, 0.8, 0.3],
+		["outer corner", c + Vector3(-half, 0.6, -half), Vector3(1.0, 0.0, 1.0).normalized(), 0.7, 0.4],
+	]
+	var problems := PackedStringArray()
+	var lost := PackedStringArray()
+	var press_ms := 0.0
+	var mesh_ms := 0.0
+	var piece: TerrainPiece = null
+	for k in dents.size():
+		var dent: Array = dents[k]
+		if piece == null or k % 2 == 0:
+			main.world.reset_arena()
+			await _frames(3)
+			var outcrop := terrain.find_outcrop(Vector3(c.x - half + Arena.CISTERN_WALL * 0.5, top, c.z), Vector3.UP)
+			piece = terrain.sever(outcrop) if outcrop != null else null
+			if piece == null:
+				_check("the cistern can be cut free to dent it", false)
+				return
+		var started := Time.get_ticks_usec()
+		var result := Fracture.press_loose(piece.grid, dent[1], dent[2], dent[3], dent[4])
+		press_ms += (Time.get_ticks_usec() - started) / 1000.0
+		piece.grid_changed()
+		started = Time.get_ticks_usec()
+		piece.build_mesh()
+		mesh_ms += (Time.get_ticks_usec() - started) / 1000.0
+		var open := _open_edges(piece.mesh)
+		var border := _solid_border_points(piece.grid)
+		if open > 0 or border > 0 or (result["changed"] as PackedInt32Array).is_empty():
+			problems.append("%s: %d open edges, %d solid edge points" % [dent[0], open, border])
+		if k != 1 and float(result["added"]) < float(result["removed"]) * 0.8:
+			lost.append("%s: %.2f of %.2f m³" % [dent[0], result["added"], result["removed"]])
+	_check("a dented rock's surface stays closed wherever it is dented", problems.is_empty(), "; ".join(problems))
+	_check("a dent's rim holds what it took", lost.is_empty(), "; ".join(lost))
+	_check("denting a rock (room made for it included) costs little next to rebuilding its mesh", press_ms < mesh_ms * 0.5, "%.1f ms to press %d dents, %.1f ms to mesh them" % [press_ms, dents.size(), mesh_ms])
+	var size_before := piece.grid.size
+	Fracture.press_loose(piece.grid, c + Vector3(0.5, -0.6, -0.3), Vector3.UP, 0.4, 0.1)
+	_check("a dent that doesn't reach the grid's edge leaves the grid as it was", piece.grid.size == size_before, "%s -> %s" % [size_before, piece.grid.size])
+	main.world.reset_arena()
+	await _frames(3)
+
+
+## A dent never goes through a wall. A wide one, kept to the wall it struck, leaves the far wall of
+## the cistern alone (unkept, it ate into it). Struck again and again in the same spot, the
+## cistern's wall keeps at least Breakage.WALL_SKIN of it under each dent, the blow that would go
+## too deep cracks it or breaks it, and before long it breaks.
+func _test_dent_never_goes_through() -> void:
+	var world: World = main.world
+	var c := Vector3(Arena.CISTERN_CENTER.x, 0.0, Arena.CISTERN_CENTER.y)
+	var half := Arena.CISTERN_HALF
+	var struck := Vector3(c.x - half, 0.6, c.z)
+	var far_change: Array[float] = []
+	for kept in [true, false]:
+		world.reset_arena()
+		await _frames(3)
+		var piece := terrain.sever(terrain.find_outcrop(Vector3(c.x - half + Arena.CISTERN_WALL * 0.5, Arena.CISTERN_TOP, c.z), Vector3.UP))
+		if piece == null:
+			_check("the cistern can be cut free to dent it", false)
+			return
+		var before := _far_wall_matter(piece.grid)
+		var under := Fracture.matter_under(piece.grid, struck, Vector3.RIGHT, 4.0)
+		var limit: float = under.x + under.y + piece.grid.spacing if kept else INF
+		Fracture.press_loose(piece.grid, struck, Vector3.RIGHT, 1.8, 0.25, limit)
+		far_change.append(absf(_far_wall_matter(piece.grid) - before))
+	_check("a wide dent kept to the wall it struck leaves the far wall alone (unkept, it eats into it)", far_change[0] < 0.01 and far_change[1] > 0.05, "far wall changed by %.3f kept, %.3f unkept (cells)" % far_change)
+
+	world.reset_arena()
+	await _frames(3)
+	var piece := terrain.sever(terrain.find_outcrop(Vector3(c.x - half + Arena.CISTERN_WALL * 0.5, Arena.CISTERN_TOP, c.z), Vector3.UP))
+	var tank := Rock.new()
+	tank.build_from_piece(piece)
+	tank.position = piece.center
+	world.spawn(tank, tank.kind)
+	tank.reset_physics_interpolation()
+	await _frames(20)
+	var skin := Breakage.WALL_SKIN * piece.grid.spacing
+	var thinnest := INF
+	var outcomes := PackedStringArray()
+	var broke := false
+	for k in 6:
+		var at := tank.global_transform * (struck - piece.center)
+		var energy := 0.6 * tank.mass * world.breakage.strength_of(tank)
+		var outcome := world.breakage.strike(tank, Impact.create(energy, at, (tank.global_basis * Vector3.RIGHT).normalized(), 0.3))
+		outcomes.append(Breakage.Outcome.keys()[outcome])
+		await _frames(10)
+		if outcome >= Breakage.Outcome.SPLIT or not is_instance_valid(tank) or tank.is_breaking():
+			broke = true
+			break
+		var left := Fracture.matter_under(tank.piece.grid, struck, Vector3.RIGHT, 4.0)
+		thinnest = minf(thinnest, left.y)
+	_check("struck again and again, a wall keeps its skin under each dent and then breaks", broke and thinnest >= skin - 0.05, "%s; thinnest wall left %.2f m (skin %.2f m)" % [", ".join(outcomes), thinnest, skin])
+	world.reset_arena()
+	await _frames(3)
+
+
+## Matter (in cells) in the inner side of the cistern's east wall, the one across from its west wall.
+func _far_wall_matter(grid: VoxelGrid) -> float:
+	var inner := Arena.CISTERN_CENTER.x + Arena.CISTERN_HALF - Arena.CISTERN_WALL
+	var total := 0.0
+	for i in grid.point_count():
+		var x := grid.position_of(i).x
+		if x > inner - 0.5 and x < inner + 0.3 and grid.density[i] > 0.0:
+			total += grid.solid_fraction(grid.density[i])
+	return total
+
+
+## Edges of a mesh used by only one triangle (holes in its surface), with its flat-shaded corners
+## welded.
+func _open_edges(mesh: ArrayMesh) -> int:
+	var faces := mesh.get_faces()
+	var ids := {}
+	var uses := {}
+	var corner: Array[int] = [0, 0, 0]
+	for t in faces.size() / 3:
+		for k in 3:
+			var key := Vector3i((faces[t * 3 + k] * 1000.0).round())
+			if not ids.has(key):
+				ids[key] = ids.size()
+			corner[k] = ids[key]
+		for k in 3:
+			var edge := Vector2i(mini(corner[k], corner[(k + 1) % 3]), maxi(corner[k], corner[(k + 1) % 3]))
+			uses[edge] = int(uses.get(edge, 0)) + 1
+	var open := 0
+	for edge in uses:
+		if uses[edge] == 1:
+			open += 1
+	return open
+
+
+## Solid points on the outermost layers of a grid.
+func _solid_border_points(grid: VoxelGrid) -> int:
+	var count := 0
+	var last := grid.size - Vector3i.ONE
+	for i in grid.point_count():
+		var p := grid.coords(i)
+		if (p.x == 0 or p.y == 0 or p.z == 0 or p.x == last.x or p.y == last.y or p.z == last.z) and grid.density[i] > 0.0:
+			count += 1
+	return count
 
 
 ## The platform lifted out whole after pits were dug in its top (turned every way, two of them
