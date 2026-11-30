@@ -1,0 +1,10 @@
+[gd_resource type="Resource" script_class="WaterBendingDefinition" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://src/magic/elemental/water/water_bending_definition.gd" id="1_wbend"]
+
+[resource]
+script = ExtResource("1_wbend")
+id = &"water_bending"
+display_name = "Bending"
+description = "Draw water out of a pond or a puddle (or from around you, standing in it), hold it in a ball that follows your aim, and throw it. Weak control lets it sag and drip; swinging it too fast loses its edge."
+color = Color(0.36, 0.68, 0.96, 1)

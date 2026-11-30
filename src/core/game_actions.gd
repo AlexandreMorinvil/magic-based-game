@@ -22,6 +22,7 @@ const ABILITY_PRIMARY := &"ability_primary"
 const ABILITY_SECONDARY := &"ability_secondary"
 const MANIPULATE_PUSH := &"manipulate_push"
 const MANIPULATE_PULL := &"manipulate_pull"
+const SWITCH_ELEMENT := &"switch_element"
 
 ## Which Input Map action drives each logical intent button (see CharacterIntent).
 ## Magic systems only know the logical names; this is the only place they meet real keys.
@@ -40,6 +41,7 @@ const CONTROL_ROWS := [
 	["Glide: hold a jump pressed in the air", [JUMP]],
 	["Slam down from the air · let go of a wall", [SLAM]],
 	["Look and aim", "Mouse"],
+	["Switch element: earth / water", [SWITCH_ELEMENT]],
 	["Rock: click to tear a chunk of earth out (hold: tear and throw)", [ABILITY_PRIMARY]],
 	["Rock: hold on a rock sticking out to cut it free whole", [ABILITY_PRIMARY]],
 	["Rock: raise or lower the cut (while cutting free)", [MANIPULATE_PUSH, MANIPULATE_PULL]],
@@ -48,6 +50,11 @@ const CONTROL_ROWS := [
 	["Rock: grab a loose rock you aim at (hold for heavy ones)", [ABILITY_PRIMARY]],
 	["Rock: drop it", [ABILITY_SECONDARY]],
 	["Rock: push away / pull closer (while holding)", [MANIPULATE_PUSH, MANIPULATE_PULL]],
+	["Water: click on water (or standing in it) to draw it out", [ABILITY_PRIMARY]],
+	["Water: how much to draw (while aiming at water)", [MANIPULATE_PUSH, MANIPULATE_PULL]],
+	["Water: click on water in the air to take hold of it", [ABILITY_PRIMARY]],
+	["Water: click to throw (hold to charge) · let go of it", [ABILITY_PRIMARY, ABILITY_SECONDARY]],
+	["Water: push away / pull closer (while holding)", [MANIPULATE_PUSH, MANIPULATE_PULL]],
 	["Reset the arena", [RESET_ARENA]],
 	["Show or hide controls", [TOGGLE_HELP]],
 	["Debug info (FPS, speed)", [TOGGLE_DEBUG]],
@@ -58,10 +65,13 @@ const CONTROL_ROWS := [
 
 
 ## Replaces {primary}, {secondary}... in a hint written by game logic with the keys currently
-## bound to those logical buttons, and {adjust} with the push/pull keys.
+## bound to those logical buttons, {adjust} with the push/pull keys and {switch} with the element
+## switch key.
 static func fill_key_names(text: String) -> String:
 	for button_name: StringName in INTENT_BUTTON_ACTIONS:
 		text = text.replace("{%s}" % button_name, first_key_name(INTENT_BUTTON_ACTIONS[button_name]))
+	if text.contains("{switch}"):
+		text = text.replace("{switch}", first_key_name(SWITCH_ELEMENT))
 	var push := first_key_name(MANIPULATE_PUSH)
 	var pull := first_key_name(MANIPULATE_PULL)
 	var adjust := "Wheel" if push.begins_with("Wheel") and pull.begins_with("Wheel") else push + "/" + pull

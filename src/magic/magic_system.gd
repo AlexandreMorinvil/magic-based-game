@@ -15,6 +15,10 @@ extends Node
 ## Highest mastery level.
 const MAX_MASTERY := 4
 
+## Emitted when the abilities it provides change (an elemental wielder switched elements): the HUD
+## lists them again.
+signal abilities_changed
+
 ## How skilled the wielder is with this magic, from 1 (a beginner) to MAX_MASTERY. Abilities
 ## scale with it: an earth bender of a higher level lifts heavier rock, and sooner. There is no
 ## progression yet: it is set here, or changed with a test key while playing.
@@ -22,7 +26,7 @@ const MAX_MASTERY := 4
 	set(value):
 		mastery = clampi(value, 1, MAX_MASTERY)
 
-## Runtime abilities this system provides (filled by subclasses).
+## Runtime abilities this system provides now (filled by subclasses).
 var abilities: Array[Ability] = []
 ## The character wielding this magic.
 var character: GameCharacter:
@@ -52,6 +56,12 @@ func cancel_all(_restore: bool) -> void:
 
 func get_display_name() -> String:
 	return String(name)
+
+
+## What switching (element, mode...) would change to, for the HUD, with the switch key written
+## {switch} (e.g. "{switch} Water"), or "" when there is nothing to switch to.
+func get_switch_hint() -> String:
+	return ""
 
 
 ## Resource bars for the HUD: dictionaries with "name", "value", "max" and "color".

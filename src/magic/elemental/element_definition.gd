@@ -1,7 +1,8 @@
 class_name ElementDefinition
 extends Resource
-## Data for one element of elemental magic (earth now; fire, water and air later): its name,
-## colour and the abilities that wielding it gives. See data/magic/earth/earth.tres.
+## Data for one element of elemental magic (earth and water now; fire and air later): its name,
+## colour and the abilities that wielding it gives. See data/magic/earth/earth.tres and
+## data/magic/water/water.tres.
 
 @export var id: StringName = &"earth"
 @export var display_name := "Earth"

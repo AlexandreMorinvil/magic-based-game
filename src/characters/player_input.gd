@@ -28,6 +28,7 @@ func update_intent(intent: CharacterIntent, character: GameCharacter, _delta: fl
 	intent.slam_pressed = Input.is_action_just_pressed(GameActions.SLAM)
 	intent.jump_pressed = Input.is_action_just_pressed(GameActions.JUMP)
 	intent.jump_held = Input.is_action_pressed(GameActions.JUMP)
+	intent.switch_element_pressed = Input.is_action_just_pressed(GameActions.SWITCH_ELEMENT)
 	for button_name in GameActions.INTENT_BUTTON_ACTIONS:
 		var action := GameActions.INTENT_BUTTON_ACTIONS[button_name]
 		var state := intent.button(button_name)

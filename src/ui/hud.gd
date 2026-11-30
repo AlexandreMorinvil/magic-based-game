@@ -31,9 +31,12 @@ var _stamina_bar: ProgressBar
 var _stamina_fill: StyleBoxFlat
 var _stamina_flash := 0.0
 var _resource_bars: Array[ProgressBar] = []
+var _resource_fills: Array[StyleBoxFlat] = []
 var _resource_labels: Array[Label] = []
 var _ability_row: HBoxContainer
 var _ability_labels: Array[Label] = []
+## What switching element would change to, and its key, at the end of the ability row.
+var _switch_label: Label
 var _ability_hint: Label
 ## Mastery level and what it allows, under the magic resource bars.
 var _status_label: Label
@@ -73,6 +76,8 @@ func setup(world: World, player: GameCharacter) -> void:
 	_player.movement_event.connect(_on_player_movement_event)
 	_on_health_changed(_player.health, _player.max_health)
 	_build_magic_display()
+	if _player.magic != null:
+		_player.magic.abilities_changed.connect(_on_abilities_changed)
 
 
 func set_paused(paused: bool) -> void:
@@ -239,7 +244,7 @@ func _build_overlay() -> void:
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	column.add_child(title)
 	var subtitle := Label.new()
-	subtitle.text = "Earth prototype · the whole arena is matter: dig it, tear it out, break it"
+	subtitle.text = "Earth and water prototype · the whole arena is matter: dig it, tear it out, break it, bend its water"
 	subtitle.add_theme_color_override("font_color", MUTED_TEXT)
 	subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	column.add_child(subtitle)
@@ -313,21 +318,56 @@ func _build_magic_display() -> void:
 		var bar := ProgressBar.new()
 		bar.custom_minimum_size = Vector2(280.0, 10.0)
 		bar.show_percentage = false
+		var fill := _flat_box(bar_info.get("color", Color.WHITE), 3)
 		bar.add_theme_stylebox_override("background", _flat_box(Color(0.0, 0.0, 0.0, 0.5), 3))
-		bar.add_theme_stylebox_override("fill", _flat_box(bar_info.get("color", Color.WHITE), 3))
+		bar.add_theme_stylebox_override("fill", fill)
 		_vitals.add_child(bar)
 		_resource_labels.append(label)
 		_resource_bars.append(bar)
+		_resource_fills.append(fill)
 	_status_label = Label.new()
 	_status_label.add_theme_color_override("font_color", MUTED_TEXT)
 	_status_label.add_theme_font_size_override("font_size", 14)
 	_vitals.add_child(_status_label)
+	_build_ability_labels()
+
+
+## A label per ability of the magic in hand, and what switching would change to.
+func _build_ability_labels() -> void:
+	for label in _ability_labels:
+		label.queue_free()
+	_ability_labels.clear()
+	if _switch_label != null:
+		_switch_label.queue_free()
+		_switch_label = null
+	var magic := _player.magic
 	for entry in magic.get_ability_entries():
 		var label := Label.new()
 		label.add_theme_stylebox_override("normal", _flat_box(Color(0.0, 0.0, 0.0, 0.45), 6, 12.0, 5.0))
 		_ability_row.add_child(label)
 		_ability_labels.append(label)
+	var switch_hint := magic.get_switch_hint()
+	if switch_hint != "":
+		_switch_label = Label.new()
+		_switch_label.text = GameActions.fill_key_names(switch_hint)
+		_switch_label.add_theme_color_override("font_color", MUTED_TEXT)
+		_switch_label.add_theme_stylebox_override("normal", _flat_box(Color(0.0, 0.0, 0.0, 0.3), 6, 10.0, 5.0))
+		_ability_row.add_child(_switch_label)
 	_update_magic_display()
+
+
+## The magic's abilities changed (an element switch): list them again, and say so.
+func _on_abilities_changed() -> void:
+	_build_ability_labels()
+	show_message(_player.magic.get_display_name(), 1.0)
+
+
+## Text of each ability label, for checks: "Element · Ability  Key".
+func get_ability_texts() -> PackedStringArray:
+	var texts := PackedStringArray()
+	for label in _ability_labels:
+		texts.append(label.text)
+	return texts
 
 
 func _update_magic_display() -> void:
@@ -341,6 +381,7 @@ func _update_magic_display() -> void:
 		_resource_bars[i].max_value = info.get("max", 100.0)
 		_resource_bars[i].value = info.get("value", 0.0)
 		_resource_labels[i].text = "%s  %d" % [info.get("name", ""), floori(info.get("value", 0.0))]
+		_resource_fills[i].bg_color = info.get("color", Color.WHITE)
 	if _status_label != null:
 		_status_label.text = magic.get_status_text()
 	var entries := magic.get_ability_entries()
@@ -436,6 +477,8 @@ func _update_debug_text() -> void:
 		var water := _world.water
 		if water != null:
 			lines.append("Water: %.2f m³  ·  %d tiles moving  ·  %.2f ms per frame" % [_world.total_water_volume(), water.awake_tile_count(), water.average_ms])
+		if _world.liquids != null and _world.liquids.body_count() > 0:
+			lines.append("Water in the air: %d bodies, %d parcels  ·  %.2f ms per frame" % [_world.liquids.body_count(), _world.liquids.parcel_count(), _world.liquids.last_step_ms])
 	_debug_label.text = "\n".join(lines)
 
 

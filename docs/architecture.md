@@ -117,14 +117,16 @@ Not built, but the controls and the motor were laid out for it:
 ## Magic
 
 ```
-MagicSystem (abstract)            ElementalMagic                     ElementDefinition (data: earth.tres)
-  tick(intent) / cancel_all()  ◀──  energy that regenerates    ◀────   name, colour, abilities[]
-  can_pay() / pay(), mastery        abilities from its element               │
-  HUD / marker / camera / animation queries                                 ▼
-                                                              AbilityDefinition (data: rock_manipulation.tres)
-Ability (abstract, runtime, one per caster)  ◀─ create_ability() ─  trigger button + all tuning values
-  tick(intent) / cancel() / hint / target preview / focus point
-    └── RockManipulationAbility
+MagicSystem (abstract)            ElementalMagic                     ElementDefinition (data: earth.tres,
+  tick(intent) / cancel_all()  ◀──  energy that regenerates    ◀────   water.tres): name, colour,
+  can_pay() / pay(), mastery        elements[], one in hand,           abilities[]
+  HUD / marker / camera /           switched with Tab                        │
+  animation queries                                                          ▼
+                                                              AbilityDefinition (data: rock_manipulation.tres,
+Ability (abstract, runtime, one per caster)  ◀─ create_ability() ─  water_bending.tres): trigger button
+  tick(intent) / cancel() / hint / target preview / focus point      + all tuning values
+    ├── RockManipulationAbility
+    └── WaterBendingAbility ──▶ WaterControl (the control field holding a LiquidBody)
 ```
 
 - **`MagicSystem`** is the contract every kind of magic follows. It knows nothing about elements
@@ -143,6 +145,12 @@ Ability (abstract, runtime, one per caster)  ◀─ create_ability() ─  trigge
   non-elemental system (runes with charges, summons with cooldowns...) subclasses `MagicSystem`
   directly. It can have its own resources, activation rules and targeting, and still use the same
   characters, objects, `Hit`s and arena.
+- **Switching elements.** `ElementalMagic.elements` lists the elements a wielder can switch between
+  (the player has earth and water). `CharacterIntent.switch_element_pressed` (Tab) cancels what the
+  element in hand was doing (a held rock is dropped, held water let go) and hands over to the next.
+  Each element's abilities are made once and kept, so switching back finds them as they were. Energy
+  and mastery are shared. `MagicSystem.abilities_changed` tells the HUD to list the abilities again,
+  and `get_switch_hint()` gives it the "Tab Water" label.
 - **Data-driven abilities.** `AbilityDefinition` resources hold the data (name, trigger button,
   every tuning value) and create the runtime `Ability` for each caster. Tuning or making a variant
   (say, a heavier "boulder" version) is an Inspector edit on a `.tres` file. A new element is a new
@@ -325,7 +333,7 @@ VoxelTerrain ──changed(box)──▶ WaterField ◀── bodies (World): ro
   rock or character near its body. Landing, its water goes to a rock's hollow
   (`WaterPocket.catch_water()`) or `add()`, so a pour lands as a stream of small splashes. Parcels
   flying into a character hit it from the momentum of the parcels reaching it (`Hit`, as
-  `PhysicalObject` does). A body is held through its own small API (`grab()`, `set_hold_target()`,
+  `PhysicalObject` does). A body is held through its own small API (`grab()`, `set_control()`,
   `release()`, which throws its front a little faster than its back so it draws out). A new body's
   parcels are close-packed (every neighbour at the rest distance), so it starts round and at rest.
   `Liquids` (one node under `World`, `world.liquids`) owns the bodies: it steps them, merges those
@@ -335,6 +343,22 @@ VoxelTerrain ──changed(box)──▶ WaterField ◀── bodies (World): ro
   rim (fewer for a trickle), so a strong pour falls as a sheet. Cost: at a full budget about 0.5 to
   0.65 ms per physics frame in a window, most of it the pairs (worked out every other frame, the
   bodies taking turns).
+- **Water bending: a control field, not a grip on a point.** `WaterBendingAbility` draws water out of
+  the field where the aim meets it (`intersect_ray()`, `take()`), or from around a bender standing
+  in it, into a `LiquidBody` that rises out of the surface, and holds it with a `WaterControl`: a
+  form (a ball in front of the bender now; a ring, a whip and a wall later) that each parcel is
+  pulled towards. The field's grip on a parcel (the most acceleration it gives it) is full at the
+  water's middle and falls off with the square of the distance, to nothing at the control radius,
+  past which water is let go of. It holds each parcel up first, as far as its grip beats gravity, and
+  moves it with what is left (three times that, at most what the middle has left), so water held
+  well moves as one. The grip comes from the control's strength: mastery, less with the load, less
+  as energy runs low, and less when the water is asked to move much faster than it can (the control
+  slips). The form leads the water by at most 0.6 m, so far water is drawn in rather than dropped.
+  So strong control holds a round ball (cohesion and pressure still shape it); weak control can't
+  hold the edge up and the water sags, necks and drips; shaking it too fast makes the control slip
+  and the edge flies off; the splitting `LiquidBody` already does makes those pieces free bodies,
+  and the held one keeps its largest group. Holding drains energy per m³ per second. Throwing is
+  `release()` with a launch velocity solved to the crosshair.
 - **One smooth surface.** Each body is drawn as one surface (`liquid_body.gdshader`): a box around
   it whose pixels each follow their line of sight in (sphere tracing) through a smooth minimum of its
   parcels (metaballs), passed as a uniform array of up to 32. Parcels at their rest distance read as

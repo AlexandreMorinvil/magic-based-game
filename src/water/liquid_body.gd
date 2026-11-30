@@ -25,8 +25,9 @@ extends Node3D
 ## arena's reset discards it with the rest of the water, which is put back where it was.
 ##
 ## Magic holds it through its own small API (it is not a RigidBody): can_be_grabbed_by(), grab(),
-## set_hold_target(), release(). For now holding pulls every parcel towards the target point;
-## water bending will pull them towards a form instead.
+## set_control(), release(). Held, its parcels are pulled by a control field (WaterControl) towards
+## a form, with a grip that weakens away from the form: weak control, or a form moved faster than
+## the grip can follow, lets the water furthest out sag, drip and break off.
 ##
 ## Drawn as one smooth surface (liquid_body.gdshader): its parcels blended into each other in a box
 ## around it, so that neighbours read as one surface, a stretched link as a thin neck, and two
@@ -40,11 +41,15 @@ extends Node3D
 const MIN_PARCELS := 4
 const MAX_PARCELS := 32
 const PARCEL_VOLUME := 0.012
-## Gravity on the water, as on a free object (PhysicalObject.free_gravity_scale); the share of it
-## water held by magic still feels (it sags a little); how quickly the air slows it (1/s).
+## Gravity on the water, as on a free object (PhysicalObject.free_gravity_scale) (held water feels
+## it too: the control field holds it up as far as its grip allows); how quickly the air slows it
+## (1/s).
 const GRAVITY_SCALE := 1.4
-const HELD_GRAVITY := 0.35
 const AIR_DRAG := 0.15
+## Held by a control field (WaterControl), a parcel is moved with this many times the grip it has
+## left once it is held up, at most the grip left at the water's middle: the water held well
+## enough moves as one, the water barely held up trails.
+const CONTROL_MOVE_GAIN := 3.0
 ## The air pushes on the water it reaches: on a parcel with no neighbours, AIR_FRICTION (1/m) times
 ## its speed squared, against its motion (m/s²); less the more neighbours shield it, none with
 ## SHIELDED neighbours or more. Fast water loses the parcels on its outside first: they trail
@@ -82,13 +87,6 @@ const LAND_REACH := 0.6
 ## points WATER_SAMPLING (m) apart under the body, and parcel by parcel only below its highest.
 const CLEARANCE_SHARE := 0.8
 const WATER_SAMPLING := 1.5
-## Holding: how strongly a parcel closes the gap to the target (1/s), the fastest it travels there
-## (m/s), and how quickly its velocity reacts (1/s), as for a held PhysicalObject. A body grabbed
-## without a hold force yet gets DEFAULT_HOLD_ACCELERATION (m/s²).
-const HOLD_STIFFNESS := 7.0
-const HOLD_MAX_SPEED := 16.0
-const HOLD_RESPONSE := 10.0
-const DEFAULT_HOLD_ACCELERATION := 40.0
 ## Thrown, the water at the front of it leaves faster than the water at the back, by up to
 ## THROW_SPREAD of the throw's speed either way, plus a random THROW_JITTER of it: the slug draws
 ## out and breaks up as it flies.
@@ -160,9 +158,8 @@ var _low := Vector3.ZERO
 var _high := Vector3.ZERO
 var _largest_radius := 0.0
 
-var _hold_target := Vector3.ZERO
-var _hold_velocity := Vector3.ZERO
-var _hold_force := 0.0
+## The control field holding it while it is held (see WaterControl).
+var _control := WaterControl.new()
 ## The character it ignores (its former holder, just after a throw) and for how long (s).
 var _ignored: GameCharacter
 var _ignore_time := 0.0
@@ -319,22 +316,24 @@ func can_be_grabbed_by(character: GameCharacter) -> bool:
 	return not _discarded and not _pos.is_empty() and (holder == null or holder == character)
 
 
-## Takes control of it: its parcels are pulled towards a target (its middle until told otherwise),
-## and it goes through its holder.
+## Takes control of it: its parcels are held by a control field, a ball where it is until told
+## otherwise (set_control()), and it goes through its holder.
 func grab(character: GameCharacter) -> void:
 	holder = character
-	_hold_target = get_center()
-	_hold_velocity = Vector3.ZERO
-	_hold_force = get_mass() * DEFAULT_HOLD_ACCELERATION
+	_control = WaterControl.new()
+	_control.center = get_center()
 	_ignored = character
 	_ignore_time = INF
 
 
-## While held: where its water should go, how fast that point moves, and the force (N) available.
-func set_hold_target(target: Vector3, target_velocity: Vector3, max_force: float) -> void:
-	_hold_target = target
-	_hold_velocity = target_velocity
-	_hold_force = max_force
+## While held: the control field holding it (the holder keeps it and changes it as it moves).
+func set_control(control: WaterControl) -> void:
+	_control = control
+
+
+## The control field holding it (meaningful while it is held).
+func get_control() -> WaterControl:
+	return _control
 
 
 ## Lets go, throwing it at `launch_velocity`: its front leaves a little faster than its back (it
@@ -495,22 +494,41 @@ func step(delta: float) -> void:
 		_remove_landed()
 
 
-## Gravity, the air, and the hold pulling every parcel towards its target.
+## Gravity on the water (m/s², pulling down).
+static func gravity() -> float:
+	return float(ProjectSettings.get_setting("physics/3d/default_gravity", 9.8)) * GRAVITY_SCALE
+
+
+## Gravity, the air, and, while held, the control field. The field's grip on a parcel is all of
+## it at the water's middle and less further out, none past its reach (that water is let go of,
+## and falls). It holds the parcel up first, as far as its grip allows (a grip weaker than gravity
+## lets it sag), and with what is left it moves it: brings the water's middle to the form, gathers
+## it to the form and matches the form's velocity. What is left is multiplied by CONTROL_MOVE_GAIN
+## (up to what is left at the middle), so the water held well enough moves as one; water held up
+## with little to spare is moved little, and is left behind when the water moves fast.
 func _apply_forces(delta: float) -> void:
-	var gravity := Vector3.DOWN * float(ProjectSettings.get_setting("physics/3d/default_gravity", 9.8)) * GRAVITY_SCALE
+	var fall := Vector3.DOWN * gravity()
 	var drag := exp(-AIR_DRAG * delta)
 	if holder == null:
-		var fall := gravity * delta
 		for i in _vel.size():
-			_vel[i] = (_vel[i] + fall) * drag
+			_vel[i] = (_vel[i] + fall * delta) * drag
 		return
-	var max_acceleration := _hold_force / maxf(get_mass(), 0.01)
-	var sag := gravity * HELD_GRAVITY
+	var control := _control
+	var middle := get_center()
+	var weight := fall.length()
+	var top := control.grip - weight
+	var carry := (control.center - middle) * control.stiffness
+	var reach := maxf(control.reach, 0.01)
 	for i in _vel.size():
 		var v := _vel[i]
-		var desired := _hold_velocity + ((_hold_target - _pos[i]) * HOLD_STIFFNESS).limit_length(HOLD_MAX_SPEED)
-		var pull := ((desired - v) * HOLD_RESPONSE).limit_length(max_acceleration)
-		_vel[i] = (v + (pull + sag) * delta) * drag
+		var p := _pos[i]
+		var hold := 1.0 - p.distance_to(middle) / reach
+		var grip := control.grip * hold * hold if hold > 0.0 else 0.0
+		if grip <= weight:
+			_vel[i] = (v + fall * (1.0 - grip / weight) * delta) * drag
+			continue
+		var wanted := carry + (control.target_for(p) - p) * control.shaping + (control.velocity - v) * control.damping
+		_vel[i] = (v + wanted.limit_length(minf((grip - weight) * CONTROL_MOVE_GAIN, top)) * delta) * drag
 
 
 ## One pass over every pair of parcels within the break distance: pushed apart closer than the

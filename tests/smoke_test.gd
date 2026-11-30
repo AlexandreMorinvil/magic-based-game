@@ -21,7 +21,10 @@ extends SceneTree
 ## nothing, water pouring into a trench dug from the pond and out of the cistern down its channel,
 ## rocks splashing in, sinking slowly and pushing the water aside, wading and swimming, a body of
 ## water taken out and landing back, held, thrown, breaking up, merging, within its parcel budget and
-## hitting the dummy, the cistern lifted with its water in it and pouring it out when tipped, earth
+## hitting the dummy, water bending (Tab to switch to water and back, water drawn out of the pond or from
+## around the bender, held in a control field that keeps its shape held still, sheds its edge shaken fast
+## and drips when weakened, water in the air taken hold of and thrown at the dummy), the cistern lifted
+## with its water in it and pouring it out when tipped, earth
 ## pulled out of the pond's bed, and every drop kept).
 ## Prints one PASS/FAIL line per check.
 ##
@@ -88,7 +91,7 @@ func _run() -> void:
 		_test_crushing, _test_crushing_rocks,
 		_test_rock_breaking, _test_craters, _test_snapping, _test_limits_and_reset,
 		_test_water_at_rest, _test_water_digging, _test_water_cistern, _test_water_bodies,
-		_test_wading_and_swimming, _test_water_taken, _test_liquid_body, _test_water_carried, _test_hollow_rocks, _test_dented_rock_closed, _test_dent_never_goes_through, _test_pitted_platform, _test_water_bed_extraction, _test_water_reset,
+		_test_wading_and_swimming, _test_water_taken, _test_liquid_body, _test_water_bending, _test_water_carried, _test_hollow_rocks, _test_dented_rock_closed, _test_dent_never_goes_through, _test_pitted_platform, _test_water_bed_extraction, _test_water_reset,
 		_test_hud_and_pause,
 	]
 	for test in tests:
@@ -2261,8 +2264,8 @@ func _test_liquid_body() -> void:
 	await _teleport(Vector3(-3.0, 0.0, 18.0), 0.0)
 	var body := world.liquids.spawn(water.take(_pond_point(0.0), 0.8, 0.3), spot)
 	body.grab(player)
+	body.get_control().center = spot
 	for i in 60:
-		body.set_hold_target(spot, Vector3.ZERO, body.get_mass() * 60.0)
 		await physics_frame
 		worst = maxf(worst, absf(world.total_water_volume() - before))
 	var held_size := body.get_bounds().size.length()
@@ -2284,7 +2287,8 @@ func _test_liquid_body() -> void:
 			await _shot("32_liquid_thrown.png")
 		elif i == 30:
 			await _shot("33_liquid_split.png")
-	_check("thrown, it draws out and breaks up before it lands", longest > held_size * 1.4 and pieces >= 2, "%.2f m long at most (%.2f m held), %d pieces before the first landing" % [longest, held_size, pieces])
+	# (Held by a control field, the ball keeps its natural size, so the ratio is to that.)
+	_check("thrown, it draws out and breaks up before it lands", longest > held_size * 1.25 and pieces >= 2, "%.2f m long at most (%.2f m held), %d pieces before the first landing" % [longest, held_size, pieces])
 	_check("every parcel lands and gives its water back", world.liquids.body_count() == 0 and world.drops.count() == 0 and landings[0] > 5 and worst < 1e-5 and absf(water.measure_volume() - before) < 1e-5, "%d landings, %.7f m³ off at worst, %.6f -> %.6f m³" % [landings[0], worst, before, water.measure_volume()])
 	# Two bodies flying into each other.
 	landings[0] = 0
@@ -2336,6 +2340,175 @@ func _test_liquid_body() -> void:
 	_check("the reset puts back the water that was in the air", world.liquids.body_count() == 0 and absf(world.total_water_volume() - before) < 1e-5 and absf(water.measure_volume() - before) < 1e-5, "%.6f -> %.6f m³" % [before, world.total_water_volume()])
 	world.liquids.landed.disconnect(listener)
 	await _teleport(home, 0.0)
+
+
+## Water bending (WaterBendingAbility). Tab switches the player's element to water and back, and
+## the abilities and the HUD follow. Aiming at the pond and clicking draws water out of it into a
+## body the bender holds in a control field (WaterControl): held still, it keeps its shape; turned
+## slowly, it loses nothing; swung fast, it sheds the water at its edge; with the control weakened,
+## it drips while the rest is still held. Thrown at the dummy, it hits it. Not a drop is lost or
+## made at any moment, and in the end it is all back on the ground.
+func _test_water_bending() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	var world: World = main.world
+	var water: WaterField = world.water
+	var before := world.total_water_volume()
+	var worst := [0.0]
+	var watch := func() -> void:
+		worst[0] = maxf(worst[0], absf(world.total_water_volume() - before))
+	var axis := Vector2.RIGHT.rotated(Arena.POND_YAW)
+	var stand := _shore_along(axis) + axis * 2.0
+	await _teleport(Vector3(stand.x, 0.0, stand.y), 0.0)
+	# Switching to water.
+	var earth_label := hud.get_ability_texts()
+	await _tap(&"switch_element")
+	await _frames(2)
+	var bending := magic.abilities[0] as WaterBendingAbility
+	var labels := hud.get_ability_texts()
+	_check("Tab switches to water: the abilities and the HUD change", bending != null and magic.get_display_name() == "Water" and labels.size() == 1 and labels[0].begins_with("Water") and earth_label.size() == 1 and earth_label[0].begins_with("Earth") and hud._switch_label != null and hud._switch_label.text.ends_with("Earth"), "%s, HUD %s (was %s)" % [magic.get_display_name(), labels, earth_label])
+	if bending == null:
+		return
+	magic.mastery = 2
+	magic.energy = magic.max_energy
+	# Drawing water out of the pond.
+	var source := _pond_point(3.0)
+	source.y = Arena.POND_LEVEL
+	await _aim_at(source)
+	var preview := magic.get_target_preview()
+	var aimed: Vector3 = preview.get("position", Vector3.INF)
+	_check("aiming at the pond, water bending targets its surface", preview.get("kind") == &"water" and preview.get("valid", false) and absf(aimed.y - Arena.POND_LEVEL) < 0.05, "%s '%s' at %s" % [preview.get("kind"), preview.get("reason", ""), aimed])
+	await _shot("35_water_aim.png")
+	var energy_before := magic.energy
+	await _click()
+	var body := bending.body
+	var drawn := body.get_volume() if body != null else 0.0
+	watch.call()
+	_check("a click draws water out of the pond into a body the bender holds, the water carried over", body != null and body.holder == player and absf(drawn - bending.draw_volume) < 0.005 and magic.energy < energy_before and worst[0] < 1e-5, "%.3f m³ drawn (%.2f wanted), energy %.1f -> %.1f" % [drawn, bending.draw_volume, energy_before, magic.energy])
+	if body == null:
+		return
+	var packed := body.get_bounds().size.length()
+	for i in 12:
+		await physics_frame
+		watch.call()
+	await _shot("36_water_rising.png")
+	await _frames(40)
+	var risen := body.get_center()
+	_check("it rises out of the surface and comes to the bender", risen.y > Arena.POND_LEVEL + 0.8 and risen.distance_to(player.get_center()) < bending.hold_distance + 2.5, "at %s, %.2f m from the player" % [risen, risen.distance_to(player.get_center())])
+	# Held still.
+	var count := body.get_parcel_count()
+	var widest := 0.0
+	var off := 0.0
+	for i in 90:
+		await physics_frame
+		watch.call()
+		widest = maxf(widest, body.get_bounds().size.length())
+		if i >= 30: # Settled from its rise: where it is held.
+			off = maxf(off, body.get_center().distance_to(bending._hold_point(player.intent, body.get_volume())))
+	var held_after_still: float = _held_volume(bending, body)
+	_check("held still, the ball keeps its shape and loses nothing", held_after_still > 0.0 and body.get_parcel_count() == count and world.liquids.body_count() == 1 and world.drops.count() == 0 and widest < packed * 1.3 and off < 0.2, "%d -> %d parcels, %.2f m across at most (%.2f packed), %.2f m off where it is held" % [count, body.get_parcel_count(), widest, packed, off])
+	await _shot("37_water_held.png")
+	# Turned slowly, then swung fast.
+	var yaw := rig.yaw
+	for i in 60:
+		rig.yaw = yaw + 1.2 * (i + 1) / 60.0
+		await process_frame
+		await physics_frame
+		watch.call()
+	var slow_kept: float = _held_volume(bending, body)
+	_check("turned slowly, it follows and loses nothing", absf(slow_kept - drawn) < 1e-6 and world.liquids.body_count() == 1, "%.4f of %.4f m³ still held" % [slow_kept, drawn])
+	var fastest := 0.0
+	var longest := 0.0
+	var swing_from := rig.yaw
+	for i in 120:
+		rig.yaw = swing_from + 0.9 * sin(TAU * 3.0 * (i + 1) / 60.0)
+		await process_frame
+		await physics_frame
+		watch.call()
+		if is_instance_valid(body):
+			fastest = maxf(fastest, body.get_velocity().length())
+			longest = maxf(longest, body.get_bounds().size.length())
+		if i == 30:
+			await _shot("38_water_swung.png")
+	await _frames(30)
+	var fast_kept: float = _held_volume(bending, body)
+	_check("shaken fast, it sheds the water at its edge and keeps the rest", fast_kept < drawn - 0.01 and fast_kept > drawn * 0.3, "%.3f of %.3f m³ still held, %d bodies, %d drops; up to %.1f m/s, %.2f m long" % [fast_kept, drawn, world.liquids.body_count(), world.drops.count(), fastest, longest])
+	if bending.body != null:
+		await _press(&"ability_secondary")
+	await _frames(90)
+	# Drawn again, and the control weakened (energy running out).
+	await _aim_at(source)
+	await _click()
+	body = bending.body
+	await _frames(90)
+	var held_before: float = _held_volume(bending, body)
+	magic.energy = 10.0
+	var dripped_while_held := false
+	for i in 150:
+		await physics_frame
+		watch.call()
+		var now: float = _held_volume(bending, body)
+		if now > 0.0 and now < held_before - 0.005:
+			dripped_while_held = true
+		if i == 60:
+			await _shot("39_water_dripping.png")
+	_check("with the control weakened, it drips while the rest is still held", dripped_while_held and held_before > 0.0, "held %.3f m³, %.3f m³ now" % [held_before, _held_volume(bending, body)])
+	magic.energy = magic.max_energy
+	if bending.body != null:
+		await _press(&"ability_secondary")
+	await _frames(120)
+	_check("let go, all of it lands back", world.liquids.body_count() == 0 and world.drops.count() == 0 and worst[0] < 1e-5, "%d bodies, %.7f m³ off at worst" % [world.liquids.body_count(), worst[0]])
+	# Water in the air taken hold of, and thrown at the dummy.
+	await _teleport(dummy.global_position + Vector3(-6.0, 0.0, 0.0), -PI * 0.5)
+	var floating_at := player.global_position + Vector3(3.0, 1.8, 0.0)
+	await _aim_at(floating_at)
+	var free := world.liquids.spawn(water.take(_pond_point(0.0), 0.8, 0.25), floating_at)
+	await _click()
+	var taken_hold := bending.body == free and free.holder == player
+	_check("aiming at water in the air, a click takes hold of it", taken_hold, "holding %s" % bending.body)
+	await _frames(40)
+	var health := dummy.health
+	await _aim_at(dummy.get_center())
+	await _frames(10)
+	var thrown := bending.body != null
+	await _click()
+	var hit := false
+	for i in 90:
+		await physics_frame
+		watch.call()
+		hit = hit or dummy.health < health - 0.5
+		if i == 8:
+			await _shot("40_water_thrown.png")
+	_check("thrown at the dummy, it hits it", thrown and hit, "held %s, health %.1f -> %.1f" % [thrown, health, dummy.health])
+	await _frames(120)
+	_check("then all the water is back on the ground", world.liquids.body_count() == 0 and world.drops.count() == 0 and worst[0] < 1e-5 and absf(water.measure_volume() - before) < 1e-5, "%.6f -> %.6f m³, %.7f m³ off at worst" % [before, water.measure_volume(), worst[0]])
+	# Standing in the water, drawing it from around.
+	var spot := _shore_along(axis)
+	while water.depth_at(Vector3(spot.x, 0.0, spot.y)) < 0.45 and spot.distance_to(Arena.POND_CENTER) > 0.5:
+		spot -= axis * 0.1
+	var bed := water.level_at(Vector3(spot.x, 0.0, spot.y)) - water.depth_at(Vector3(spot.x, 0.0, spot.y))
+	await _teleport(Vector3(spot.x, bed + 0.05, spot.y), atan2(-axis.x, -axis.y))
+	rig.pitch = 0.6 # Looking up, away from the water.
+	await process_frame
+	await _frames(3)
+	preview = magic.get_target_preview()
+	await _click()
+	_check("standing in the water, the bender draws it from around them", preview.get("valid", false) and bending.body != null, "'%s', holding %s; at %s, %.2f m of water there" % [preview.get("reason", ""), bending.body != null, player.global_position, water.depth_at(player.global_position)])
+	await _frames(30)
+	# Back to earth: the water is let go, and the earth's abilities are as they were.
+	await _tap(&"switch_element")
+	await _frames(2)
+	labels = hud.get_ability_texts()
+	_check("Tab switches back to earth: the same rock ability, the held water let go", magic.abilities[0] == rock_ability and magic.get_display_name() == "Earth" and labels.size() == 1 and labels[0].begins_with("Earth") and bending.body == null and bending.state == WaterBendingAbility.State.IDLE, "%s, HUD %s" % [magic.get_display_name(), labels])
+	await _frames(120)
+	_check("not a drop lost or made through it all", world.liquids.body_count() == 0 and absf(world.total_water_volume() - before) < 1e-5, "%.6f -> %.6f m³" % [before, world.total_water_volume()])
+	rig.pitch = 0.0
+	await _teleport(home, 0.0)
+
+
+## Water (m³) in `body` while `bending` still holds it, 0 once it doesn't (let go, landed, gone).
+func _held_volume(bending: WaterBendingAbility, body: LiquidBody) -> float:
+	return body.get_volume() if is_instance_valid(body) and bending.body == body else 0.0
 
 
 ## The stone cistern cut free takes its water with it. Lifted level, the water stays in it; tipped

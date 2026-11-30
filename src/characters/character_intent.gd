@@ -24,6 +24,8 @@ var jump_pressed := false
 var jump_held := false
 ## True only on the tick the slam button went down: dive from the air, let go of a wall.
 var slam_pressed := false
+## True only on the tick the switch button went down: the magic changes element (ElementalMagic).
+var switch_element_pressed := false
 
 ## Aim ray, usually from the camera through the crosshair.
 var aim_origin := Vector3.ZERO
@@ -59,6 +61,7 @@ func clear() -> void:
 	jump_pressed = false
 	jump_held = false
 	slam_pressed = false
+	switch_element_pressed = false
 	face_aim = false
 	adjust = 0
 	for state in buttons.values():

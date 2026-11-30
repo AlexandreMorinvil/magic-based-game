@@ -11,8 +11,9 @@ the earth bender's mastery allows.
 
 Water lies on that terrain and follows it: a pond, a stone cistern above a dry channel, a rock pool.
 It flows downhill, makes waves, pours into the holes you dig and out of the walls you break, and its
-amount never changes. It is built to be bent: water can be taken out as a mass that carries its
-volume and splashes back where it lands (the waterbender comes next).
+amount never changes. It can be bent: switch to water (Tab), draw it out of a pond into a ball you
+hold in front of you, and throw it. Hold it weakly and it sags and drips; shake it too fast and its
+edge flies off.
 
 Rock breaks when it is smashed: a long rock snaps in two, a hard blow shatters a rock into pieces
 you can pick up again, a softer one only dents and cracks it, heavy rocks crater the ground, and a
@@ -36,7 +37,8 @@ glide, and a slam down from the air whose shockwave knocks things away. Bending 
 | 2. First ability | Magic and ability system, rock extraction and manipulation, training dummy | Done |
 | Terrain | The whole arena is matter: real holes, digging down to bedrock, chunks from any surface, collapse, nothing vanishes | Done |
 | Big rocks | Cut rock that sticks out of the ground free and lift it whole; charge time, weight limit and energy drain set by mastery | Done |
-| Water | Water lying on the terrain (pond, cistern, rock pool) that flows, makes waves and splashes, follows the terrain as it is dug, lets you wade and swim, and never gains or loses a drop; ready to be bent | Done |
+| Water | Water lying on the terrain (pond, cistern, rock pool) that flows, makes waves and splashes, follows the terrain as it is dug, lets you wade and swim, and never gains or loses a drop | Done |
+| Water bending | Switch between earth and water (Tab); draw water out of a pond (or from around you), hold it in a control field that sags and drips when weak and sheds its edge when shaken, take hold of water in the air, throw it | Done (to tune) |
 | Movement | Dash and dodge, sprint, walls (run, climb, hang, corners, jump off), ledges, air jump, glide, slam, stamina; bending on the move | Done |
 | Breaking | Rocks crack, dent, split and shatter under blows depending on their matter, size, shape and earlier cracks; craters in the ground; columns and outcrops snap; nothing lost; reusable by any magic | Done |
 | 3. Complete milestone | Earth wall, pillar, turret mode, HUD and feedback polish, sound hooks, web export | Next |
@@ -67,6 +69,7 @@ use physical key positions, so they stay in the same place on AZERTY and other l
 | **Glide** (hold a jump pressed in the air) | Space (hold) |
 | **Slam** down from the air; let go of a wall | C |
 | Look and aim | Mouse |
+| **Switch element** (earth ↔ water; the HUD shows which, and what Tab switches to) | Tab |
 | **Rock: tear a chunk of earth out** of the floor, a wall, a cliff, a column... (click: it comes out at once) | Left mouse |
 | **Rock: tear out and throw in one motion** (keep holding on plain earth, let go to throw) | Left mouse (hold) |
 | **Rock: size of the chunk** (while aiming at earth) | Mouse wheel |
@@ -76,11 +79,17 @@ use physical key positions, so they stay in the same place on AZERTY and other l
 | **Rock: grab a loose rock** (aim at it and click, even mid-air; hold for a heavy one) | Left mouse |
 | **Rock: drop it** | Right mouse |
 | **Rock: push it away / pull it closer** (while holding it) | Mouse wheel |
+| **Water: draw water out** of a pond, the cistern, a puddle (aim at it and click; standing in water, it comes from around you) | Left mouse |
+| **Water: how much to draw** (while aiming at water) | Mouse wheel |
+| **Water: take hold of water in the air** (aim at it and click) | Left mouse |
+| **Water: throw** (click; hold first to charge a faster throw) | Left mouse |
+| **Water: let go of it** | Right mouse |
+| **Water: push it away / pull it closer** (while holding it) | Mouse wheel |
 | Reset the arena | R |
 | Show or hide the controls panel | H (or F1) |
 | Debug info (FPS, speed, draw calls, renderer, physics engine, water) | F3 |
 | Test: hit yourself (10 damage, knockback) | K |
-| Test: change the earth mastery level (1 → 2 → 3 → 4 → 1) | M |
+| Test: change the mastery level (1 → 2 → 3 → 4 → 1; earth and water share it) | M |
 | Pause and free the mouse | Esc |
 
 ## What to test
@@ -289,6 +298,31 @@ it costs per frame.
 7. **Nothing is lost.** Whatever you do, the total in F3 doesn't change: water that leaves a pond is in
    a hole, the channel or a puddle. R puts every drop back where it was.
 
+### Water bending
+
+Press **Tab** to switch to water (the bar turns blue, the HUD says "Water", and "Tab Earth" shows what
+Tab switches back to). F3 shows the water in the air and what it costs.
+
+1. **Draw.** Walk to the pond and aim at its surface: a ring shows where the water will come from, and
+   the hint how much (the wheel changes it: 0.06 m³ up to what your mastery lets you hold, 0.35 m³ at
+   mastery 2). Click: the water is taken out of the pond (a dip, then waves) and rises out of the surface
+   to a ball in front of you.
+2. **Hold.** It follows your aim; the wheel pushes it away or pulls it closer. Held still, it stays a
+   round, gently wobbling ball. Walk, run and turn with it: it follows and keeps together. Holding it
+   drains energy (a little more the more water).
+3. **Weak control.** Let your energy run low (hold the water a long time, or throw rocks first), or
+   press M to mastery 1 and draw as much as you can: the ball sags, a drop gathers at its bottom, necks
+   and drips off. At no energy it slips from your control and falls.
+4. **Shake it.** Flick the mouse left and right fast: the control slips and the water at its edge flies
+   off, while the core stays held.
+5. **Throw.** Click to throw it at the crosshair (hold first for a faster throw). It draws out and
+   breaks up as it flies, hits the training dummy (a little damage: water is light), and splashes back
+   into the ground where it lands. Right mouse just lets it fall.
+6. **Take hold of water in the air.** Aim at water you threw, or at the cistern's pour (cut it free and
+   tip it), and click.
+7. **Stand in the pond** and aim up, away from the water: you draw it from around you.
+8. **Tab back to earth**: held water is let go, and the rock ability is as you left it.
+
 ## Tuning
 
 Most values are exported, so they can be changed in the Inspector:
@@ -334,8 +368,17 @@ Most values are exported, so they can be changed in the Inspector:
   pieces, how fast pieces fly apart, how much of a blow crushes a dent or a crater, when the scenery
   snaps, and the time it may spend per frame. The dust and chips: `_break_burst()` and `_dent_burst()`
   in `vfx.gd`; the crack and the crumble: `_make_crack()` and `_make_crumble()` in `sfx.gd`.
-- **Element and energy:** `data/magic/earth/earth.tres` lists the earth abilities; the `Magic` node in
-  `scenes/characters/player.tscn` has the energy pool and regeneration, and the mastery level.
+- **Element and energy:** `data/magic/earth/earth.tres` lists the earth abilities and
+  `data/magic/water/water.tres` the water ones; the `Magic` node in `scenes/characters/player.tscn` has
+  the element it starts with, the elements Tab switches between, the energy pool and regeneration, and
+  the mastery level.
+- **Water bending:** open `data/magic/water/water_bending.tres` (a `WaterBendingDefinition`): `Drawing
+  water` (range, how much a click draws and the wheel step, the radius it is taken from, how deep water
+  must be to draw from around you, the rise, costs), `Control` (what each mastery level can hold and how
+  strong its control is, the grip at full strength and how far it reaches, the lead, the spring, damping
+  and shaping, how load, low energy and moving too fast weaken it, the drain per m³), `Holding` and
+  `Throwing`. How the field acts on the water: `_apply_forces()` and `CONTROL_MOVE_GAIN` in
+  `src/water/liquid_body.gd`, and `src/water/water_control.gd`.
 - **Impacts:** damage per momentum, knockback share and minimum impact speed are on `PhysicalObject`
   (`src/objects/physical_object.gd`).
 - **Movement:** open `data/movement/player.tres` (a `MovementDefinition`; the values it doesn't list are the
