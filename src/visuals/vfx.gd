@@ -106,6 +106,14 @@ func _on_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
 			_chips(at, int(8 + power * 22.0), 5.0 + power * 6.0)
 		&"dodged":
 			_float_text(details.get("at", at + Vector3.UP * 1.2), "Dodge", Color(0.65, 0.9, 1.0), 40)
+		&"pinned":
+			_float_text(at + Vector3.UP * 1.4, "Pinned", Color(1.0, 0.75, 0.35), 40)
+		&"character_crushed":
+			# Burst out from under the weight, along the ground.
+			_skirt(at, 22, 0.8, 6.0, 1.0)
+			_dust_burst(at + Vector3.UP * 0.3, 14, 0.9, 3.0, 1.2)
+			_chips(at + Vector3.UP * 0.2, 16, 5.0)
+			_float_text(at + Vector3.UP * 1.4, "Crushed", Color(1.0, 0.3, 0.2), 64)
 
 
 ## A rock knocking the ground or another rock (see Rock). On the ground: dust thrown up where it

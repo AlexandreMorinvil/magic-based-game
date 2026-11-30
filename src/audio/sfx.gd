@@ -118,6 +118,9 @@ func _on_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
 				_knock(at, details)
 		&"rock_broke":
 			_break(at, details)
+		&"character_crushed":
+			_play(_heavy_boom, at, 3.0, 0.62)
+			_play(_crumble, at, -3.0, 0.9)
 		&"rock_dented":
 			var bite := clampf(float(details.get("depth", 0.05)) / 0.2, 0.0, 1.0)
 			_play(_crumble, at, lerpf(-15.0, -7.0, bite), lerpf(1.7, 1.3, bite))

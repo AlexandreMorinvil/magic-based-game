@@ -2,8 +2,8 @@
 class_name TrainingDummyVisual
 extends Node3D
 ## Placeholder training dummy: a straw-stuffed figure on a post and a heavy base, with a painted
-## target on its chest. It wobbles when hit, hops when it returns to its post, collapses when
-## defeated and pops back up when it respawns. Presentation only: it reads its parent
+## target on its chest. It wobbles when hit, hops when it returns to its post, sags under a heavy
+## weight, collapses when defeated (squashed flat when crushed) and pops back up when it respawns. Presentation only: it reads its parent
 ## GameCharacter and never changes it.
 
 @export var burlap_color := Color(0.74, 0.62, 0.42)
@@ -21,6 +21,8 @@ var _hop_phase := 0.0
 var _flash := 0.0
 var _applied_flash := 0.0
 var _defeat := 0.0
+## How flat it is pressed (0..1): crushed under a weight.
+var _flat := 0.0
 var _pop := 0.0
 var _pop_velocity := 0.0
 
@@ -48,13 +50,19 @@ func _physics_process(delta: float) -> void:
 		_hop_phase = fmod(_hop_phase + delta * 9.0, TAU)
 		hop = absf(sin(_hop_phase)) * 0.14
 	# Collapse when defeated, pop back up when respawned.
-	_defeat = move_toward(_defeat, 1.0 if _character.is_dead else 0.0, delta * 3.0)
+	var crushed := _character.is_crushed()
+	_defeat = move_toward(_defeat, 1.0 if _character.is_dead and not crushed else 0.0, delta * 3.0)
+	_flat = move_toward(_flat, 1.0 if crushed else 0.0, delta * 12.0)
 	_pop_velocity += (-_pop * 260.0 - _pop_velocity * 14.0) * delta
 	_pop += _pop_velocity * delta
 
 	_body.rotation = Vector3(clampf(_tilt.x, -0.9, 0.9) - _defeat * 1.35, _character.facing_yaw, clampf(_tilt.y, -0.9, 0.9))
 	_body.position = Vector3(0.0, hop - _defeat * 0.25, 0.0)
-	_body.scale = Vector3.ONE * maxf(1.0 + _pop, 0.05)
+	var size := maxf(1.0 + _pop, 0.05)
+	# As tall as the body a weight presses down (see GameCharacter), and flatter still once crushed.
+	var tall := _character.get_height_share() * (1.0 - _flat * 0.7)
+	var spread := 1.0 + (1.0 - tall) * 0.6
+	_body.scale = Vector3(spread, tall, spread) * size
 
 	_flash = maxf(_flash - delta * 4.0, 0.0)
 	if not is_equal_approx(_flash, _applied_flash):
@@ -77,6 +85,7 @@ func _on_respawned() -> void:
 	_tilt_velocity = Vector2.ZERO
 	_flash = 0.0
 	_defeat = 0.0
+	_flat = 0.0
 	_pop = -0.7
 	_pop_velocity = 0.0
 

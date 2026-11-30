@@ -24,7 +24,8 @@ extends RefCounted
 ## Stamina pays for dashing, walls and gliding, and comes back on the ground.
 ##
 ## In water the character wades (slower the deeper it is) and swims where it is too deep to
-## stand; while staggered, momentum dominates. Both end whatever move was in progress.
+## stand; while staggered, momentum dominates; pinned under a heavy weight, it can only crawl.
+## All three end whatever move was in progress.
 
 enum Mode { NORMAL, DASH, WALL, MANTLE, SLAM }
 
@@ -248,6 +249,8 @@ func get_state_name() -> String:
 			return "slamming"
 	if body.is_staggered():
 		return "staggered"
+	if body.is_pinned():
+		return "pinned"
 	if body.is_swimming():
 		return "swimming"
 	if not body.is_on_floor():
@@ -330,9 +333,9 @@ func _after_move() -> void:
 				_enter_normal() # Came down the wall to the ground.
 
 
-## Able to start or keep up a move: not defeated, staggered or swimming.
+## Able to start or keep up a move: not defeated, staggered, pinned or swimming.
 func _can_act() -> bool:
-	return not body.is_dead and not body.is_staggered() and not body.is_swimming()
+	return not body.is_dead and not body.is_staggered() and not body.is_pinned() and not body.is_swimming()
 
 
 func _enter_normal() -> void:
@@ -479,10 +482,13 @@ func _apply_horizontal(delta: float) -> void:
 	var staggered := body.is_staggered()
 	var swimming := body.is_swimming()
 	var scale := _speed_scale()
-	_sprinting = on_floor and _intent.sprint and amount > 0.1 and not staggered and not swimming and _slam_recovery <= 0.0
+	var pinned := body.is_pinned()
+	_sprinting = on_floor and _intent.sprint and amount > 0.1 and not staggered and not swimming and not pinned and _slam_recovery <= 0.0
 	var top := (data.sprint_speed if _sprinting else data.run_speed) * scale * _wading_scale()
 	if swimming:
 		top = body.swim_speed * scale
+	elif pinned:
+		top = minf(top, data.crawl_speed)
 	if _slam_recovery > 0.0:
 		top *= 0.25
 	var flat := _flat_velocity()
@@ -533,7 +539,7 @@ static func _steer(flat: Vector3, direction: Vector3, target_speed: float, accel
 
 
 func _try_jump() -> void:
-	if body.is_staggered() or _jump_buffer_timer <= 0.0:
+	if body.is_staggered() or body.is_pinned() or _jump_buffer_timer <= 0.0:
 		return
 	if body.is_swimming():
 		# A kick up out of the water, enough to climb onto a low bank.

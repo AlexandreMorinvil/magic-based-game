@@ -193,6 +193,11 @@ func _on_world_effect(kind: StringName, at: Vector3, details: Dictionary) -> voi
 			var reach := lerpf(8.0, 35.0, size)
 			if size > 0.25 and distance < reach:
 				camera_rig.add_quake(lerpf(0.05, 0.4, size) * (1.0 - distance / reach))
+		&"character_crushed":
+			if details.get("source") == player.get_instance_id():
+				camera_rig.add_trauma(0.7)
+			elif distance < 16.0:
+				camera_rig.add_trauma(0.35 * (1.0 - distance / 16.0))
 		&"slam_landed":
 			if distance < 20.0:
 				camera_rig.add_trauma(lerpf(0.3, 0.85, details.get("power", 0.3)) * (1.0 - distance / 20.0))

@@ -422,6 +422,41 @@ What lets abilities, objects and, later, different kinds of magic interact witho
     itself and to what it struck is `Breakage`'s (see "Breaking and deforming matter").
   - *Lifetime:* objects can *emerge* from a surface before becoming physical, and *dissolve*.
     Some kinds disappear after resting a long time; rocks never do (see "Matter is conserved").
+  - *Weight on characters (crushing):* a rock tells each character it presses on, every physics
+    step, how hard: `GameCharacter.add_load(weight_kg, presser, point)`. Only what drives the rock
+    into the character counts (its weight; for a held rock, the hold's push plus, as much as the
+    hold pushes, its weight), so a knock stays a `Hit` and walking into a rock never counts. The
+    character keeps the share that presses it against something (a `test_move` along the load
+    finds the ground, a wall or another rock; pressed against nothing, it is only carried). The
+    load is eased as a vector (in fast, 0.03 s; out slower, 0.12 s), so a rock touching both
+    shoulders by turns (a crease between its convex parts) presses straight down. A load slanting
+    more than 40° from straight into what it is pressed against squeezes it out sideways instead.
+    **The body gives way:** its capsule is pressed shorter from the top (feet in place, down to
+    as short as it is wide), so what lies on it comes down with it; it never holds a weight up at
+    full height while it dies. From `pin_load` (200 kg) it is pinned: pressed down up to 30% of
+    the way, it only crawls (`MovementDefinition.crawl_speed`), with no jumping, dashing, climbing
+    or sprinting, unhurt. From `hurt_load` (1 t) it collapses, losing 33 to 100 health a second
+    (in blows tagged `&"crush"` that a dodge doesn't let through), the height it has left going
+    with the health it has left, so it is flat when it dies. From `crush_load` (3 t) it is
+    flattened in 0.3 s, n times quicker under n times as much (25 t: a few steps, before a slab
+    on a head can tip off). Freed, it straightens up as far as there is room above it.
+    Crushed, it passes through what pressed on it in the last half second (collision
+    exceptions: it shrinks faster than a rock falls, so the rock may not be touching it at that
+    moment), so the weight comes down onto the ground. The exceptions are lifted only once it has respawned *and* its body is clear
+    of the rock: Jolt moves a teleported kinematic body during the next step, and a rock it was
+    inside of would be shoved down through the ground. Respawning where a rock now lies, it
+    stands on top. A rock pressing on a character never falls asleep (it would stop reporting).
+    New things that bear down on characters (cave-ins, walls, ice) call `add_load()` the same way.
+  - *Plowing through characters (`Rock`):* to Jolt a character is infinitely heavy, so a rock
+    that runs into one gets back the momentum an 80 kg body wouldn't have taken, and the character
+    is pushed. A character standing on the ground can't be pushed down, only sideways: along a blow
+    slanting by `flat` (its horizontal share) it weighs M / flat². A rock coming down square on a
+    head is stopped (its weight then counts as load); one sliding off a shoulder shoves the
+    character aside and keeps falling. Before this, a rock lying on a character got back its fall
+    speed every step, kept shoving the character along under it and never settled. Whatever the
+    rock gets back, it never leaves a step faster or spinning faster than it went in (plus what
+    gravity gave it): a character never flings a rock about (one set spinning by a character it
+    lay on broke when it landed). Characters never count as a blow for `Breakage` either.
 - **`Hit`**: damage, impulse (kg·m/s), contact point, source and tags. Anything with
   `receive_hit()` can be hurt: characters now, walls in Stage 3. Receivers turn the impulse into
   motion with their own mass.

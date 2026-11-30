@@ -84,6 +84,7 @@ func _run() -> void:
 		_test_digging, _test_chunk_shapes, _test_pit_shape, _test_walls_and_cliffs, _test_collapse,
 		_test_outcrops_found, _test_sever_column, _test_sever_cancel_and_tap, _test_sever_raised_cut,
 		_test_mastery_limits, _test_settling, _test_rock_knocks, _test_heavy_rocks, _test_heavy_rocks_plow,
+		_test_crushing, _test_crushing_rocks,
 		_test_rock_breaking, _test_craters, _test_snapping, _test_limits_and_reset,
 		_test_water_at_rest, _test_water_digging, _test_water_cistern, _test_water_bodies,
 		_test_wading_and_swimming, _test_water_blob, _test_water_carried, _test_hollow_rocks, _test_dented_rock_closed, _test_dent_never_goes_through, _test_pitted_platform, _test_water_bed_extraction, _test_water_reset,
@@ -1520,6 +1521,215 @@ func _test_heavy_rocks_plow() -> void:
 	# Dropped on its head: the dummy is pushed out from under it and the rock lands on the ground.
 	var dropped := await _rock_into_dummy(1.1, 1000.0, Vector3(0.1, 3.5, 0.0), Vector3.ZERO, 90, true)
 	_check("a heavy rock dropped on a character knocks it aside and lands", dropped["dummy_moved"] > 0.5 and dropped["rock_height"] < 1.0, "dummy moved %.2f m, rock %.2f m above the post" % [dropped["dummy_moved"], dropped["rock_height"]])
+
+
+## A weight pressing a character against the ground (GameCharacter.add_load(), here fed by hand
+## every step as a rock lying on it would): a light one does nothing; from pin_load the character
+## is pressed down a little, only crawls (no jump, no dash) and takes no damage; from hurt_load
+## its body gives way, losing height and health together, and it can still crawl away (then it
+## straightens up); from crush_load it is pressed flat in a moment, and the weight then passes
+## through it. A weight pressing at a slant squeezes it out sideways instead of pinning it.
+func _test_crushing() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	var spot := home + Vector3(8.0, 0.0, -8.0)
+	await _teleport(spot, 0.0)
+	var presser := Rock.new()
+	presser.build(Vector3.ONE * 0.5, 4, 50.0)
+	main.world.spawn(presser, presser.kind)
+	presser.global_position = spot + Vector3(0.0, 0.5, 30.0)
+	presser.freeze = true
+	var on_head := func() -> Vector3: return player.global_position + Vector3.UP * 1.8
+	# Light: nothing.
+	for i in 30:
+		await physics_frame
+		player.add_load(Vector3.DOWN * 120.0, presser, on_head.call())
+	_check("a light weight doesn't pin a character", not player.is_pinned() and is_equal_approx(player.health, player.max_health), "load %.0f kg" % player.get_load())
+	# Pinned: crawls, can't jump or dash, isn't hurt.
+	var start := player.global_position
+	var fastest := 0.0
+	var jumped := false
+	Input.action_press(&"move_forward")
+	for i in 60:
+		await physics_frame
+		player.add_load(Vector3.DOWN * 600.0, presser, on_head.call())
+		if i == 20 or i == 40:
+			Input.action_press(&"jump")
+			Input.action_press(&"dash")
+		elif i == 22 or i == 42:
+			Input.action_release(&"jump")
+			Input.action_release(&"dash")
+		if i > 10:
+			fastest = maxf(fastest, player.get_horizontal_speed())
+			jumped = jumped or player.global_position.y > start.y + 0.15
+	_release_all()
+	var crawled := Vector2(player.global_position.x - start.x, player.global_position.z - start.z).length()
+	_check("a heavy weight pins a character: pressed down a little, it crawls, unhurt", player.is_pinned() and player.get_state_name() == "pinned" and fastest <= player.movement.crawl_speed + 0.05 and crawled > 0.5 and is_equal_approx(player.health, player.max_health) and player.get_height_share() < 0.97 and player.get_height_share() > 0.85, "load %.0f kg, fastest %.2f m/s, crawled %.2f m, health %.0f, height %.2f" % [player.get_load(), fastest, crawled, player.health, player.get_height_share()])
+	_check("a pinned character can't jump or dash", not jumped and not player.motor.is_dodging(), "jumped %s" % jumped)
+	# Hurt: loses health while it lasts, a little at a time.
+	var hits: Array[Hit] = []
+	var on_hit := func(hit: Hit) -> void: hits.append(hit)
+	player.damaged.connect(on_hit)
+	for i in 60:
+		await physics_frame
+		player.add_load(Vector3.DOWN * 2000.0, presser, on_head.call())
+	var lost := player.max_health - player.health
+	var pressed_to := player.get_height_share()
+	var flat_share := 0.8 / 1.8 # The player's capsule: as short as it is wide.
+	var expected := 1.0 - (1.0 - flat_share) * (lost / player.max_health)
+	_check("a crushing weight presses the body down, hurting it as it goes", lost > 40.0 and lost < 90.0 and not player.is_dead and hits.size() >= 3 and hits[0].tags.has(&"crush") and pressed_to < expected + 0.08, "lost %.0f in 1 s, %d blows, height %.2f" % [lost, hits.size(), pressed_to])
+	# Freed (it crawled out): the weight eases off at once, and it straightens up.
+	for i in 60:
+		await physics_frame
+	_check("a character freed of a weight is no longer pinned and stands up again", not player.is_pinned() and player.get_height_share() > 0.99, "load %.0f kg, height %.2f" % [player.get_load(), player.get_height_share()])
+	player.reset_to_spawn()
+	await _frames(2)
+	# Pressing at a slant (a rock's edge on the shoulder): squeezed out sideways, not pinned.
+	for i in 20:
+		await physics_frame
+		player.add_load(Vector3(0.8, -0.6, 0.0) * 800.0, presser, on_head.call())
+	_check("a weight pressing at a slant squeezes a character out", not player.is_pinned() and player.velocity.x > 1.0, "load %.0f kg, velocity %s" % [player.get_load(), player.velocity])
+	player.reset_to_spawn()
+	await _frames(2)
+	# Crushed at once, and the weight passes through the body until it respawns.
+	var deaths := [0]
+	var on_died := func() -> void: deaths[0] += 1
+	player.died.connect(on_died)
+	var frames := 0
+	while not player.is_dead and frames < 40:
+		await physics_frame
+		player.add_load(Vector3.DOWN * 8000.0, presser, on_head.call())
+		frames += 1
+	_check("an overwhelming weight presses a character flat in a moment", frames <= 25 and player.get_height_share() < flat_share + 0.01, "%d frames, height %.2f" % [frames, player.get_height_share()])
+	_check("an overwhelming weight crushes a character", player.is_dead and player.is_crushed() and deaths[0] == 1 and player.get_collision_exceptions().has(presser), "dead %s, crushed %s" % [player.is_dead, player.is_crushed()])
+	player.died.disconnect(on_died)
+	player.damaged.disconnect(on_hit)
+	player.reset_to_spawn()
+	await _frames(5)
+	_check("a respawned character collides again with what crushed it", not player.is_crushed() and not player.get_collision_exceptions().has(presser))
+	presser.queue_free()
+
+
+## Real rocks: the platform's weight (25 t) set gently on the dummy crushes it at once and comes to
+## rest flat on the ground (not riding on the dummy, not sinking through the ground), and the
+## dummy respawns standing on it; a light chunk lying on it does nothing; a big rock held by magic
+## and pressed down on it hurts it.
+func _test_crushing_rocks() -> void:
+	await _teleport(home + Vector3(8.0, 0.0, -8.0), 0.0)
+	main.world.reset_arena()
+	dummy.reset_to_spawn()
+	await _frames(20)
+	var post := dummy.global_position
+	var slab := Rock.new()
+	slab.build(Vector3(4.0, 0.8, 4.0), 4, 25000.0)
+	main.world.spawn(slab, slab.kind)
+	slab.global_position = post + Vector3.UP * 2.65
+	slab.reset_physics_interpolation()
+	var crushed_at := -1
+	for i in 60:
+		await physics_frame
+		if crushed_at < 0 and dummy.is_crushed():
+			crushed_at = i
+	_check("a slab of many tons set on a character crushes it in a moment", crushed_at >= 0 and crushed_at < 45, "crushed after %d frames" % crushed_at)
+	await _frames(int(dummy.respawn_delay * Engine.physics_ticks_per_second))
+	var slab_height := slab.global_position.y - post.y
+	var tilt := slab.global_basis.get_rotation_quaternion().angle_to(Quaternion.IDENTITY)
+	_check("the slab comes down through it and rests flat on the ground", slab_height > 0.2 and slab_height < 0.8 and tilt < 0.15 and slab.linear_velocity.length() < 0.3 and Vector2(slab.global_position.x - post.x, slab.global_position.z - post.z).length() < 0.6, "%.2f m above the post, tilted %.2f rad, %.2f m/s" % [slab_height, tilt, slab.linear_velocity.length()])
+	await _frames(20)
+	_check("the dummy respawns standing on the slab", not dummy.is_dead and dummy.global_position.y > slab.global_position.y and dummy.is_on_floor() and slab.global_position.y - post.y > 0.2, "dummy %.2f m, slab %.2f m above the post" % [dummy.global_position.y - post.y, slab.global_position.y - post.y])
+	slab.queue_free()
+	# The platform cut free (23 t, 16 m long), set down off-centre: one end lands on the ground,
+	# the other on the dummy. The dummy does not hold it up while its health runs out: it is
+	# pressed down flat, and the platform comes down with it to the ground.
+	main.world.reset_arena()
+	dummy.reset_to_spawn()
+	await _frames(10)
+	var space: PhysicsDirectSpaceState3D = main.world.get_world_3d().direct_space_state
+	var from := Vector3(-8.0, 1.0, -19.0)
+	var found: Dictionary = space.intersect_ray(PhysicsRayQueryParameters3D.create(from, from + Vector3.LEFT * 30.0, PhysicsLayers.WORLD))
+	var outcrop := terrain.find_outcrop(found["position"], found["normal"], 60000.0) if not found.is_empty() else null
+	if outcrop == null:
+		_check("the platform can be cut free to set it on the dummy", false)
+	else:
+		var platform := Rock.new()
+		platform.build_from_piece(terrain.sever(outcrop))
+		platform.position = platform.piece.center
+		main.world.spawn(platform, platform.kind)
+		await _frames(3)
+		var bounds := platform.get_world_bounds()
+		var thick := bounds.size.y
+		platform.global_position += Vector3(post.x - bounds.get_center().x + bounds.size.x * 0.3, post.y + 2.25 - bounds.position.y, post.z - bounds.get_center().z)
+		platform.linear_velocity = Vector3.ZERO
+		platform.reset_physics_interpolation()
+		var first_hurt := -1
+		var died_at := -1
+		for i in 90:
+			await physics_frame
+			if first_hurt < 0 and dummy.health < dummy.max_health:
+				first_hurt = i
+			if died_at < 0 and dummy.is_dead:
+				died_at = i
+		var over: Dictionary = space.intersect_ray(PhysicsRayQueryParameters3D.create(post + Vector3.UP * 6.0, post, PhysicsLayers.OBJECTS))
+		var underside: float = (over["position"].y - thick - post.y) if not over.is_empty() else INF
+		_check("set off-centre on the dummy, the platform presses it flat (not held up while it dies)", died_at >= 0 and died_at - first_hurt < 40 and dummy.is_crushed(), "hurt at frame %d, dead at %d" % [first_hurt, died_at])
+		_check("and comes down to the ground over it", underside < 0.4, "underside %.2f m above the post" % underside)
+		platform.queue_free()
+	# A light chunk lying on its head.
+	main.world.reset_arena()
+	dummy.reset_to_spawn()
+	await _frames(20)
+	var chunk := Rock.new()
+	chunk.build(Vector3(0.6, 0.5, 0.6), 4, 100.0)
+	main.world.spawn(chunk, chunk.kind)
+	chunk.global_position = post + Vector3.UP * 2.5
+	var pinned := false
+	for i in 120:
+		await physics_frame
+		pinned = pinned or dummy.is_pinned()
+	_check("a light chunk lying on a character doesn't pin or hurt it", not pinned and is_equal_approx(dummy.health, dummy.max_health), "health %.0f" % dummy.health)
+	chunk.queue_free()
+	# A slab set off-centre on its head tips off it as it would off any post: the character never
+	# flings it about (it used to set rocks lying on it spinning, and they broke when they landed).
+	main.world.reset_arena()
+	dummy.reset_to_spawn()
+	await _frames(20)
+	var broke := [0]
+	var on_effect := func(kind: StringName, _at: Vector3, _details: Dictionary) -> void:
+		if kind == &"rock_broke":
+			broke[0] += 1
+	main.world.effect_requested.connect(on_effect)
+	var tipping := Rock.new()
+	tipping.build(Vector3(3.0, 0.4, 3.0), 4, 1500.0)
+	main.world.spawn(tipping, tipping.kind)
+	tipping.global_position = post + Vector3(1.1, 2.35, 0.0)
+	tipping.reset_physics_interpolation()
+	var top_spin := 0.0
+	for i in 150:
+		await physics_frame
+		top_spin = maxf(top_spin, tipping.angular_velocity.length())
+	main.world.effect_requested.disconnect(on_effect)
+	_check("a rock tipping off a character isn't set spinning by it, and doesn't break", top_spin < 6.0 and broke[0] == 0, "top spin %.1f rad/s, %d breaks" % [top_spin, broke[0]])
+	tipping.queue_free()
+	# A 1.5 t rock held by magic and pressed down on it: the hold's push and the rock's weight.
+	main.world.reset_arena()
+	dummy.reset_to_spawn()
+	await _frames(20)
+	var held := Rock.new()
+	held.build(Vector3(1.4, 0.7, 1.4), 4, 1500.0)
+	main.world.spawn(held, held.kind)
+	held.global_position = post + Vector3.UP * 3.2
+	held.reset_physics_interpolation()
+	held.grab(player)
+	var data := rock_ability.data
+	var force := data.hold_force * pow(1500.0 / data.big_hold_mass, data.big_hold_exponent)
+	for i in 150:
+		held.set_hold_target(post + Vector3.UP * lerpf(3.2, 0.5, minf(i / 60.0, 1.0)), Vector3.ZERO, force, Vector3.ZERO)
+		await physics_frame
+	_check("pressing a held rock down on a character hurts it", dummy.health < dummy.max_health - 30.0, "health %.0f" % dummy.health)
+	held.release(Vector3.ZERO, 0.0)
+	held.queue_free()
+	dummy.reset_to_spawn()
+	await _frames(5)
 
 
 ## Sends a procedural rock (`size` m, `rock_mass` kg) from `offset` next to the dummy's post with

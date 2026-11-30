@@ -464,10 +464,12 @@ func _on_health_changed(current: float, maximum: float) -> void:
 func _on_player_movement_event(kind: StringName, _details: Dictionary) -> void:
 	if kind == &"stamina_refused":
 		_stamina_flash = 1.0
+	elif kind == &"pinned":
+		show_message("Pinned! Crawl out from under it", 1.6)
 
 
 func _on_player_died() -> void:
-	show_message("Defeated! Respawning...", _player.respawn_delay)
+	show_message("Crushed! Respawning..." if _player.is_crushed() else "Defeated! Respawning...", _player.respawn_delay)
 
 
 func _on_player_respawned() -> void:

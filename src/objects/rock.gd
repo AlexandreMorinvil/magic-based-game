@@ -83,6 +83,9 @@ const CHARACTER_REACH := 1.2
 ## A rock carries a character along only if it was itself moving into it faster than this (m/s);
 ## slower, it is the character leaning on it (see _limit_character_push()).
 const PLOW_SPEED := 0.5
+## After pressing on a character, the rock stays awake this long (s): asleep, it would stop
+## telling the character it lies on it (see _press_on_characters()).
+const PRESS_AWAKE_TIME := 0.3
 
 ## Average size (m) of its bounding box.
 var size := 1.0
@@ -116,6 +119,8 @@ var _still_time := 0.0
 var _last_velocity := Vector3.ZERO
 var _last_spin := Vector3.ZERO
 var _step_velocity := Vector3.ZERO
+## Its spin as it went into the last step.
+var _step_spin := Vector3.ZERO
 ## The hardest blow of the last step that Breakage should hear about, sent on the next frame
 ## (empty when none).
 var _pending_blow: Dictionary = {}
@@ -127,6 +132,8 @@ var _breaking := false
 ## matter was found to have no hollow that could hold water (see WaterPocket.attach()).
 var _matter_mass := -1.0
 var _no_hollow := false
+## Seconds left during which it must not fall asleep (see PRESS_AWAKE_TIME).
+var _press_time := 0.0
 
 static var _rock_material: PhysicsMaterial
 static var _touch_query: PhysicsShapeQueryParameters3D
@@ -281,6 +288,9 @@ static func knock_strength(momentum: float) -> float:
 
 func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	_step_velocity = _last_velocity
+	_step_spin = _last_spin
+	if _press_on_characters(state):
+		_press_time = PRESS_AWAKE_TIME
 	_limit_character_push(state)
 	super(state)
 	_off_ground_time += state.step
@@ -352,7 +362,11 @@ func _limit_character_push(state: PhysicsDirectBodyState3D) -> void:
 ## character's mass the rock would only have lost the share M / (m + M) of it, so it gets the rest
 ## back, and the character takes the push the rock gave it (less what a hit's knockback already
 ## gave it). Both end up moving together: a heavy rock keeps going and carries the character along,
-## a light one is stopped. A character it falls on is pushed out from under it.
+## a light one is stopped.
+## A character standing on the ground can't be pushed down: pressed from above, only sideways. Along
+## a blow slanting by `flat` (its horizontal share) it is as heavy as M / flat²: a rock sliding off
+## its shoulder shoves it aside and goes on falling, one coming down square on its head is stopped
+## by it (its weight then bears down on it: see GameCharacter.add_load()).
 func _plow_through_characters() -> void:
 	if sleeping or _step_velocity.length_squared() < PLOW_SPEED * PLOW_SPEED:
 		return # Lying still: nothing to plow with (a character leaning on it is _limit_character_push()).
@@ -362,6 +376,8 @@ func _plow_through_characters() -> void:
 	var blows: Dictionary[GameCharacter, Vector3] = {}
 	var levers: Dictionary[GameCharacter, Vector3] = {}
 	var center := state.transform.origin + state.center_of_mass
+	var solved_speed := state.linear_velocity.length()
+	var solved_spin := state.angular_velocity.length()
 	for i in state.get_contact_count():
 		var character := instance_from_id(state.get_contact_collider_id(i)) as GameCharacter
 		if character == null:
@@ -379,41 +395,96 @@ func _plow_through_characters() -> void:
 		if was < PLOW_SPEED:
 			continue # The rock wasn't moving into it: the character ran into the rock.
 		plowed = true
-		var share := 1.0 / (mass + character.mass)
+		var flat := Vector2(into.x, into.z).length()
+		var standing := into.y < 0.0 and character.is_on_floor()
+		var heavy := character.mass / maxf(flat * flat, 1e-4) if standing else character.mass
+		var share := 1.0 / (mass + heavy)
 		var velocity := linear_velocity - blow * share
 		# Split by mass alone, a spinning rock could get back more than it had: never faster than
 		# it was going.
 		velocity -= into * maxf(velocity.dot(into) - was, 0.0)
 		linear_velocity = velocity
 		angular_velocity -= state.inverse_inertia_tensor * levers[character] * (mass * share)
-		# The character takes the push the rock gave it (the share of the blow a body of its mass
-		# takes: no more momentum than the rock lost), up to moving on with the rock. A hit's
-		# knockback already gave it some: only what goes beyond is added.
-		var pushed := blow.length() * share * character.mass
-		var id := character.get_instance_id()
-		if _hit_knockbacks.has(id):
-			var knocked := minf(_hit_knockbacks[id], pushed)
-			_hit_knockbacks[id] -= knocked
-			pushed -= knocked
+		# The character takes the push the rock gave it (the share of the blow a body as heavy as it
+		# is along the blow takes: no more momentum than the rock lost), up to moving on with the
+		# rock. A hit's knockback already gave it some: only what goes beyond is added.
+		var speed := blow.length() * share
 		var along := velocity.dot(into)
 		var away := into
-		if away.y < 0.0 and character.is_on_floor():
-			away.y = 0.0 # The ground holds it up: it is pushed aside.
-			if away.length_squared() < 0.09:
+		if standing:
+			# Pushed aside, as fast as it must go to make way for the rock along the blow.
+			var slant := maxf(flat, 0.15)
+			speed /= slant
+			along /= slant
+			away = Vector3(into.x, 0.0, into.z)
+			if flat < 0.05:
 				away = character.get_center() - center
 				away.y = 0.0
 				if away.length_squared() < 0.0001:
-					away = Vector3(_step_velocity.x, 0.0, _step_velocity.z)
-				if away.length_squared() < 0.0001:
 					away = -character.get_facing_direction()
 		away = away.normalized()
-		var gain := minf(along - character.velocity.dot(away), pushed / character.mass)
+		var id := character.get_instance_id()
+		if _hit_knockbacks.has(id):
+			var knocked := minf(_hit_knockbacks[id] / character.mass, speed)
+			_hit_knockbacks[id] -= knocked * character.mass
+			speed -= knocked
+		var gain := minf(along - character.velocity.dot(away), speed)
 		if gain > 0.05:
 			character.apply_push(away * gain, mass * along)
 	if plowed:
+		# Whatever it gets back, never more than it had going into the step (plus what gravity
+		# gave it): running into a character never speeds a rock up or sets it spinning. Flung
+		# about by a character it lies on, a rock would break when it lands.
+		linear_velocity = linear_velocity.limit_length(maxf(_step_velocity.length() + get_free_gravity() * state.step, solved_speed))
+		angular_velocity = angular_velocity.limit_length(maxf(_step_spin.length(), solved_spin))
 		# What goes into the next step (see _integrate_forces()).
 		_last_velocity = linear_velocity
 		_last_spin = angular_velocity
+
+
+## Tells each character the rock pressed on in the last step how hard it did (see
+## GameCharacter.add_load(), which decides whether that pins or crushes it). The blow it gave a
+## character only counts as far as what drives the rock into it: its weight, and for a rock
+## held by magic the hold pushing it there plus, as much as the hold pushes it, its weight (the
+## magic no longer holds it up: it bears down with it). A knock is a hit instead (see
+## PhysicalObject), and a character walking into a rock lying still is never pressed against a
+## wall by it. Returns true if it pressed on any.
+func _press_on_characters(state: PhysicsDirectBodyState3D) -> bool:
+	var pushes: Dictionary[GameCharacter, Vector3] = {}
+	var points: Dictionary[GameCharacter, Vector3] = {}
+	var amounts: Dictionary[GameCharacter, float] = {}
+	for i in state.get_contact_count():
+		var character := instance_from_id(state.get_contact_collider_id(i)) as GameCharacter
+		if character == null:
+			continue
+		var impulse := state.get_contact_impulse(i)
+		pushes[character] = pushes.get(character, Vector3.ZERO) - impulse
+		points[character] = points.get(character, Vector3.ZERO) + state.get_contact_collider_position(i) * impulse.length()
+		amounts[character] = amounts.get(character, 0.0) + impulse.length()
+	if pushes.is_empty():
+		return false
+	var gravity := get_free_gravity()
+	var weight := mass * gravity
+	var pressed_any := false
+	for character: GameCharacter in pushes:
+		var push: Vector3 = pushes[character] / state.step
+		var strength := push.length()
+		if strength < 1.0:
+			continue
+		var direction := push / strength
+		var down := maxf(-direction.y, 0.0)
+		var force := 0.0
+		if holder == null:
+			force = minf(strength, weight * down)
+		else:
+			var driven := minf(strength, maxf(_hold_push.dot(direction), 0.0))
+			force = driven + weight * down * clampf(driven / maxf(_hold_force, 1.0), 0.0, 1.0)
+		if force <= 0.0:
+			continue
+		var at: Vector3 = points[character] / maxf(amounts[character], 1e-6)
+		character.add_load(direction * force / gravity, self, at)
+		pressed_any = true
+	return pressed_any
 
 
 ## Lying on the ground or on rocks: rolling slows by a fixed amount each step (so a small push
@@ -453,6 +524,9 @@ func _physics_process(delta: float) -> void:
 	super(delta)
 	if _break_cooldown > 0.0:
 		_break_cooldown -= delta
+	_press_time = maxf(_press_time - delta, 0.0)
+	if can_sleep != (_press_time <= 0.0):
+		can_sleep = _press_time <= 0.0
 	if is_inside_tree() and not freeze and not is_dissolving():
 		_plow_through_characters()
 	if not _pending_knock.is_empty() and _world != null and not is_dissolving():

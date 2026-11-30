@@ -23,6 +23,8 @@ extends Resource
 @export var run_speed := 6.5
 ## Speed while holding the dash button after a dash (m/s).
 @export var sprint_speed := 11.0
+## Speed while pinned under a heavy weight, crawling out from under it (m/s).
+@export var crawl_speed := 1.3
 ## How quickly the wished speed is reached (m/s²).
 @export var ground_acceleration := 55.0
 ## Deceleration when stopping or turning back (m/s²).

@@ -5,7 +5,8 @@ extends Node3D
 ## that lengthens into a sprint, leaning into speed and banking into turns, a pose for every
 ## move of the motor (dash and step back, running on a wall, climbing over a ledge, gliding,
 ## the somersault of a jump in the air, the dive and the landing of a slam), jump pose, landing
-## squash, hit flash and recoil, and a fall when defeated.
+## squash, hit flash and recoil, bent double and crawling under a heavy weight, a fall when
+## defeated, and flattened when crushed.
 ##
 ## Presentation only: it reads its parent GameCharacter and never changes it. Transforms are
 ## updated in _physics_process so physics interpolation keeps them smooth at any frame rate.
@@ -49,6 +50,8 @@ var _recoil := Vector3.ZERO
 var _flash := 0.0
 var _applied_flash := 0.0
 var _defeat := 0.0
+## How flat the body is pressed (0..1): crushed under a weight.
+var _flat := 0.0
 
 
 func _ready() -> void:
@@ -175,6 +178,15 @@ func _physics_process(delta: float) -> void:
 		left_arm = 1.3
 		right_arm = 1.1
 		arm_spread = 0.8
+	if _character.is_pinned():
+		# Pressed down under the weight (see the body's scale below), knees bent, arms braced
+		# up against it, crawling out.
+		pitch = 0.2
+		left_leg = 1.0 + stride * 0.5
+		right_leg = 1.0 - stride * 0.5
+		left_arm = 2.7
+		right_arm = 2.7
+		arm_spread = 0.5
 
 	var limb_blend := 1.0 - exp(-18.0 * delta)
 	_left_leg.rotation.x = lerpf(_left_leg.rotation.x, left_leg, limb_blend)
@@ -201,8 +213,10 @@ func _physics_process(delta: float) -> void:
 	_squash_velocity += (-_squash * 320.0 - _squash_velocity * 18.0) * delta
 	_squash += _squash_velocity * delta
 	_recoil = _recoil.lerp(Vector3.ZERO, 1.0 - exp(-6.0 * delta))
-	var defeat_target := 1.0 if _character.is_dead else 0.0
+	var crushed := _character.is_crushed()
+	var defeat_target := 1.0 if _character.is_dead and not crushed else 0.0
 	_defeat = move_toward(_defeat, defeat_target, delta * 3.0)
+	_flat = move_toward(_flat, 1.0 if crushed else 0.0, delta * 12.0)
 
 	# The somersault of a jump in the air: one full turn forward, around the middle of the body.
 	var turn_height := _pivot
@@ -217,7 +231,10 @@ func _physics_process(delta: float) -> void:
 	offset += Vector3(0.0, absf(sin(_walk_phase)) * 0.06 * swing - _drop, -_push)
 	_body.position = Basis(Vector3.UP, _character.facing_yaw) * offset
 	var squash := clampf(_squash, -0.35, 0.35)
-	_body.scale = Vector3(1.0 - squash * 0.5, 1.0 + squash, 1.0 - squash * 0.5)
+	# As tall as the body a weight presses down (see GameCharacter), and flatter still once crushed.
+	var tall := _character.get_height_share() * (1.0 - _flat * 0.7)
+	var wide := 1.0 + (1.0 - tall) * 0.5
+	_body.scale = Vector3((1.0 - squash * 0.5) * wide, (1.0 + squash) * tall, (1.0 - squash * 0.5) * wide)
 	_reach_for_focus(1.0 - exp(-22.0 * delta))
 
 	_flash = maxf(_flash - delta * 4.0, 0.0)
@@ -276,6 +293,7 @@ func _on_respawned() -> void:
 	_recoil = Vector3.ZERO
 	_flash = 0.0
 	_defeat = 0.0
+	_flat = 0.0
 	_pitch = 0.0
 	_pivot = 0.0
 	_push = 0.0

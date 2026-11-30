@@ -72,6 +72,8 @@ static var _physics_material: PhysicsMaterial
 var _hold_target := Vector3.ZERO
 var _hold_velocity := Vector3.ZERO
 var _hold_force := 0.0
+## The force (N) the hold drove it with in the last step (zero while free).
+var _hold_push := Vector3.ZERO
 var _hold_spin := Vector3.ZERO
 var _velocity_history := PackedVector3Array([Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO])
 var _history_index := 0
@@ -120,6 +122,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	_history_index = (_history_index + 1) % VELOCITY_HISTORY
 	_velocity_history[_history_index] = state.linear_velocity
 	_shoved = false
+	_hold_push = Vector3.ZERO
 	if holder == null:
 		_float(state)
 		return
@@ -128,6 +131,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	var max_acceleration := _hold_force / maxf(mass, 0.1)
 	var acceleration := ((desired - state.linear_velocity) * HOLD_RESPONSE).limit_length(max_acceleration)
 	state.linear_velocity += acceleration * state.step
+	_hold_push = acceleration * mass
 	state.angular_velocity = state.angular_velocity.lerp(_hold_spin, 1.0 - exp(-3.0 * state.step))
 
 
