@@ -151,12 +151,13 @@ void fragment() {
 	float opacity = 1.0 - exp(-d / clarity);
 
 	// Foam where the water runs fast or pours down a slope (white water), and a broken line of it
-	// along the shore.
+	// along the shore. A film of a few millimetres (drops landed on dry ground) has no foam: it is
+	// just wet ground.
 	vec2 p = world_position.xz;
 	float grain = value_noise(p * 3.0 + vec2(0.0, TIME * 0.7)) * 0.6 + value_noise(p * 7.0 - vec2(TIME * 0.9)) * 0.4;
 	float churn = smoothstep(0.3, 1.1, water_steepness) * smoothstep(0.02, 0.08, d);
 	float white = max(rush, churn);
-	float shore = 1.0 - smoothstep(0.0, 0.045, d);
+	float shore = (1.0 - smoothstep(0.0, 0.045, d)) * smoothstep(0.003, 0.012, d);
 	float foam = clamp(white * mix(0.55, 1.0, smoothstep(0.25, 0.7, grain)) + shore * smoothstep(0.5, 0.85, grain) * 0.45, 0.0, 1.0);
 
 	// Foam is lit evenly (it is bubbles, not a smooth surface).

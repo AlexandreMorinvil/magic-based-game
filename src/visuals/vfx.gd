@@ -5,7 +5,7 @@ extends Node3D
 ## being lifted), a burst when matter breaks off, dust and chips on impacts (bigger for harder
 ## hits; a ring of dust where a heavy rock knocks the ground), splashes of water (rocks and characters falling in or bursting out, masses of water
 ## landing), the dust of a character's moves (a dash, a jump in the air, a kick off a wall, a
-## hard landing, the ring thrown out by a slam), rock breaking (a burst of chips and dust, more
+## hard landing, the ring thrown out by a slam), drops of water landing, rock breaking (a burst of chips and dust, more
 ## dust and fewer chips for soil; a ring of dust along the ground for a big shatter), dents and
 ## craters (dust and chips thrown out of them) and floating texts (damage numbers, a dodge).
 ## Under water there is no dust.
@@ -45,6 +45,9 @@ func setup(world: World) -> void:
 func _on_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
 	if kind == &"water_splash":
 		_splash(at, details)
+		return
+	if kind == &"water_drop":
+		_drop_splash(at, details)
 		return
 	if _is_underwater(at):
 		return # No dust in the water: the water's own splashes and waves show it.
@@ -205,6 +208,24 @@ func _splash(at: Vector3, details: Dictionary) -> void:
 		column.global_position = at
 		column.finished.connect(column.queue_free)
 		column.emitting = true
+
+
+## A drop of water landing (WaterDrops): a few tiny droplets thrown up.
+func _drop_splash(at: Vector3, details: Dictionary) -> void:
+	if get_child_count() >= MAX_LIVE_EFFECTS - 10:
+		return
+	var speed: float = details.get("speed", 3.0)
+	var droplets := _make_dust(at, 4, 0.05, 0.8 + minf(speed, 10.0) * 0.15, 0.35)
+	droplets.color = SPRAY_COLOR
+	droplets.gravity = Vector3(0.0, -12.0, 0.0)
+	droplets.damping_min = 0.0
+	droplets.damping_max = 0.2
+	droplets.spread = 35.0
+	droplets.emission_sphere_radius = 0.02
+	droplets.scale_amount_curve = _shrink_curve
+	droplets.global_position = at + Vector3.UP * 0.02
+	droplets.finished.connect(droplets.queue_free)
+	droplets.emitting = true
 
 
 func _is_underwater(at: Vector3) -> bool:

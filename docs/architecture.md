@@ -310,8 +310,20 @@ VoxelTerrain ──changed(box)──▶ WaterField ◀── bodies (World): ro
   what its water weighs. When it touches something while free, or falls back into water, it splashes:
   `add()` pours its volume onto the ground where it landed, where it runs into a pond, down a slope or
   stays as a puddle. `World` caps blobs like other objects but splashes the oldest instead of removing
-  it, and `World.total_water_volume()` (the field plus every blob) never changes. `intersect_ray()`
-  finds where an aim meets the water's surface, for water magic to target it.
+  it, and `World.total_water_volume()` (the field plus every blob, the drops in the air and the
+  water held in rocks) never changes. `intersect_ray()` finds where an aim meets the water's
+  surface, for water magic to target it.
+- **Behaving like a liquid in the air.** A blob never spins (its rotation is locked). Its shape
+  follows the pull it feels (gravity less its own acceleration, a share of it while held): a damped
+  spring draws it out along that pull and back, overshooting, so it sags held up, stretches when
+  swung, wobbles and rounds up in free fall. Flying fast it grows a tail, and shakes ripple it harder
+  (`water_blob.gdshader`, driven by instance uniforms). It sheds drops off its tail at speed and off
+  its ends when stretched too far, and drips while held. `WaterDrops` (one node under `World`) carries
+  those drops as points, not bodies: each falls, one ray per frame finds where it lands (a blob takes
+  it back, a rock's hollow catches it, otherwise `add()`), and one MultiMesh draws them all as
+  streaks. Water pouring out of a rock's hollow is drawn by a `WaterStream`: a tube from the lip
+  through the poured blobs, thinner where it falls faster, narrowing between blobs that draw apart
+  and breaking past a gap. It only draws them; each blob still falls and splashes on its own.
 - **Drawn on the GPU.** `WaterSurface` keeps one texture of the whole field (surface height, ground
   height, speed of the water) and updates it from the tiles that changed; the tiles with water are
   flat grids of vertices that the water shader lifts to their surface, blending between two textures

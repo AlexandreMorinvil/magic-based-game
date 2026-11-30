@@ -1,0 +1,203 @@
+class_name WaterDrops
+extends MultiMeshInstance3D
+## Drops of water in the air: what a mass of water (WaterBlob) sheds as it flies fast or is shaken,
+## and drips while magic holds it up. Each drop carries its water and falls until it lands: into
+## the water lying on the terrain (a tiny ripple), on the ground (a little more puddle), into a
+## hollow of a rock, or onto a mass of water, which takes it back. Its water is never lost: World
+## counts the water in drops (total_water_volume()), and a reset discards them with the rest.
+##
+## Drops are points, not physical bodies, so hundreds cost little: each physics frame a drop
+## falls, and one ray from where it was to where it is finds what it hit. They are drawn all at
+## once (one MultiMesh), each stretched along its motion, so a fast drop reads as a streak.
+## World makes one (World.drops); a mass of water sheds into it with emit().
+
+## Most drops in the air at once: past it, emit() refuses (the water stays where it was).
+const MAX_DROPS := 160
+## Gravity on a drop, as on a free object (PhysicalObject.free_gravity_scale), and how quickly the
+## air slows it (1/s).
+const GRAVITY_SCALE := 1.4
+const AIR_DRAG := 0.15
+## For this long (s) after it leaves a mass of water, a drop goes through that mass.
+const SOURCE_CLEAR := 0.15
+## Drawn as long as its size plus the way it travels in STREAK_TIME (s): at most MAX_STREAK times
+## as long as wide.
+const STREAK_TIME := 0.006
+const MAX_STREAK := 3.0
+## Drops landing make at most this many small splash effects a second.
+const SPLASH_EFFECTS_PER_SECOND := 10.0
+
+var _positions := PackedVector3Array()
+var _previous := PackedVector3Array()
+var _velocities := PackedVector3Array()
+var _volumes := PackedFloat64Array()
+var _radii := PackedFloat32Array()
+var _ages := PackedFloat32Array()
+## The mass of water each drop left (it doesn't land on it at once).
+var _sources: Array[RID] = []
+var _world: World
+var _ray: PhysicsRayQueryParameters3D
+var _excluding := RID()
+var _splash_budget := 0.0
+
+
+func _init() -> void:
+	name = "WaterDrops"
+	top_level = true
+	# Drawn from the positions between physics steps it works out itself.
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var sphere := SphereMesh.new()
+	sphere.radius = 1.0
+	sphere.height = 2.0
+	sphere.radial_segments = 8
+	sphere.rings = 4
+	multimesh = MultiMesh.new()
+	multimesh.transform_format = MultiMesh.TRANSFORM_3D
+	multimesh.mesh = sphere
+	multimesh.instance_count = MAX_DROPS
+	multimesh.visible_instance_count = 0
+	material_override = GameMaterials.water_drops()
+	# Drops can be anywhere in the arena: never culled as a whole.
+	custom_aabb = AABB(Vector3(-1000.0, -200.0, -1000.0), Vector3(2000.0, 600.0, 2000.0))
+	_ray = PhysicsRayQueryParameters3D.new()
+	_ray.collision_mask = PhysicsLayers.WORLD | PhysicsLayers.CHARACTERS | PhysicsLayers.STRUCTURES | PhysicsLayers.OBJECTS
+	_ray.hit_from_inside = false
+
+
+func _enter_tree() -> void:
+	_world = World.of(self)
+
+
+## Lets a drop of `drop_volume` m³ go at `at` with `velocity`. `source` (the mass of water it
+## leaves) doesn't catch it straight away. Returns false when there are too many drops already:
+## then the water stays where it was.
+func emit(at: Vector3, velocity: Vector3, drop_volume: float, source: PhysicsBody3D = null) -> bool:
+	if _positions.size() >= MAX_DROPS or drop_volume <= 0.0:
+		return false
+	_positions.append(at)
+	_previous.append(at)
+	_velocities.append(velocity)
+	_volumes.append(drop_volume)
+	_radii.append(pow(3.0 * drop_volume / (4.0 * PI), 1.0 / 3.0))
+	_ages.append(0.0)
+	_sources.append(source.get_rid() if source != null else RID())
+	return true
+
+
+## How many drops are in the air.
+func count() -> int:
+	return _positions.size()
+
+
+## Water in the drops in the air (m³).
+func total_volume() -> float:
+	var sum := 0.0
+	for v in _volumes:
+		sum += v
+	return sum
+
+
+## Removes every drop without giving its water back (the arena's reset puts all the water back).
+func clear() -> void:
+	_positions.clear()
+	_previous.clear()
+	_velocities.clear()
+	_volumes.clear()
+	_radii.clear()
+	_ages.clear()
+	_sources.clear()
+	multimesh.visible_instance_count = 0
+
+
+func _physics_process(delta: float) -> void:
+	_splash_budget = minf(_splash_budget + SPLASH_EFFECTS_PER_SECOND * delta, 3.0)
+	if _positions.is_empty():
+		return
+	var water := _world.water if _world != null else null
+	var space := get_world_3d().direct_space_state
+	var gravity := Vector3.DOWN * float(ProjectSettings.get_setting("physics/3d/default_gravity", 9.8)) * GRAVITY_SCALE
+	var drag := exp(-AIR_DRAG * delta)
+	var k := 0
+	while k < _positions.size():
+		var from := _positions[k]
+		var velocity := (_velocities[k] + gravity * delta) * drag
+		var to := from + velocity * delta
+		_velocities[k] = velocity
+		_previous[k] = from
+		_ages[k] += delta
+		var source := _sources[k] if _ages[k] < SOURCE_CLEAR else RID()
+		if source != _excluding:
+			_excluding = source
+			_ray.exclude = [source] if source.is_valid() else []
+		_ray.from = from
+		_ray.to = to
+		var hit := space.intersect_ray(_ray)
+		if not hit.is_empty():
+			_land(k, hit["position"], hit["collider"])
+		elif water != null and water.level_at(to) > to.y:
+			_land(k, to, null)
+		elif to.y < PhysicalObject.FALL_LIMIT:
+			_land(k, to, null)
+		else:
+			_positions[k] = to
+			k += 1
+			continue
+		_remove(k)
+
+
+func _process(_delta: float) -> void:
+	var shown := _positions.size()
+	multimesh.visible_instance_count = shown
+	if shown == 0:
+		return
+	var fraction := Engine.get_physics_interpolation_fraction()
+	for k in shown:
+		var velocity := _velocities[k]
+		var speed := velocity.length()
+		var radius := _radii[k]
+		var along := velocity / speed if speed > 0.01 else Vector3.DOWN
+		var across := along.cross(Vector3.RIGHT if absf(along.x) < 0.9 else Vector3.FORWARD).normalized()
+		var third := along.cross(across)
+		var streak := minf(1.0 + speed * STREAK_TIME / (2.0 * radius), MAX_STREAK)
+		var basis := Basis(across * radius, along * radius * streak, third * radius)
+		multimesh.set_instance_transform(k, Transform3D(basis, _previous[k].lerp(_positions[k], fraction)))
+
+
+## Drop k landed at `at` on `collider` (null: the water lying on the terrain, or nothing).
+func _land(k: int, at: Vector3, collider: Object) -> void:
+	var amount := _volumes[k]
+	var blob := collider as WaterBlob
+	if blob != null and not blob.is_splashed():
+		blob.set_volume(blob.volume + amount)
+		return
+	var rock := collider as Rock
+	if rock != null:
+		var pocket := WaterPocket.attach(rock)
+		if pocket != null:
+			amount -= pocket.catch_water(at, amount, _radii[k])
+	var water := _world.water if _world != null else null
+	if amount > 0.0 and water != null:
+		water.add(at, amount, water.cell_size)
+	if _splash_budget >= 1.0 and _world != null:
+		_splash_budget -= 1.0
+		_world.emit_effect(&"water_drop", at, {"volume": _volumes[k], "speed": _velocities[k].length()})
+
+
+## Removes drop k (the last drop takes its place).
+func _remove(k: int) -> void:
+	var last := _positions.size() - 1
+	if k != last:
+		_positions[k] = _positions[last]
+		_previous[k] = _previous[last]
+		_velocities[k] = _velocities[last]
+		_volumes[k] = _volumes[last]
+		_radii[k] = _radii[last]
+		_ages[k] = _ages[last]
+		_sources[k] = _sources[last]
+	_positions.resize(last)
+	_previous.resize(last)
+	_velocities.resize(last)
+	_volumes.resize(last)
+	_radii.resize(last)
+	_ages.resize(last)
+	_sources.resize(last)

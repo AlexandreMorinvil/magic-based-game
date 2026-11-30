@@ -43,6 +43,31 @@ static func water_blob() -> ShaderMaterial:
 	return _cache[&"water_blob"]
 
 
+## Water running out of a rock's hollow, drawn as one stream (WaterStream): the same water, with
+## finer ripples (its mesh is in metres, not a unit sphere).
+static func water_stream() -> ShaderMaterial:
+	if not _cache.has(&"water_stream"):
+		var material := ShaderMaterial.new()
+		material.shader = WATER_BLOB_SHADER
+		material.set_shader_parameter(&"deform", false)
+		material.set_shader_parameter(&"wobble", 0.012)
+		material.set_shader_parameter(&"wobble_frequency", 3.0)
+		_cache[&"water_stream"] = material
+	return _cache[&"water_stream"]
+
+
+## Drops of water in the air (WaterDrops): the same water, still, catching the sky a little more.
+static func water_drops() -> ShaderMaterial:
+	if not _cache.has(&"water_drops"):
+		var material := ShaderMaterial.new()
+		material.shader = WATER_BLOB_SHADER
+		material.set_shader_parameter(&"deform", false)
+		material.set_shader_parameter(&"wobble", 0.0)
+		material.set_shader_parameter(&"reflection", 0.95)
+		_cache[&"water_drops"] = material
+	return _cache[&"water_drops"]
+
+
 ## Water held in a hollow of a rock (WaterPocket). Not shared: each pocket sets its own level.
 static func held_water() -> ShaderMaterial:
 	var material := ShaderMaterial.new()

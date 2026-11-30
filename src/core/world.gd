@@ -46,6 +46,8 @@ var water: WaterField:
 		return arena.water if arena != null else null
 ## Breaks and dents matter under blows: rocks knocking together or into the ground, blasts.
 var breakage: Breakage
+## Drops of water in the air (shed and dripped by masses of water).
+var drops: WaterDrops
 
 var _objects_by_kind: Dictionary[StringName, Array] = {}
 ## Kinds over their limit waiting for the next frame to retire more, and the last physics frame
@@ -58,6 +60,8 @@ func _ready() -> void:
 	breakage = Breakage.new()
 	breakage.name = "Breakage"
 	add_child(breakage)
+	drops = WaterDrops.new()
+	add_child(drops)
 	breakage.setup(self)
 	for child in characters.get_children():
 		var character := child as GameCharacter
@@ -120,6 +124,7 @@ func reset_arena() -> void:
 		if rock != null and rock.water_pocket != null:
 			rock.water_pocket.discard()
 	arena.reset()
+	drops.clear()
 	for child in spawned.get_children():
 		spawned.remove_child(child)
 		child.queue_free()
@@ -132,11 +137,13 @@ func get_spawned_count() -> int:
 	return spawned.get_child_count()
 
 
-## All the water in the arena (m³): what lies on the terrain, every mass of it out of its pond and
-## what rocks hold in their hollows. It only changes when water is added from outside the arena
-## (nothing does, yet).
+## All the water in the arena (m³): what lies on the terrain, every mass of it out of its pond, the
+## drops in the air and what rocks hold in their hollows. It only changes when water is added from
+## outside the arena (nothing does, yet).
 func total_water_volume() -> float:
 	var total := water.total_volume() if water != null else 0.0
+	if drops != null:
+		total += drops.total_volume()
 	for child in spawned.get_children():
 		if child.is_queued_for_deletion():
 			continue

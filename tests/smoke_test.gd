@@ -87,7 +87,7 @@ func _run() -> void:
 		_test_crushing, _test_crushing_rocks,
 		_test_rock_breaking, _test_craters, _test_snapping, _test_limits_and_reset,
 		_test_water_at_rest, _test_water_digging, _test_water_cistern, _test_water_bodies,
-		_test_wading_and_swimming, _test_water_blob, _test_water_carried, _test_hollow_rocks, _test_dented_rock_closed, _test_dent_never_goes_through, _test_pitted_platform, _test_water_bed_extraction, _test_water_reset,
+		_test_wading_and_swimming, _test_water_blob, _test_water_liquid, _test_water_carried, _test_hollow_rocks, _test_dented_rock_closed, _test_dent_never_goes_through, _test_pitted_platform, _test_water_bed_extraction, _test_water_reset,
 		_test_hud_and_pause,
 	]
 	for test in tests:
@@ -2241,6 +2241,68 @@ func _test_water_blob() -> void:
 	_check("no water is lost or made on the way", absf(main.world.total_water_volume() - before) < 1e-6 and absf(water.measure_volume() - before) < 1e-6, "%.6f -> %.6f m³" % [before, water.measure_volume()])
 
 
+## A mass of water behaves like a liquid: it never spins, flying fast it draws out a tail and sheds
+## drops, held up it sags a little and drips, swung hard it stretches and wobbles back past round.
+## The drops carry their water down to the ground: none is lost.
+func _test_water_liquid() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	var world: World = main.world
+	var water: WaterField = world.water
+	var before := world.total_water_volume()
+	# Thrown fast, with a spin.
+	var thrown := WaterBlob.create(water.take(_pond_point(0.0), 0.8, 0.2))
+	world.spawn(thrown, thrown.kind)
+	thrown.global_position = Vector3(-6.0, 3.0, 15.0)
+	thrown.linear_velocity = Vector3(16.0, 4.0, 0.0)
+	thrown.angular_velocity = Vector3(5.0, 3.0, 0.0)
+	thrown.reset_physics_interpolation()
+	var most_drops := 0
+	var trail := 0.0
+	var turned := false
+	var kept := true
+	for i in 120:
+		await physics_frame
+		most_drops = maxi(most_drops, world.drops.count())
+		kept = kept and absf(world.total_water_volume() - before) < 1e-5
+		if is_instance_valid(thrown) and not thrown.is_splashed():
+			trail = maxf(trail, thrown.get_trail())
+			turned = turned or not thrown.global_basis.is_equal_approx(Basis.IDENTITY)
+	_check("thrown fast, a mass of water draws out a tail and sheds drops, without spinning", trail > 0.3 and most_drops >= 3 and not turned, "tail %.2f radii, %d drops at most, turned %s" % [trail, most_drops, turned])
+	_check("the drops land and no water is lost or made", world.drops.count() == 0 and kept and absf(water.measure_volume() - before) < 1e-5, "%d drops left, %.6f -> %.6f m³" % [world.drops.count(), before, water.measure_volume()])
+	# Held up by magic.
+	var held := WaterBlob.create(water.take(_pond_point(0.0), 0.8, 0.2))
+	world.spawn(held, held.kind)
+	var spot := Vector3(-6.0, 3.0, 15.0)
+	held.global_position = spot
+	held.reset_physics_interpolation()
+	held.grab(player)
+	var force := held.mass * 80.0
+	var dripped := false
+	for i in 90:
+		held.set_hold_target(spot, Vector3.ZERO, force, Vector3.ZERO)
+		await physics_frame
+		dripped = dripped or world.drops.count() > 0
+	var sag := held.get_stretch()
+	_check("held up, it sags a little and drips", sag > 0.03 and sag < 0.15 and dripped, "%.3f longer, dripped %s" % [sag, dripped])
+	# Swung hard to one side and back, then held still: it stretches, sways back rounder than it
+	# hangs, and settles into its sag again.
+	var longest := 0.0
+	var roundest := INF
+	for i in 120:
+		var target := spot + Vector3.RIGHT * (3.0 if i < 15 else 0.0)
+		held.set_hold_target(target, Vector3.ZERO, force, Vector3.ZERO)
+		await physics_frame
+		longest = maxf(longest, held.get_stretch())
+		if i >= 40:
+			roundest = minf(roundest, held.get_stretch())
+	var settled := held.get_stretch()
+	_check("swung hard, it stretches, sways back and settles", longest > 0.25 and roundest < sag * 0.7 and absf(settled - sag) < 0.03, "longest %.3f, roundest %.3f, settled %.3f (hangs at %.3f)" % [longest, roundest, settled, sag])
+	held.release(Vector3.ZERO, 0.5)
+	await _frames(150)
+	_check("let go, it all comes back to the ground", world.drops.count() == 0 and world.count_objects(&"water") == 0 and absf(water.measure_volume() - before) < 1e-5 and absf(world.total_water_volume() - before) < 1e-5, "%d drops, %d masses, %.6f -> %.6f m³" % [world.drops.count(), world.count_objects(&"water"), before, water.measure_volume()])
+
+
 ## The stone cistern cut free takes its water with it. Lifted level, the water stays in it; tipped
 ## past its rim, it pours out over the lowest point of the rim; upside down, it empties. Water
 ## poured into it stays there, and put back into the ground it leaves its water in the hollow.
@@ -2295,10 +2357,14 @@ func _test_water_carried() -> void:
 	await _frames(20)
 	_check("tipped a little, it still holds all its water", absf(tank.get_held_water() - held) < 1e-4 and world.count_objects(&"water") == 0, "holds %.3f m³" % tank.get_held_water())
 	var blobs := 0
+	var joined := 0
 	for i in 40:
 		tank.global_transform = Transform3D(Basis(Vector3.BACK, deg_to_rad(6.0 + 29.0 * float(i + 1) / 40.0)), middle)
 		await physics_frame
 		blobs = maxi(blobs, world.count_objects(&"water"))
+		for child in world.get_children():
+			if child is WaterStream:
+				joined = maxi(joined, (child as WaterStream).joined_count())
 	await _frames(10)
 	await _shot("30_cistern_pouring.png")
 	var tipped := tank.get_held_water()
@@ -2309,6 +2375,7 @@ func _test_water_carried() -> void:
 			break
 	# Turned about the z axis by a positive angle, its -x side goes down: it pours out there.
 	_check("tipped past its rim, the water pours out over its low side", tipped < held * 0.8 and tipped > held * 0.2 and blobs > 0 and pour.x < middle.x - 1.0, "holds %.3f of %.3f m³, %d masses of water, pouring from %s" % [tipped, held, blobs, pour])
+	_check("the water pouring out is drawn as one stream from the rim", joined >= 2, "%d masses joined at most" % joined)
 	_check("no water is lost pouring out", absf(world.total_water_volume() - total) < 1e-4, "%.6f -> %.6f m³" % [total, world.total_water_volume()])
 	for i in 30:
 		tank.global_transform = Transform3D(Basis(Vector3.BACK, deg_to_rad(35.0 + 145.0 * float(i + 1) / 30.0)), middle)

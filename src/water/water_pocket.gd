@@ -40,7 +40,8 @@ const POUR_TIME := 0.7
 const MIN_POUR_RATE := 0.2
 ## Water running out leaves as a mass of water every STREAM_INTERVAL (s), or as soon as STREAM_VOLUME
 ## (m³) of it has run out. It leaves the rim moving at the rock's speed plus STREAM_SPEED (m/s)
-## outwards, and doesn't touch the rock for STREAM_CLEAR (s), so it doesn't splash on the rim.
+## outwards, and doesn't touch the rock for STREAM_CLEAR (s), so it doesn't splash on the rim. The
+## masses are drawn together as one stream from the lip (WaterStream).
 const STREAM_INTERVAL := 0.08
 const STREAM_VOLUME := 0.4
 const STREAM_SPEED := 1.0
@@ -118,6 +119,8 @@ var _pending := 0.0
 var _spill_from := 0
 var _stream_time := 0.0
 var _stream: Array[WaterBlob] = []
+## Draws them as one stream (WaterStream).
+var _stream_view: WaterStream
 ## Sunk under the water lying on the terrain: its water is part of that water.
 var _flooded := false
 ## Removed with the rest of the arena: its water is not given back.
@@ -628,6 +631,12 @@ func _pour(xform: Transform3D, velocity: Vector3) -> void:
 		blob.add_collision_exception_with(other)
 		other.add_collision_exception_with(blob)
 	_stream.append(blob)
+	# Drawn as one stream from the lip, not as separate masses.
+	if not is_instance_valid(_stream_view) or _stream_view.is_queued_for_deletion():
+		_stream_view = WaterStream.new()
+		world.add_child(_stream_view)
+	_stream_view.add(blob)
+	_stream_view.feed(rock, lip)
 
 
 ## Sunk under the water lying on the terrain, the hollow's water joins it. Coming out of it again,
