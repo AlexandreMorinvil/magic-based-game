@@ -9,9 +9,10 @@ extends RefCounted
 ## engine sorts a body's parts in a tree: many cost little more than a few).
 ##
 ## Almost all matter is a solid lump: it keeps its one hull, and finding that out is all it costs.
-## The test works on the piece's grid, line by line along x, y and z: an empty point with matter on
-## both sides of it along a line lies inside the hull ("wrapped"). Connected wrapped points are a
-## gap in the hull. A gap counts if something could get into it: wide enough every way and big
+## The test works on the piece's grid, line by line along x, y and z and the diagonals between
+## them (see LINES): an empty point with matter on both sides of it along a line lies inside the
+## hull ("wrapped"). Connected wrapped points are a gap in the hull: a pit, the inside of a bowl, or
+## the inside corner of an L-shaped rock (only a diagonal crosses that from arm to arm). A gap counts if something could get into it: wide enough every way and big
 ## enough, however big the rock around it (a pit in a 200 m³ platform counts like one in a small
 ## rock). A dent too small for anything, or a thin crack, doesn't.
 ##
@@ -24,8 +25,8 @@ extends RefCounted
 ## that overlap share one, cut again later), then the one with the fewest parts. The gaps found in
 ## a region go with the pieces cut from it: a gap at a piece's edge has lost the wall beyond it
 ## there and wouldn't be found again, though the matter beside it would close over it. The cistern
-## becomes its floor and four walls; the platform with nine pits dug in it, turned every way, about
-## 45 parts. Each part is tested again (a wall with a notch in it is split too), up to MAX_PARTS:
+## becomes its floor and four walls; an L its two arms (and a sliver); the platform with nine pits
+## dug in it, turned every way, about 55 parts (its outline has inside corners too). Each part is tested again (a wall with a notch in it is split too), up to MAX_PARTS:
 ## past that, the smallest gaps are left filled.
 ##
 ## A part's hull is made of the mesh's vertices in the cells around its matter (and the corners of
@@ -47,6 +48,14 @@ const MAX_PARTS := 64
 ## Matter beside a gap inside the gap's own column (the corners of a pit turned against the grid)
 ## makes a piece per convex group of it, at most this many (the biggest).
 const BESIDE_PIECES := 6
+## The ways the lines of the gap test run: along x, y and z, and along the diagonals across each
+## pair of them. The diagonals see the inside corner of an L, or of a step: along each axis there
+## is matter on one side of it only, but a diagonal crosses it from one arm to the other, as the
+## hull does.
+const LINES: Array[Vector3i] = [
+	Vector3i(1, 0, 0), Vector3i(0, 0, 1), Vector3i(0, 1, 0),
+	Vector3i(1, 0, 1), Vector3i(1, 0, -1), Vector3i(1, 1, 0), Vector3i(1, -1, 0), Vector3i(0, 1, 1), Vector3i(0, 1, -1),
+]
 ## Grids with more points than this keep one hull (too slow to test in the game).
 const MAX_GRID_POINTS := 120000
 
@@ -59,7 +68,7 @@ static func split(grid: VoxelGrid, vertices: PackedVector3Array, offset: Vector3
 	var n := grid.point_count()
 	if n > MAX_GRID_POINTS or vertices.size() < 8:
 		return none
-	if not _might_have_gap(grid):
+	if not _might_have_gap(grid, Vector3i.ZERO, grid.size - Vector3i.ONE):
 		return none # A solid lump: almost always.
 	var work := _Work.new(grid)
 	var all := work.tighten(Vector3i.ZERO, grid.size - Vector3i.ONE)
@@ -78,7 +87,10 @@ static func split(grid: VoxelGrid, vertices: PackedVector3Array, offset: Vector3
 		var room := MAX_PARTS - leaves.size() - pending.size()
 		var pieces: Array[Array] = []
 		if room >= 2:
-			var gaps := work.find_gaps(region[0], region[1])
+			# The quick look again first: most pieces cut off are solid.
+			var gaps: Array[Array] = []
+			if _might_have_gap(grid, region[0], region[1]):
+				gaps = work.find_gaps(region[0], region[1])
 			if region.size() > 2:
 				gaps = _with_known(gaps, region[2])
 			if not gaps.is_empty():
@@ -119,59 +131,114 @@ static func _overlap(a: Array, b: Array) -> bool:
 	return a_lo.x <= b_hi.x and b_lo.x <= a_hi.x and a_lo.y <= b_hi.y and b_lo.y <= a_hi.y and a_lo.z <= b_hi.z and b_lo.z <= a_hi.z
 
 
-## The quick look first: the same test as _Work.find_gaps(), on every `stride`-th line only (a gap
-## worth parts is at least `stride` points across every way, so these lines go through it, and
-## each crosses it for at least that many points), adding up roughly how much is wrapped. False
-## when no gap there could be worth parts. On a fine grid it
-## reads about a third of the points, on a coarse one (a small grid) all of them three times.
-static func _might_have_gap(grid: VoxelGrid) -> bool:
+## The quick look first: the same test as _Work.find_gaps(), in region [lo, hi] (inclusive) on
+## every `stride`-th line only (a gap worth parts is at least `stride` points across every way, so
+## these lines go through it, and each crosses it for at least that many points), adding up
+## roughly how much is wrapped near each place: in blocks 2 `stride` across, read in windows of 2
+## blocks every way (any gap of the smallest size worth parts fits in one window). False when no
+## gap there could be worth parts: on a big rough rock, the dents all over it add up to as much as
+## a gap, but each window holds only a few. On a fine grid it reads about each point once (a ninth
+## of them along each of the nine ways), on a coarse one (a small grid) all of them nine times.
+static func _might_have_gap(grid: VoxelGrid, lo: Vector3i, hi: Vector3i) -> bool:
 	var spacing := grid.spacing
 	var stride := maxi(ceili(maxf(MIN_GAP_WIDTH, spacing * 2.0) / spacing - 0.001), 1)
-	var nx := grid.size.x
-	var ny := grid.size.y
-	var nz := grid.size.z
 	var d := grid.density
-	var most := 0
-	# Along x, z and y: the lines one `stride` apart across the other two ways.
-	for axis: int in [0, 2, 1]:
-		var b := 1 if axis == 0 else 0
-		var c := 2 if axis != 2 else 1
-		var step := 1 if axis == 0 else (nx * nz if axis == 1 else nx)
-		var length := grid.size[axis]
-		var wrapped := 0
-		for u in range(0, grid.size[b], stride):
-			for v in range(0, grid.size[c], stride):
-				var start := Vector3i.ZERO
+	var nx := grid.size.x
+	var sy := nx * grid.size.z
+	var block := stride * 2
+	var blocks := (hi - lo + Vector3i.ONE * block) / block
+	var near := PackedInt32Array()
+	near.resize(blocks.x * blocks.y * blocks.z)
+	# Each line stands for stride² of them (along a diagonal too: its lines are as many, and as
+	# long, as the points they cross). The smallest gap worth parts comes out at about its volume
+	# (every gap is crossed by at least one line through each stride² of its section); a dent in
+	# rough rock crossed by one line comes out at about half of it.
+	var least := ceili(MIN_GAP_VOLUME * 0.75 / (grid.cell_volume() * stride * stride))
+	for dir in LINES:
+		var lines := _lines(grid.size, lo, hi, dir, stride)
+		var any := false
+		for l in range(0, lines.size(), 3):
+			var base := lines[l]
+			var step := lines[l + 1]
+			var length := lines[l + 2]
+			# One pass: each run of empty points between two of matter is wrapped. Only runs at least
+			# `stride` long count: a gap worth parts is that wide, the dents of rough rock are not.
+			var last := -1
+			for t in length:
+				if d[base + t * step] > 0.0:
+					var run := t - last - 1
+					if last >= 0 and run >= stride:
+						# Counted in the block of the run's middle.
+						var i := base + (last + t) / 2 * step
+						var y := i / sy
+						var z := (i - y * sy) / nx
+						var x := i - y * sy - z * nx
+						near[((y - lo.y) / block * blocks.z + (z - lo.z) / block) * blocks.x + (x - lo.x) / block] += run
+						any = true
+					last = t
+		if not any:
+			continue
+		for by in blocks.y:
+			for bz in blocks.z:
+				for bx in blocks.x:
+					var sum := 0
+					for k in 8:
+						var u := bx + (k & 1)
+						var v := by + ((k >> 1) & 1)
+						var w := bz + ((k >> 2) & 1)
+						if u < blocks.x and v < blocks.y and w < blocks.z:
+							sum += near[(v * blocks.z + w) * blocks.x + u]
+					if sum >= least:
+						return true
+		near.fill(0)
+	return false
+
+
+## The lines through region [lo, hi] (inclusive) of a grid of `size` along `dir` (one of LINES),
+## every `every`-th of them across each way, as [first point's index, step between points, points]
+## triples. Along an axis, the lines are a lattice across the two other ways; along a diagonal in
+## the plane of axes a and b, they are numbered across the plane (k = a - b, or a + b) and along
+## the third axis.
+static func _lines(size: Vector3i, lo: Vector3i, hi: Vector3i, dir: Vector3i, every: int) -> PackedInt32Array:
+	var strides := Vector3i(1, size.x * size.z, size.x)
+	var step := dir.x * strides.x + dir.y * strides.y + dir.z * strides.z
+	var moving: Array[int] = []
+	var across: Array[int] = []
+	for i in 3:
+		if dir[i] != 0:
+			moving.append(i)
+		else:
+			across.append(i)
+	var out := PackedInt32Array()
+	var a := moving[0] # dir[a] is always 1.
+	var na := hi[a] - lo[a] + 1
+	if moving.size() == 1:
+		var b := across[0]
+		var c := across[1]
+		for u in range(lo[b], hi[b] + 1, every):
+			for v in range(lo[c], hi[c] + 1, every):
+				var start := lo
 				start[b] = u
 				start[c] = v
-				var base := grid.index(start.x, start.y, start.z)
-				var first := -1
-				for t in length:
-					if d[base + t * step] > 0.0:
-						first = t
-						break
-				if first < 0:
-					continue
-				var last := first
-				for t in range(length - 1, first, -1):
-					if d[base + t * step] > 0.0:
-						last = t
-						break
-				# Only runs of empty points at least `stride` long: a gap worth parts is that wide,
-				# the dents of rough rock are not.
-				var run := 0
-				for t in range(first + 1, last + 1):
-					if d[base + t * step] <= 0.0:
-						run += 1
-					else:
-						if run >= stride:
-							wrapped += run
-						run = 0
-		most = maxi(most, wrapped)
-	# Each line stands for stride² of them. The smallest gap worth parts comes out at about its
-	# volume (every gap is crossed by at least one line through each stride² of its section); a dent
-	# in rough rock crossed by one line comes out at about half of it.
-	return most * grid.cell_volume() * stride * stride >= MIN_GAP_VOLUME * 0.75
+				out.append_array([start.x * strides.x + start.y * strides.y + start.z * strides.z, step, na])
+		return out
+	var b := moving[1]
+	var c := across[0]
+	var nb := hi[b] - lo[b] + 1
+	var rising := dir[b] > 0
+	var k0 := -(nb - 1) if rising else 0
+	var k1 := na if rising else na + nb - 1
+	for v in range(lo[c], hi[c] + 1, every):
+		for k in range(k0, k1, every):
+			var a0 := maxi(0, k) if rising else maxi(0, k - (nb - 1))
+			var b0 := a0 - k if rising else k - a0
+			var length := mini(na - a0, nb - b0) if rising else mini(na - a0, b0 + 1)
+			var start := lo
+			start[a] += a0
+			start[b] += b0
+			start[c] = v
+			out.append_array([start.x * strides.x + start.y * strides.y + start.z * strides.z, step, length])
+	return out
 
 
 ## The hull of each part (see the class description). Parts with too few points for a hull are
@@ -400,69 +467,31 @@ class _Work:
 	func find_gaps(lo: Vector3i, hi: Vector3i) -> Array[Array]:
 		pass_id += 1
 		var found: Array[Array] = []
+		var least := maxi(ceili(MIN_GAP_VOLUME / grid.cell_volume()), 1)
+		var box := hi - lo + Vector3i.ONE
+		if box.x * box.y * box.z - matter_in(lo, hi) < least:
+			return found # Too little room left in the box for a gap worth parts (a solid slab).
 		var nx := grid.size.x
 		var nz := grid.size.z
 		var sy := nx * nz
 		var any := false
-		# Along x.
-		for y in range(lo.y, hi.y + 1):
-			for z in range(lo.z, hi.z + 1):
-				var row := (y * nz + z) * nx
-				var first := -1
-				for x in range(lo.x, hi.x + 1):
-					if solid[row + x] == 1:
-						first = x
-						break
-				if first < 0:
-					continue
-				for x in range(hi.x, first, -1):
-					if solid[row + x] == 1:
-						for k in range(first + 1, x):
-							if solid[row + k] == 0:
-								wrapped[row + k] = pass_id
-								any = true
-						break
-		# Along z.
-		for y in range(lo.y, hi.y + 1):
-			for x in range(lo.x, hi.x + 1):
-				var base := y * sy + x
-				var first := -1
-				for z in range(lo.z, hi.z + 1):
-					if solid[base + z * nx] == 1:
-						first = z
-						break
-				if first < 0:
-					continue
-				for z in range(hi.z, first, -1):
-					if solid[base + z * nx] == 1:
-						for k in range(first + 1, z):
-							var i := base + k * nx
-							if solid[i] == 0:
-								wrapped[i] = pass_id
-								any = true
-						break
-		# Along y.
-		for z in range(lo.z, hi.z + 1):
-			for x in range(lo.x, hi.x + 1):
-				var base := z * nx + x
-				var first := -1
-				for y in range(lo.y, hi.y + 1):
-					if solid[base + y * sy] == 1:
-						first = y
-						break
-				if first < 0:
-					continue
-				for y in range(hi.y, first, -1):
-					if solid[base + y * sy] == 1:
-						for k in range(first + 1, y):
-							var i := base + k * sy
-							if solid[i] == 0:
-								wrapped[i] = pass_id
-								any = true
-						break
+		for dir in LINES:
+			var lines := ConvexParts._lines(grid.size, lo, hi, dir, 1)
+			for l in range(0, lines.size(), 3):
+				var base := lines[l]
+				var step := lines[l + 1]
+				var length := lines[l + 2]
+				# One pass: the empty points between two of matter are wrapped.
+				var last := -1
+				for t in length:
+					if solid[base + t * step] == 1:
+						if t > last + 1 and last >= 0:
+							for m in range(last + 1, t):
+								wrapped[base + m * step] = pass_id
+							any = true
+						last = t
 		if not any:
 			return found
-		var least := maxi(ceili(MIN_GAP_VOLUME / grid.cell_volume()), 1)
 		var narrowest := maxf(MIN_GAP_WIDTH, grid.spacing * 2.0)
 		var steps := PackedInt32Array([1, -1, nx, -nx, sy, -sy])
 		for y in range(lo.y, hi.y + 1):

@@ -223,8 +223,9 @@ Arena (layout) ──fills──▶ VoxelGrid ◀──reads/writes── VoxelT
 - **Hollow rocks collide as convex parts.** A moving body can't collide as its triangle mesh
   (Jolt doesn't collide two meshes, and the terrain is one), so a rock is a convex hull, which
   closes over any hollow. When building a piece's mesh, `ConvexParts.split()` checks the piece's
-  grid along x, y and z for empty points with matter on both sides (inside the hull). Connected,
-  they form a gap. A gap counts if something could get into it, however big the rock: at least
+  grid along x, y and z, and along the diagonals across each pair of them, for empty points with
+  matter on both sides (inside the hull). Connected, they form a gap. The diagonals are what see
+  the inside corner of an L or a step, which no line along an axis crosses from matter to matter. A gap counts if something could get into it, however big the rock: at least
   0.3 m across every way, 0.05 m³, and filling a quarter of its box (not a thin crack). All the
   gaps of a region are cut around at once, in layers along one axis: the matter under them, the
   matter over them, rectangles filling the layer around their footprints, and in each gap's own
@@ -233,8 +234,11 @@ Arena (layout) ──fills──▶ VoxelGrid ◀──reads/writes── VoxelT
   where no two gaps share a column, then the one with the fewest parts. Gaps found in a region go
   with the pieces cut from it, since a gap at a piece's edge would not be found again there. Each
   part is checked again, up to 64 parts, past which the smallest gaps stay filled. The cistern is
-  5 parts. The platform cut free with ten pits dug in it, turned every way, is about 45, split in
-  about 13 ms (headless) of the 95 ms it takes to cut free. The result is kept in
+  5 parts, an L 3. The platform cut free with ten pits dug in it, turned every way, is about 55
+  (two inside corners of its outline among them), split in about 20 ms (headless) of the 240 ms it
+  takes to cut free. A quick look on every third line comes first, for the whole piece and again
+  for each part cut from it: it adds up the empty runs at least 0.3 m long near each place (in
+  windows 1.2 m across), and only where they could make a gap does the full test run. The result is kept in
   `TerrainPiece.parts`, and the rock gets one `CollisionShape3D` per part. A part's hull is made of
   the mesh vertices of the cells touching its matter (plus its box's corners where they are
   matter), so neighbouring parts overlap along their seam and none reaches across a gap. Almost

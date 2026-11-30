@@ -2154,6 +2154,38 @@ func _test_hollow_rocks() -> void:
 	var bowl := TerrainPiece.from_shape(func(p: Vector3) -> float:
 		return minf(0.8 - p.length(), p.length() - 0.55) if p.y < 0.2 else 0.2 - p.y, AABB(Vector3(-0.9, -0.9, -0.9), Vector3(1.8, 1.2, 1.8)), 0.1, TerrainMaterials.STONE)
 	_check("a bowl collides as several convex parts", bowl != null and bowl.parts.size() >= 3 and bowl.parts.size() <= ConvexParts.MAX_PARTS, "%d parts" % (bowl.parts.size() if bowl else 0))
+	# L-shaped rocks: along the grid's lines the inside corner has matter on one side only, but the
+	# hull fills it. Seen from above, from the side (a step), turned, and a block with a corner cut out.
+	var box_at := func(p: Vector3, c: Vector3, h: Vector3) -> float:
+		var q := h - (p - c).abs()
+		return minf(q.x, minf(q.y, q.z))
+	var ell := func(p: Vector3) -> float:
+		return maxf(box_at.call(p, Vector3(0, 0, -0.6), Vector3(1, 0.5, 0.4)), box_at.call(p, Vector3(-0.6, 0, 0), Vector3(0.4, 0.5, 1)))
+	var turned := Basis(Vector3.UP, deg_to_rad(30.0))
+	var shapes_l := [
+		["L", ell, Vector3(0.3, 0.0, 0.3)],
+		["step", func(p: Vector3) -> float: return ell.call(Vector3(p.x, p.z, p.y)), Vector3(0.3, 0.3, 0.0)],
+		["turned L", func(p: Vector3) -> float: return ell.call(turned.inverse() * p), turned * Vector3(0.3, 0.0, 0.3)],
+		["block without a corner", func(p: Vector3) -> float:
+			return minf(box_at.call(p, Vector3.ZERO, Vector3.ONE * 0.8), -box_at.call(p, Vector3.ONE * 0.4, Vector3.ONE * 0.4)), Vector3.ONE * 0.2],
+	]
+	var filled := PackedStringArray()
+	var l_space: PhysicsDirectSpaceState3D = world.get_world_3d().direct_space_state
+	for shape_l: Array in shapes_l:
+		var l_piece := TerrainPiece.from_shape(shape_l[1], AABB(-Vector3.ONE * 1.1, Vector3.ONE * 2.2), 0.1, TerrainMaterials.STONE)
+		var l_rock := Rock.new()
+		l_rock.build_from_piece(l_piece)
+		l_rock.freeze = true
+		l_rock.position = Vector3(30.0, 20.0, 30.0) + l_piece.center
+		world.spawn(l_rock, l_rock.kind)
+		await _frames(2)
+		var l_query := PhysicsPointQueryParameters3D.new()
+		l_query.collision_mask = PhysicsLayers.OBJECTS
+		l_query.position = Vector3(30.0, 20.0, 30.0) + shape_l[2]
+		if l_piece.parts.size() < 2 or not l_space.intersect_point(l_query, 1).is_empty():
+			filled.append("%s (%d parts)" % [shape_l[0], l_piece.parts.size()])
+		l_rock.queue_free()
+	_check("an L-shaped rock's inside corner is open in its collision shapes", filled.is_empty(), "filled: %s" % [filled])
 	var half := Arena.CISTERN_HALF
 	var wall_top := Vector3(Arena.CISTERN_CENTER.x - half + Arena.CISTERN_WALL * 0.5, Arena.CISTERN_TOP, Arena.CISTERN_CENTER.y)
 	var outcrop := terrain.find_outcrop(wall_top, Vector3.UP)

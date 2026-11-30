@@ -378,9 +378,9 @@ and the pond calming down again, what a disturbed pond and a flood cost, wading 
 camera kept above the water, a mass of water taken out and splashing back into a puddle, a chunk pulled
 out of the pond's bed bursting out with a splash, not a drop lost or made at any point, and the reset
 putting all the water back. And hollow rocks: solid lumps keeping one collision hull, a bowl and the
-cistern colliding as convex parts, a stone dropped into the cistern landing on its floor and someone
+cistern colliding as convex parts, the inside corner of an L-shaped rock left open, a stone dropped into the cistern landing on its floor and someone
 standing in it, and the platform cut free with pits dug in it keeping every pit open and the stone
-between them solid (232 checks):
+between them solid (239 checks):
 
 ```bash
 godot --headless --path . --script tests/smoke_test.gd
@@ -524,9 +524,8 @@ Earth and the rest:
 - Rocks collide as their convex hull (the shape wrapped tight around them), which is right for columns,
   walls, steps and boulders. A hollow rock (the cistern, a bowl, an arch, the platform lifted out with pits
   dug in it) collides as up to 64 convex parts instead, so things fall into its hollows and you can stand
-  in them, however big the rock. Gaps narrower than 0.3 m or holding less than 0.05 m³ are still filled
-  in. So is the inside of an L-shaped rock's corner, which no straight line along the grid crosses from
-  matter to matter. Past 64 parts (a rock riddled with dozens of holes), the smallest holes are filled.
+  in them, however big the rock, and the inside corner of an L-shaped rock or a step stays open. Gaps
+  narrower than 0.3 m or holding less than 0.05 m³ are still filled in. Past 64 parts (a rock riddled with dozens of holes), the smallest holes are filled.
   Where pits overlap into one odd-shaped hole, its collision may be a little smaller than the hole.
 - Aiming at a very big piece for the first time (the platform, at mastery 3 and 4) costs a hitch of a few
   dozen milliseconds while the game works out its shape and draws its outline; cutting it free, another.
