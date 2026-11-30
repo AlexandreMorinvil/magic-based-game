@@ -7,7 +7,8 @@ const TERRAIN_SHADER := preload("res://assets/shaders/terrain.gdshader")
 const STONE_SHADER := preload("res://assets/shaders/stone.gdshader")
 const HIGHLIGHT_SHADER := preload("res://assets/shaders/highlight.gdshader")
 const WATER_SHADER := preload("res://assets/shaders/water.gdshader")
-const WATER_BLOB_SHADER := preload("res://assets/shaders/water_blob.gdshader")
+const WATER_DROPS_SHADER := preload("res://assets/shaders/water_drops.gdshader")
+const LIQUID_BODY_SHADER := preload("res://assets/shaders/liquid_body.gdshader")
 const HELD_WATER_SHADER := preload("res://assets/shaders/held_water.gdshader")
 
 static var _cache := {}
@@ -34,34 +35,32 @@ static func water() -> ShaderMaterial:
 	return _cache[&"water"]
 
 
-## A mass of water out of its pond (WaterBlob): a wobbling ball of the same water.
-static func water_blob() -> ShaderMaterial:
-	if not _cache.has(&"water_blob"):
-		var material := ShaderMaterial.new()
-		material.shader = WATER_BLOB_SHADER
-		_cache[&"water_blob"] = material
-	return _cache[&"water_blob"]
+## The smooth surface of a body of water in the air (LiquidBody). Not shared: each body sets its own
+## parcels.
+static func liquid_surface() -> ShaderMaterial:
+	var material := ShaderMaterial.new()
+	material.shader = LIQUID_BODY_SHADER
+	return material
 
 
-## Water running out of a rock's hollow, drawn as one stream (WaterStream): the same water, with
-## finer ripples (its mesh is in metres, not a unit sphere).
-static func water_stream() -> ShaderMaterial:
-	if not _cache.has(&"water_stream"):
+## The parcels of a body of water in the air (LiquidBody), one sphere each, overlapping: the same
+## water, rippling a little (each sphere is a unit sphere scaled to its size).
+static func liquid_parcels() -> ShaderMaterial:
+	if not _cache.has(&"liquid_parcels"):
 		var material := ShaderMaterial.new()
-		material.shader = WATER_BLOB_SHADER
-		material.set_shader_parameter(&"deform", false)
-		material.set_shader_parameter(&"wobble", 0.012)
-		material.set_shader_parameter(&"wobble_frequency", 3.0)
-		_cache[&"water_stream"] = material
-	return _cache[&"water_stream"]
+		material.shader = WATER_DROPS_SHADER
+		material.set_shader_parameter(&"wobble", 0.04)
+		# Many small spheres: each catching the sky at its rim would read as white beads.
+		material.set_shader_parameter(&"reflection", 0.4)
+		_cache[&"liquid_parcels"] = material
+	return _cache[&"liquid_parcels"]
 
 
 ## Drops of water in the air (WaterDrops): the same water, still, catching the sky a little more.
 static func water_drops() -> ShaderMaterial:
 	if not _cache.has(&"water_drops"):
 		var material := ShaderMaterial.new()
-		material.shader = WATER_BLOB_SHADER
-		material.set_shader_parameter(&"deform", false)
+		material.shader = WATER_DROPS_SHADER
 		material.set_shader_parameter(&"wobble", 0.0)
 		material.set_shader_parameter(&"reflection", 0.95)
 		_cache[&"water_drops"] = material

@@ -19,9 +19,10 @@ extends SceneTree
 ## and overlapping, keeping every pit open and its stone solid), and denting the ground (a crater with a rim that
 ## keeps the ground's matter, less in stone, a blast), and the water (ponds at rest costing
 ## nothing, water pouring into a trench dug from the pond and out of the cistern down its channel,
-## rocks splashing in, sinking slowly and pushing the water aside, wading and swimming, a mass of
-## water taken out and splashing back, the cistern lifted with its water in it and pouring it out
-## when tipped, earth pulled out of the pond's bed, and every drop kept).
+## rocks splashing in, sinking slowly and pushing the water aside, wading and swimming, a body of
+## water taken out and landing back, held, thrown, breaking up, merging, within its parcel budget and
+## hitting the dummy, the cistern lifted with its water in it and pouring it out when tipped, earth
+## pulled out of the pond's bed, and every drop kept).
 ## Prints one PASS/FAIL line per check.
 ##
 ## Run from the project folder (exit code 0 = all checks passed):
@@ -87,7 +88,7 @@ func _run() -> void:
 		_test_crushing, _test_crushing_rocks,
 		_test_rock_breaking, _test_craters, _test_snapping, _test_limits_and_reset,
 		_test_water_at_rest, _test_water_digging, _test_water_cistern, _test_water_bodies,
-		_test_wading_and_swimming, _test_water_blob, _test_water_liquid, _test_water_carried, _test_hollow_rocks, _test_dented_rock_closed, _test_dent_never_goes_through, _test_pitted_platform, _test_water_bed_extraction, _test_water_reset,
+		_test_wading_and_swimming, _test_water_taken, _test_liquid_body, _test_water_carried, _test_hollow_rocks, _test_dented_rock_closed, _test_dent_never_goes_through, _test_pitted_platform, _test_water_bed_extraction, _test_water_reset,
 		_test_hud_and_pause,
 	]
 	for test in tests:
@@ -2221,86 +2222,120 @@ func _test_wading_and_swimming() -> void:
 	await _teleport(home, 0.0)
 
 
-## Water taken out of the pond is a mass of water carrying it; it splashes where it lands and leaves
-## a puddle there, and all the water is still accounted for at every moment.
-func _test_water_blob() -> void:
+## Water taken out of the pond is a body of water carrying it (LiquidBody); it lands where it falls
+## and leaves a puddle there, and all the water is still accounted for at every moment.
+func _test_water_taken() -> void:
 	main.world.reset_arena()
 	await _frames(5)
 	var water: WaterField = main.world.water
 	var before: float = main.world.total_water_volume()
 	var taken := water.take(_pond_point(0.0), 0.8, 0.3)
-	var blob := WaterBlob.create(taken)
-	main.world.spawn(blob, blob.kind)
 	var land := Vector3(-8.0, 0.0, 21.0)
-	blob.global_position = land + Vector3.UP * 2.5
+	var body: LiquidBody = main.world.liquids.spawn(taken, land + Vector3.UP * 2.5)
 	var carried := absf(main.world.total_water_volume() - before) < 1e-6
-	_check("water taken out of the pond becomes a mass of water carrying it", absf(taken - 0.3) < 0.005 and carried and is_equal_approx(blob.mass, taken * WaterField.DENSITY) and blob.can_be_grabbed_by(player), "took %.3f m³, %.1f kg" % [taken, blob.mass])
+	_check("water taken out of the pond becomes a body of water carrying it", absf(taken - 0.3) < 0.005 and carried and absf(body.get_mass() - taken * WaterField.DENSITY) < 1e-6 and body.can_be_grabbed_by(player) and body.get_parcel_count() >= LiquidBody.MIN_PARCELS, "took %.3f m³, %.1f kg, %d parcels" % [taken, body.get_mass(), body.get_parcel_count()])
 	await _frames(90)
-	var gone := not is_instance_valid(blob) or blob.is_splashed()
-	_check("thrown down, it splashes where it lands and leaves a puddle", gone and water.depth_at(land) > 0.004, "splashed %s, puddle %.4f m" % [gone, water.depth_at(land)])
+	var gone: bool = main.world.liquids.body_count() == 0
+	_check("let fall, it lands where it falls and leaves a puddle", gone and water.depth_at(land) > 0.004, "landed %s, puddle %.4f m" % [gone, water.depth_at(land)])
 	_check("no water is lost or made on the way", absf(main.world.total_water_volume() - before) < 1e-6 and absf(water.measure_volume() - before) < 1e-6, "%.6f -> %.6f m³" % [before, water.measure_volume()])
 
 
-## A mass of water behaves like a liquid: it never spins, flying fast it draws out a tail and sheds
-## drops, held up it sags a little and drips, swung hard it stretches and wobbles back past round.
-## The drops carry their water down to the ground: none is lost.
-func _test_water_liquid() -> void:
+## A body of water is a cloud of parcels held together like a liquid (LiquidBody). Held up, it stays
+## together where it is held; thrown, it draws out and breaks up before it lands; two bodies flying
+## into each other merge; past the parcel budget, nearest parcels join; thrown at the dummy, it hits
+## it. Every parcel gives its water back where it lands, not a drop is lost or made at any moment,
+## and the arena's reset puts it all back.
+func _test_liquid_body() -> void:
 	main.world.reset_arena()
 	await _frames(5)
 	var world: World = main.world
 	var water: WaterField = world.water
 	var before := world.total_water_volume()
-	# Thrown fast, with a spin.
-	var thrown := WaterBlob.create(water.take(_pond_point(0.0), 0.8, 0.2))
-	world.spawn(thrown, thrown.kind)
-	thrown.global_position = Vector3(-6.0, 3.0, 15.0)
-	thrown.linear_velocity = Vector3(16.0, 4.0, 0.0)
-	thrown.angular_velocity = Vector3(5.0, 3.0, 0.0)
-	thrown.reset_physics_interpolation()
-	var most_drops := 0
-	var trail := 0.0
-	var turned := false
-	var kept := true
-	for i in 120:
+	var worst := 0.0
+	var landings := [0]
+	var listener := func(_at: Vector3, _volume: float) -> void:
+		landings[0] += 1
+	world.liquids.landed.connect(listener)
+	# Held up, then thrown.
+	var spot := Vector3(-6.0, 2.5, 12.0)
+	await _teleport(Vector3(-3.0, 0.0, 18.0), 0.0)
+	var body := world.liquids.spawn(water.take(_pond_point(0.0), 0.8, 0.3), spot)
+	body.grab(player)
+	for i in 60:
+		body.set_hold_target(spot, Vector3.ZERO, body.get_mass() * 60.0)
 		await physics_frame
-		most_drops = maxi(most_drops, world.drops.count())
-		kept = kept and absf(world.total_water_volume() - before) < 1e-5
-		if is_instance_valid(thrown) and not thrown.is_splashed():
-			trail = maxf(trail, thrown.get_trail())
-			turned = turned or not thrown.global_basis.is_equal_approx(Basis.IDENTITY)
-	_check("thrown fast, a mass of water draws out a tail and sheds drops, without spinning", trail > 0.3 and most_drops >= 3 and not turned, "tail %.2f radii, %d drops at most, turned %s" % [trail, most_drops, turned])
-	_check("the drops land and no water is lost or made", world.drops.count() == 0 and kept and absf(water.measure_volume() - before) < 1e-5, "%d drops left, %.6f -> %.6f m³" % [world.drops.count(), before, water.measure_volume()])
-	# Held up by magic.
-	var held := WaterBlob.create(water.take(_pond_point(0.0), 0.8, 0.2))
-	world.spawn(held, held.kind)
-	var spot := Vector3(-6.0, 3.0, 15.0)
-	held.global_position = spot
-	held.reset_physics_interpolation()
-	held.grab(player)
-	var force := held.mass * 80.0
-	var dripped := false
-	for i in 90:
-		held.set_hold_target(spot, Vector3.ZERO, force, Vector3.ZERO)
-		await physics_frame
-		dripped = dripped or world.drops.count() > 0
-	var sag := held.get_stretch()
-	_check("held up, it sags a little and drips", sag > 0.03 and sag < 0.15 and dripped, "%.3f longer, dripped %s" % [sag, dripped])
-	# Swung hard to one side and back, then held still: it stretches, sways back rounder than it
-	# hangs, and settles into its sag again.
+		worst = maxf(worst, absf(world.total_water_volume() - before))
+	var held_size := body.get_bounds().size.length()
+	var held_off := body.get_center().distance_to(spot)
+	_check("held up, a body of water stays together where it is held", world.liquids.body_count() == 1 and landings[0] == 0 and held_size < 1.8 and held_off < 0.15, "%d parcels, %.2f m across, %.2f m off" % [body.get_parcel_count(), held_size, held_off])
+	await _shot("31_liquid_held.png")
+	landings[0] = 0
+	body.release(Vector3(10.0, 5.0, 0.0))
 	var longest := 0.0
-	var roundest := INF
-	for i in 120:
-		var target := spot + Vector3.RIGHT * (3.0 if i < 15 else 0.0)
-		held.set_hold_target(target, Vector3.ZERO, force, Vector3.ZERO)
+	var pieces := 1
+	for i in 150:
 		await physics_frame
-		longest = maxf(longest, held.get_stretch())
-		if i >= 40:
-			roundest = minf(roundest, held.get_stretch())
-	var settled := held.get_stretch()
-	_check("swung hard, it stretches, sways back and settles", longest > 0.25 and roundest < sag * 0.7 and absf(settled - sag) < 0.03, "longest %.3f, roundest %.3f, settled %.3f (hangs at %.3f)" % [longest, roundest, settled, sag])
-	held.release(Vector3.ZERO, 0.5)
+		worst = maxf(worst, absf(world.total_water_volume() - before))
+		if landings[0] == 0:
+			pieces = maxi(pieces, world.liquids.body_count() + world.drops.count())
+			for piece in world.liquids.get_bodies():
+				longest = maxf(longest, piece.get_bounds().size.length())
+		if i == 12:
+			await _shot("32_liquid_thrown.png")
+		elif i == 30:
+			await _shot("33_liquid_split.png")
+	_check("thrown, it draws out and breaks up before it lands", longest > held_size * 1.4 and pieces >= 2, "%.2f m long at most (%.2f m held), %d pieces before the first landing" % [longest, held_size, pieces])
+	_check("every parcel lands and gives its water back", world.liquids.body_count() == 0 and world.drops.count() == 0 and landings[0] > 5 and worst < 1e-5 and absf(water.measure_volume() - before) < 1e-5, "%d landings, %.7f m³ off at worst, %.6f -> %.6f m³" % [landings[0], worst, before, water.measure_volume()])
+	# Two bodies flying into each other.
+	landings[0] = 0
+	world.liquids.spawn(water.take(_pond_point(0.0), 0.8, 0.1), Vector3(-8.0, 3.5, 12.0), Vector3(5.0, 2.0, 0.0))
+	world.liquids.spawn(water.take(_pond_point(0.0), 0.8, 0.1), Vector3(-4.0, 3.5, 12.0), Vector3(-5.0, 2.0, 0.0))
+	var merged := false
+	for i in 40:
+		await physics_frame
+		worst = maxf(worst, absf(world.total_water_volume() - before))
+		merged = merged or (world.liquids.body_count() == 1 and landings[0] == 0)
+	_check("two bodies flying into each other merge", merged, "%d bodies, %d landings" % [world.liquids.body_count(), landings[0]])
+	await _frames(90)
+	# More water in the air than the parcel budget: thrown high, ten bodies of 32 parcels.
+	var made := 0
+	for k in 10:
+		var high := Vector3(-14.0 + (k % 5) * 3.0, 6.0 + (k / 5) * 3.0, 10.0)
+		made += world.liquids.spawn(water.take(_pond_point(-3.0 + k * 0.6), 1.0, 0.4), high, Vector3(0.0, 7.0, 0.0)).get_parcel_count()
+	var most := 0
+	var cost := 0.0
+	var costed := 0
+	for i in 60:
+		await physics_frame
+		worst = maxf(worst, absf(world.total_water_volume() - before))
+		if i >= 15:
+			most = maxi(most, world.liquids.parcel_count())
+		if i >= 15 and i < 50 and world.liquids.parcel_count() > Liquids.MAX_TOTAL_PARCELS * 0.8:
+			cost += world.liquids.last_step_ms
+			costed += 1
+	var average := cost / maxi(costed, 1)
+	_check("past the parcel budget, the nearest parcels join", made > Liquids.MAX_TOTAL_PARCELS and most <= Liquids.MAX_TOTAL_PARCELS and worst < 1e-5, "%d parcels made, %d at most after, %.7f m³ off at worst" % [made, most, worst])
+	_check("a full budget of water in the air costs little (about 0.5 to 0.65 ms in a window)", costed > 10 and average < 1.5, "%.2f ms per physics frame over %d frames" % [average, costed])
+	await _shot("34_liquid_budget.png")
 	await _frames(150)
-	_check("let go, it all comes back to the ground", world.drops.count() == 0 and world.count_objects(&"water") == 0 and absf(water.measure_volume() - before) < 1e-5 and absf(world.total_water_volume() - before) < 1e-5, "%d drops, %d masses, %.6f -> %.6f m³" % [world.drops.count(), world.count_objects(&"water"), before, water.measure_volume()])
+	# Thrown at the dummy.
+	await _frames(1)
+	var health := dummy.health
+	var target := dummy.get_center()
+	var from := target + Vector3(-4.0, 0.6, 0.0)
+	world.liquids.spawn(water.take(_pond_point(0.0), 0.8, 0.3), from, Vector3(14.0, 1.5, 0.0))
+	await _frames(60)
+	_check("thrown at the dummy, it hits it", dummy.health < health - 0.5, "health %.1f -> %.1f" % [health, dummy.health])
+	await _frames(90)
+	_check("then all the water is back on the ground", world.liquids.body_count() == 0 and world.drops.count() == 0 and worst < 1e-5 and absf(water.measure_volume() - before) < 1e-5, "%.6f -> %.6f m³" % [before, water.measure_volume()])
+	# The arena's reset with water in the air.
+	world.liquids.spawn(water.take(_pond_point(0.0), 0.8, 0.3), Vector3(-6.0, 6.0, 12.0), Vector3(0.0, 4.0, 0.0))
+	await _frames(10)
+	world.reset_arena()
+	await _frames(3)
+	_check("the reset puts back the water that was in the air", world.liquids.body_count() == 0 and absf(world.total_water_volume() - before) < 1e-5 and absf(water.measure_volume() - before) < 1e-5, "%.6f -> %.6f m³" % [before, world.total_water_volume()])
+	world.liquids.landed.disconnect(listener)
+	await _teleport(home, 0.0)
 
 
 ## The stone cistern cut free takes its water with it. Lifted level, the water stays in it; tipped
@@ -2345,7 +2380,7 @@ func _test_water_carried() -> void:
 	await _frames(30)
 	var surface := tank.water_pocket.surface_height()
 	var left := water.depth_at(_cistern_point())
-	_check("lifted, the water goes up in it and none is left behind or spilt", absf(tank.get_held_water() - held) < 1e-4 and world.count_objects(&"water") == 0 and absf(surface - (Arena.CISTERN_LEVEL + 3.0)) < 0.12 and left < 0.02, "holds %.3f m³, surface at %.2f m, %.3f m left on the ground" % [tank.get_held_water(), surface, left])
+	_check("lifted, the water goes up in it and none is left behind or spilt", absf(tank.get_held_water() - held) < 1e-4 and world.liquids.parcel_count() == 0 and absf(surface - (Arena.CISTERN_LEVEL + 3.0)) < 0.12 and left < 0.02, "holds %.3f m³, surface at %.2f m, %.3f m left on the ground" % [tank.get_held_water(), surface, left])
 	_check("the water it holds adds to its weight", absf(tank.mass - (matter + held * WaterField.DENSITY)) < 1.0, "%.0f kg of stone, %.0f kg in all" % [matter, tank.mass])
 	await _teleport(Vector3(Arena.CISTERN_CENTER.x + 6.0, 0.0, Arena.CISTERN_CENTER.y + 5.0), atan2(-6.0, -5.0) + PI)
 	await _shot("29_cistern_lifted.png")
@@ -2355,27 +2390,35 @@ func _test_water_carried() -> void:
 		tank.global_transform = Transform3D(Basis(Vector3.BACK, deg_to_rad(6.0) * float(i + 1) / 30.0), middle)
 		await physics_frame
 	await _frames(20)
-	_check("tipped a little, it still holds all its water", absf(tank.get_held_water() - held) < 1e-4 and world.count_objects(&"water") == 0, "holds %.3f m³" % tank.get_held_water())
-	var blobs := 0
-	var joined := 0
+	_check("tipped a little, it still holds all its water", absf(tank.get_held_water() - held) < 1e-4 and world.liquids.parcel_count() == 0, "holds %.3f m³" % tank.get_held_water())
+	var parcels := 0
+	var landed := PackedFloat32Array()
+	var listener := func(_at: Vector3, volume: float) -> void:
+		landed.append(volume)
+	world.liquids.landed.connect(listener)
 	for i in 40:
 		tank.global_transform = Transform3D(Basis(Vector3.BACK, deg_to_rad(6.0 + 29.0 * float(i + 1) / 40.0)), middle)
 		await physics_frame
-		blobs = maxi(blobs, world.count_objects(&"water"))
-		for child in world.get_children():
-			if child is WaterStream:
-				joined = maxi(joined, (child as WaterStream).joined_count())
+		parcels = maxi(parcels, world.liquids.parcel_count())
+		if i == 30:
+			await _shot("30_cistern_pour_starts.png")
 	await _frames(10)
-	await _shot("30_cistern_pouring.png")
-	var tipped := tank.get_held_water()
 	var pour := Vector3.INF
-	for child in world.spawned.get_children():
-		if child is WaterBlob and not (child as WaterBlob).is_splashed():
-			pour = (child as WaterBlob).global_position
+	for body in world.liquids.get_bodies():
+		if body.poured_from == tank and body.get_parcel_count() > 0:
+			pour = body.get_parcel_position(0)
 			break
+	await _shot("30_cistern_pour_falls.png")
+	var tipped := tank.get_held_water()
 	# Turned about the z axis by a positive angle, its -x side goes down: it pours out there.
-	_check("tipped past its rim, the water pours out over its low side", tipped < held * 0.8 and tipped > held * 0.2 and blobs > 0 and pour.x < middle.x - 1.0, "holds %.3f of %.3f m³, %d masses of water, pouring from %s" % [tipped, held, blobs, pour])
-	_check("the water pouring out is drawn as one stream from the rim", joined >= 2, "%d masses joined at most" % joined)
+	_check("tipped past its rim, the water pours out over its low side", tipped < held * 0.8 and tipped > held * 0.2 and parcels > 0 and pour.x < middle.x - 1.0, "holds %.3f of %.3f m³, %d parcels in the air at most, pouring from %s" % [tipped, held, parcels, pour])
+	await _frames(60)
+	world.liquids.landed.disconnect(listener)
+	var poured := held - tipped
+	var largest := 0.0
+	for volume in landed:
+		largest = maxf(largest, volume)
+	_check("the pour lands as a continuous series of small splashes", landed.size() >= 30 and largest < poured * 0.05, "%d landings, the largest %.3f m³ of %.3f m³ poured" % [landed.size(), largest, poured])
 	_check("no water is lost pouring out", absf(world.total_water_volume() - total) < 1e-4, "%.6f -> %.6f m³" % [total, world.total_water_volume()])
 	for i in 30:
 		tank.global_transform = Transform3D(Basis(Vector3.BACK, deg_to_rad(35.0 + 145.0 * float(i + 1) / 30.0)), middle)
@@ -2387,10 +2430,7 @@ func _test_water_carried() -> void:
 		tank.global_transform = Transform3D(Basis(Vector3.BACK, PI * (1.0 - float(i + 1) / 30.0)), middle)
 		await physics_frame
 	await _frames(60)
-	var blob := WaterBlob.create(water.take(_pond_point(0.0), 0.8, 0.4))
-	world.spawn(blob, blob.kind)
-	blob.global_position = middle + Vector3.UP * 2.5
-	blob.reset_physics_interpolation()
+	world.liquids.spawn(water.take(_pond_point(0.0), 0.8, 0.4), middle + Vector3.UP * 2.5)
 	await _frames(60)
 	_check("water poured into it stays there", absf(tank.get_held_water() - 0.4) < 1e-4, "holds %.4f m³" % tank.get_held_water())
 	_check("still no water lost", absf(world.total_water_volume() - total) < 1e-4, "%.6f -> %.6f m³" % [total, world.total_water_volume()])

@@ -272,7 +272,7 @@ only moved.
 VoxelTerrain ──changed(box)──▶ WaterField ◀── bodies (World): rocks, characters ──▶ splashed ─▶ World ─▶ Vfx / Sfx
  (ground under the water)      depth per column (1/3 m)                                    effect "water_splash"
                                flow per pipe, tiles that sleep ──stepped(tiles)──▶ WaterSurface (texture, tiles)
-                               take() ─▶ WaterBlob (a PhysicalObject carrying a volume) ─splash─▶ add()
+                               take() ─▶ LiquidBody (parcels; Liquids) ─each parcel lands─▶ add()
 ```
 
 - **`WaterField`** is a height field over the arena: one column per terrain grid column, each with
@@ -306,24 +306,48 @@ VoxelTerrain ──changed(box)──▶ WaterField ◀── bodies (World): ro
   reality). A character wades (slower the deeper it is) and swims with its head out where it is
   too deep to stand (the motor's `NORMAL` mode; no dashing or climbing while swimming); `CameraRig` stays above the surface.
 - **Ready to be bent.** `take()` removes water from the columns around a point (a dip that refills,
-  waves); a `WaterBlob` carries it: a `PhysicalObject` that any magic can hold, move and throw, weighing
-  what its water weighs. When it touches something while free, or falls back into water, it splashes:
-  `add()` pours its volume onto the ground where it landed, where it runs into a pond, down a slope or
-  stays as a puddle. `World` caps blobs like other objects but splashes the oldest instead of removing
-  it, and `World.total_water_volume()` (the field plus every blob, the drops in the air and the
+  waves); a body of water in the air (`LiquidBody`, below) carries it, weighing what its water
+  weighs, and gives it back with `add()` where each of its parcels lands: into a pond, down a slope
+  or as a puddle. `World.total_water_volume()` (the field, the bodies and drops in the air and the
   water held in rocks) never changes. `intersect_ray()` finds where an aim meets the water's
   surface, for water magic to target it.
-- **Behaving like a liquid in the air.** A blob never spins (its rotation is locked). Its shape
-  follows the pull it feels (gravity less its own acceleration, a share of it while held): a damped
-  spring draws it out along that pull and back, overshooting, so it sags held up, stretches when
-  swung, wobbles and rounds up in free fall. Flying fast it grows a tail, and shakes ripple it harder
-  (`water_blob.gdshader`, driven by instance uniforms). It sheds drops off its tail at speed and off
-  its ends when stretched too far, and drips while held. `WaterDrops` (one node under `World`) carries
-  those drops as points, not bodies: each falls, one ray per frame finds where it lands (a blob takes
-  it back, a rock's hollow catches it, otherwise `add()`), and one MultiMesh draws them all as
-  streaks. Water pouring out of a rock's hollow is drawn by a `WaterStream`: a tube from the lip
-  through the poured blobs, thinner where it falls faster, narrowing between blobs that draw apart
-  and breaking past a gap. It only draws them; each blob still falls and splashes on its own.
+- **Bodies of water in the air (`LiquidBody`).** Water in the air is a small cloud of parcels: 4 to
+  32 points, each carrying a share of the water, held together like a liquid (a stripped-down
+  position-based fluid, GDScript only). Each pair of parcels near each other is pushed apart closer
+  than a rest distance (pressure, never faster than 1.5 m/s, so a heap oozes apart rather than
+  bursting), pulled together beyond it (cohesion, strongest halfway to a break distance and weaker
+  past that, so the most stretched link gives way first: a neck), and their velocities are evened
+  out a little (viscosity). The air slows the parcels it reaches, those with few neighbours, so fast
+  water loses its outside first. Every few frames a body splits into the groups of parcels still
+  linked: a group becomes its own body, a lone small parcel a drop. Each parcel lands on its own: it
+  samples the terrain's grid (with a clearance, so it samples again only once it may have reached
+  matter), checks the water under it, and casts one ray per frame only while a box query finds a
+  rock or character near its body. Landing, its water goes to a rock's hollow
+  (`WaterPocket.catch_water()`) or `add()`, so a pour lands as a stream of small splashes. Parcels
+  flying into a character hit it from the momentum of the parcels reaching it (`Hit`, as
+  `PhysicalObject` does). A body is held through its own small API (`grab()`, `set_hold_target()`,
+  `release()`, which throws its front a little faster than its back so it draws out). A new body's
+  parcels are close-packed (every neighbour at the rest distance), so it starts round and at rest.
+  `Liquids` (one node under `World`, `world.liquids`) owns the bodies: it steps them, merges those
+  whose parcels touch, keeps all parcels within a budget (256: past it, the nearest parcels join),
+  and does the landing (`deposit()`) and the effects. A rock's hollow pours into one body per pour
+  (`feed()`): every 1/30 s a parcel leaves from each of up to four points along the low edge of its
+  rim (fewer for a trickle), so a strong pour falls as a sheet. Cost: at a full budget about 0.5 to
+  0.65 ms per physics frame in a window, most of it the pairs (worked out every other frame, the
+  bodies taking turns).
+- **One smooth surface.** Each body is drawn as one surface (`liquid_body.gdshader`): a box around
+  it whose pixels each follow their line of sight in (sphere tracing) through a smooth minimum of its
+  parcels (metaballs), passed as a uniform array of up to 32. Parcels at their rest distance read as
+  one surface, a stretched link as a thin neck, bodies touching flow into one; a fast parcel is a
+  capsule along its motion (a pour's parcels, 1/30 s apart, meet). Each pixel first picks the few
+  parcels its line of sight passes near and marches only through those (at most 28 steps); normals
+  come from the surface's slope; the light is computed where the surface is (`LIGHT_VERTEX`), not on
+  the box. No screen or depth texture is read and `DEPTH` is not written: something inside a body's
+  box in front of the water can be drawn over by it. A body small on screen is drawn as one sphere
+  per parcel (a MultiMesh), as are drops (`WaterDrops`, `water_drops.gdshader`): points that each
+  fall with one ray per frame. GPU cost measured on an RTX 4080 laptop: about 0.4 to 0.6 ms more for
+  a body filling the screen, 0.2 to 0.3 ms for eight bodies in view; a weaker GPU on the web will
+  take several times that.
 - **Drawn on the GPU.** `WaterSurface` keeps one texture of the whole field (surface height, ground
   height, speed of the water) and updates it from the tiles that changed; the tiles with water are
   flat grids of vertices that the water shader lifts to their surface, blending between two textures
@@ -422,7 +446,8 @@ any magic ──Impact / blast()──┘          │
 What lets abilities, objects and, later, different kinds of magic interact without pairwise rules:
 
 - **`PhysicalObject`** (a `RigidBody3D`): anything magic can hold, move and throw. Rocks (chunks
-  pulled out of the terrain and pieces that broke off it) and masses of water (`WaterBlob`) now; ice
+  pulled out of the terrain and pieces that broke off it) now (bodies of water in the air are
+  `LiquidBody`, with their own small holding API); ice
   and debris later. In water, a free one is held up by the water it displaces and slowed down.
   - *Holding:* the holder gives it a target point and it pushes itself there with a **limited
     force**, so heavy objects follow more slowly. Anyone can grab a free object, which is how a
@@ -475,9 +500,9 @@ What lets abilities, objects and, later, different kinds of magic interact witho
 - **`Surface`** tags what static bodies are made of: the terrain's chunk bodies are extractable
   earth (the exact material at a point comes from the terrain).
 - **`World`** owns the arena and its terrain, the characters and everything created during play.
-  It spawns objects with **per-kind limits** (20 rocks, 30 fragments, 12 masses of water). Beyond a
-  limit, the oldest rock lying still settles back into the ground, the oldest mass of water splashes
-  back into the water; failing that, the oldest object nobody holds dissolves. It turns pieces that break off the terrain into rocks, runs the arena reset and the
+  It spawns objects with **per-kind limits** (20 rocks, 30 fragments; water in the air is kept to a
+  budget of parcels by `Liquids` instead). Beyond a limit, the oldest rock lying still settles back
+  into the ground; failing that, the oldest object nobody holds dissolves. It turns pieces that break off the terrain into rocks, runs the arena reset and the
   presentation event channel.
 
 ## Rules followed

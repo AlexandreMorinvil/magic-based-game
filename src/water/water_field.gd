@@ -28,8 +28,8 @@ extends Node3D
 ## Limits of the model: one water surface per column (no water under water, no water held up in
 ## a tunnel's ceiling), and a waterfall is a steep slope of water rather than a falling sheet.
 ##
-## Water taken out of it (by water magic, later) becomes a WaterBlob that carries its volume and
-## gives it back when it splashes down: see take() and add(). Water lying in a hollow of matter
+## Water taken out of it (by water magic, later) becomes a body of water in the air (LiquidBody)
+## that carries its volume and gives it back where each of its parcels lands: see take() and add(). Water lying in a hollow of matter
 ## that is lifted out of the terrain (a stone tank cut free) goes with it, held in the rock (see
 ## WaterPocket, take_resting_on()). Presentation (WaterSurface, Vfx)
 ## reads the field and its signals; it never changes it.
@@ -1069,7 +1069,7 @@ func _update_bodies(dt: float) -> void:
 	var present: Dictionary[int, bool] = {}
 	for child in _world.spawned.get_children():
 		var object := child as PhysicalObject
-		if object == null or object is WaterBlob or object.is_dissolving() or object.is_queued_for_deletion():
+		if object == null or object.is_dissolving() or object.is_queued_for_deletion():
 			continue
 		var id := object.get_instance_id()
 		if object.sleeping and _body_room.has(id):

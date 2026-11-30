@@ -1,15 +1,14 @@
 class_name WaterDrops
 extends MultiMeshInstance3D
-## Drops of water in the air: what a mass of water (WaterBlob) sheds as it flies fast or is shaken,
-## and drips while magic holds it up. Each drop carries its water and falls until it lands: into
+## Drops of water in the air: the lone small parcels a body of water (LiquidBody) breaks into. Each drop carries its water and falls until it lands: into
 ## the water lying on the terrain (a tiny ripple), on the ground (a little more puddle), into a
-## hollow of a rock, or onto a mass of water, which takes it back. Its water is never lost: World
+## hollow of a rock (not back into the one it ran out of). Its water is never lost: World
 ## counts the water in drops (total_water_volume()), and a reset discards them with the rest.
 ##
 ## Drops are points, not physical bodies, so hundreds cost little: each physics frame a drop
 ## falls, and one ray from where it was to where it is finds what it hit. They are drawn all at
 ## once (one MultiMesh), each stretched along its motion, so a fast drop reads as a streak.
-## World makes one (World.drops); a mass of water sheds into it with emit().
+## World makes one (World.drops); a body of water lets drops go into it with emit().
 
 ## Most drops in the air at once: past it, emit() refuses (the water stays where it was).
 const MAX_DROPS := 160
@@ -17,7 +16,7 @@ const MAX_DROPS := 160
 ## air slows it (1/s).
 const GRAVITY_SCALE := 1.4
 const AIR_DRAG := 0.15
-## For this long (s) after it leaves a mass of water, a drop goes through that mass.
+## For this long (s) after it leaves its source (a body of water, a rock), a drop goes through it.
 const SOURCE_CLEAR := 0.15
 ## Drawn as long as its size plus the way it travels in STREAK_TIME (s): at most MAX_STREAK times
 ## as long as wide.
@@ -32,7 +31,8 @@ var _velocities := PackedVector3Array()
 var _volumes := PackedFloat64Array()
 var _radii := PackedFloat32Array()
 var _ages := PackedFloat32Array()
-## The mass of water each drop left (it doesn't land on it at once).
+## What each drop left (it doesn't land on it at once): the rock whose hollow it ran out of, if it
+## did (it never falls back into that hollow).
 var _sources: Array[RID] = []
 var _world: World
 var _ray: PhysicsRayQueryParameters3D
@@ -68,7 +68,7 @@ func _enter_tree() -> void:
 	_world = World.of(self)
 
 
-## Lets a drop of `drop_volume` m³ go at `at` with `velocity`. `source` (the mass of water it
+## Lets a drop of `drop_volume` m³ go at `at` with `velocity`. `source` (what it
 ## leaves) doesn't catch it straight away. Returns false when there are too many drops already:
 ## then the water stays where it was.
 func emit(at: Vector3, velocity: Vector3, drop_volume: float, source: PhysicsBody3D = null) -> bool:
@@ -166,12 +166,9 @@ func _process(_delta: float) -> void:
 ## Drop k landed at `at` on `collider` (null: the water lying on the terrain, or nothing).
 func _land(k: int, at: Vector3, collider: Object) -> void:
 	var amount := _volumes[k]
-	var blob := collider as WaterBlob
-	if blob != null and not blob.is_splashed():
-		blob.set_volume(blob.volume + amount)
-		return
 	var rock := collider as Rock
-	if rock != null:
+	if rock != null and rock.get_rid() != _sources[k]:
+		# (Water that ran out of a rock's hollow doesn't fall back into it.)
 		var pocket := WaterPocket.attach(rock)
 		if pocket != null:
 			amount -= pocket.catch_water(at, amount, _radii[k])

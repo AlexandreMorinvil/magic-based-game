@@ -3,8 +3,9 @@ extends MeshInstance3D
 ## Water held in a hollow of a rock: the stone cistern lifted out of the ground with its water in
 ## it, a bowl of rock that water was poured into. The water stays in the hollow while the rock is
 ## carried, turned and thrown. Where the hollow is tipped too far to hold it all, the extra runs
-## out over the lowest point of the rim, quickly at first, as masses of water (WaterBlob) that
-## splash back into the water lying on the terrain. Turned upside down, it empties.
+## out over the lowest point of the rim, quickly at first, as a stream: parcels of one body of water
+## (LiquidBody) that fall, neck, break up and land back in the water lying on the terrain. Turned
+## upside down, it empties.
 ##
 ## The water's surface faces against the pull the water feels: gravity, less the rock's own
 ## acceleration. Carried steadily, the surface stays level. Swung or stopped hard, it tilts and
@@ -38,14 +39,21 @@ const GRAVITY := 9.8
 ## a few cubic metres a second: tipped well over, the full cistern empties in about two seconds.)
 const POUR_TIME := 0.7
 const MIN_POUR_RATE := 0.2
-## Water running out leaves as a mass of water every STREAM_INTERVAL (s), or as soon as STREAM_VOLUME
-## (m³) of it has run out. It leaves the rim moving at the rock's speed plus STREAM_SPEED (m/s)
-## outwards, and doesn't touch the rock for STREAM_CLEAR (s), so it doesn't splash on the rim. The
-## masses are drawn together as one stream from the lip (WaterStream).
-const STREAM_INTERVAL := 0.08
-const STREAM_VOLUME := 0.4
+## Water running out leaves the rim as parcels of the pour's body of water (LiquidBody) every
+## STREAM_INTERVAL (s): one from each of up to MAX_LIPS points along the lowest part of the rim (all
+## within SPILL_BAND (m) of the lowest, at least LIP_GAP (m) apart, the lowest first), each carrying
+## at least LIP_VOLUME (m³) (a trickle runs over fewer of them, or one). Each point in use lets a
+## parcel go at every interval, so its parcels follow each other closely enough to stay linked. So a strong pour over a long level
+## edge (a tank tipped over one side) falls as a sheet, as wide as the edge, and a trickle as one
+## thin stream that breaks into drops. The parcels leave the rim moving at the rock's speed plus
+## STREAM_SPEED (m/s) outwards, and don't touch the rock for a moment (LiquidBody.SOURCE_CLEAR), so
+## they don't land on the rim.
+const STREAM_INTERVAL := 1.0 / 30.0
 const STREAM_SPEED := 1.0
-const STREAM_CLEAR := 0.5
+const MAX_LIPS := 4
+const SPILL_BAND := 0.06
+const LIP_GAP := 0.4
+const LIP_VOLUME := 0.03
 ## The rock's acceleration as the water feels it: SLOSH of it (real water feels all of it, but magic
 ## swings a rock it holds around far more than hands would: heaved up along a curve, carried round
 ## as its holder strafes, at 3 to 4 m/s² for seconds, and spilling the cistern at every move felt
@@ -112,15 +120,12 @@ var _last_origin := Vector3.ZERO
 var _last_velocity := Vector3.ZERO
 var _moved_once := false
 var _shake := Vector3.ZERO
-## Water that ran out and waits to leave as a mass of water (m³), from which rim point, how long
-## since the last one left, and those still falling (they don't touch each other: a stream, not
-## masses splashing on one another at the rim).
+## Water that ran out and waits to leave the lip (m³), from which rim point, how long since the
+## last parcel left, and the body of water it runs out as (the pour's stream).
 var _pending := 0.0
-var _spill_from := 0
+var _lips := PackedInt32Array()
 var _stream_time := 0.0
-var _stream: Array[WaterBlob] = []
-## Draws them as one stream (WaterStream).
-var _stream_view: WaterStream
+var _stream: LiquidBody
 ## Sunk under the water lying on the terrain: its water is part of that water.
 var _flooded := false
 ## Removed with the rest of the arena: its water is not given back.
@@ -302,7 +307,6 @@ func _physics_process(delta: float) -> void:
 	_last_origin = xform.origin
 	_last_velocity = velocity
 	_shake = _shake.lerp((acceleration * SLOSH).limit_length(MAX_SHAKE), 1.0 - exp(-delta / SHAKE_SMOOTHING))
-	_stream_time += delta
 	if rock.is_dissolving():
 		# Crumbling away into the ground: the water stays where it is.
 		if held_volume() > EMPTY:
@@ -330,11 +334,12 @@ func _physics_process(delta: float) -> void:
 			var out := minf(extra, maxf(extra * (1.0 - exp(-delta / POUR_TIME)), MIN_POUR_RATE * delta))
 			volume -= out
 			_pending += out
-			_spill_from = _rim_index
+			_lips = _lip_points(up_local)
 			_measured_up = Vector3.ZERO # Keep pouring next frame, even if it doesn't turn.
 		_level = _level_for(minf(volume, room))
 		_update_surface()
-	if _pending > 0.0 and (_pending >= STREAM_VOLUME or _stream_time >= STREAM_INTERVAL):
+	_stream_time += delta
+	if _pending > 0.0 and _stream_time >= STREAM_INTERVAL:
 		_pour(xform, velocity)
 	_update_mass()
 
@@ -600,43 +605,60 @@ func _use(hollow: Dictionary) -> void:
 
 #region Water going in and out
 
-## Water running out leaves the lowest point of the rim as a mass of water.
+## Water that ran out leaves the rim: a parcel from each of the first few lip points, fed into the
+## pour's body of water (a new body when the stream broke off the rim).
 func _pour(xform: Transform3D, velocity: Vector3) -> void:
 	var world := World.of(rock)
-	if world == null:
+	if world == null or world.liquids == null:
 		return
 	var amount := _pending
 	_pending = 0.0
 	_stream_time = 0.0
-	var lip := _rim[clampi(_spill_from, 0, _rim.size() - 1)]
-	var at := xform * lip
-	var outward := xform.basis * (lip - _centroid)
-	outward -= _up * outward.dot(_up)
-	if outward.length_squared() < 1e-6:
-		outward = xform.basis.x
+	if _lips.is_empty():
+		_lips = PackedInt32Array([_rim_index])
+	if not is_instance_valid(_stream) or not _stream.can_feed():
+		_stream = LiquidBody.new()
+		_stream.poured_from = rock
+		world.liquids.add(_stream)
+	var count := clampi(floori(amount / LIP_VOLUME), 1, _lips.size())
+	var share := amount / count
+	var radius := LiquidBody.radius_of(share)
+	for k in count:
+		var lip := _rim[clampi(_lips[k], 0, _rim.size() - 1)]
+		var at := xform * lip
+		var outward := xform.basis * (lip - _centroid)
 		outward -= _up * outward.dot(_up)
-	outward = outward.normalized() if outward.length_squared() > 1e-6 else Vector3.ZERO
-	var blob := WaterBlob.create(amount)
-	blob.poured_from = rock
-	world.spawn(blob, blob.kind)
-	blob.global_position = at + outward * blob.get_radius() * 0.8
-	blob.linear_velocity = velocity + rock.angular_velocity.cross(at - xform.origin) + outward * STREAM_SPEED
-	blob.reset_physics_interpolation()
-	blob.pass_through(rock, STREAM_CLEAR)
-	for k in range(_stream.size() - 1, -1, -1):
-		var other := _stream[k]
-		if not is_instance_valid(other) or other.is_splashed():
-			_stream.remove_at(k)
-			continue
-		blob.add_collision_exception_with(other)
-		other.add_collision_exception_with(blob)
-	_stream.append(blob)
-	# Drawn as one stream from the lip, not as separate masses.
-	if not is_instance_valid(_stream_view) or _stream_view.is_queued_for_deletion():
-		_stream_view = WaterStream.new()
-		world.add_child(_stream_view)
-	_stream_view.add(blob)
-	_stream_view.feed(rock, lip)
+		if outward.length_squared() < 1e-6:
+			outward = xform.basis.x
+			outward -= _up * outward.dot(_up)
+		outward = outward.normalized() if outward.length_squared() > 1e-6 else Vector3.ZERO
+		var leaving := velocity + rock.angular_velocity.cross(at - xform.origin) + outward * STREAM_SPEED
+		_stream.feed(at + outward * radius * 0.8 - _up * radius * 0.5, leaving, share)
+
+
+## The points of the rim the water runs out over, as the rock is turned now (`up_local`): the
+## lowest, then (among those within SPILL_BAND of it) each time the one furthest from those chosen,
+## up to MAX_LIPS, all at least LIP_GAP apart.
+func _lip_points(up_local: Vector3) -> PackedInt32Array:
+	var low := PackedInt32Array()
+	for k in _rim.size():
+		if up_local.dot(_rim[k]) < _rim_level + SPILL_BAND:
+			low.append(k)
+	var chosen := PackedInt32Array([_rim_index])
+	while chosen.size() < MAX_LIPS:
+		var best := -1
+		var best_gap := LIP_GAP
+		for k in low:
+			var gap := INF
+			for c in chosen:
+				gap = minf(gap, _rim[k].distance_to(_rim[c]))
+			if gap > best_gap:
+				best_gap = gap
+				best = k
+		if best < 0:
+			break
+		chosen.append(best)
+	return chosen
 
 
 ## Sunk under the water lying on the terrain, the hollow's water joins it. Coming out of it again,
@@ -676,7 +698,7 @@ func _splash_out() -> void:
 	water.add(middle, amount, maxf(_reach, 0.5))
 	var world := World.of(rock)
 	if world != null:
-		world.emit_effect(&"water_splash", middle, {"volume": amount, "speed": 2.0, "radius": _reach, "mass": amount * WaterField.DENSITY, "blob": true})
+		world.emit_effect(&"water_splash", middle, {"volume": amount, "speed": 2.0, "radius": _reach, "mass": amount * WaterField.DENSITY, "water_landed": true})
 
 
 func _update_surface() -> void:

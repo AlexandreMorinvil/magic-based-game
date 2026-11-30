@@ -6,9 +6,10 @@ extends Node3D
 ##
 ## Matter is kept, not deleted: pieces of terrain that break off become rocks, and when there
 ## are too many rocks the oldest one lying still settles back into the ground where it lies.
-## Water is kept too: a mass of water out of its pond (a WaterBlob) splashes back into the water
-## lying on the terrain rather than vanishing, and water lying in a hollow of matter lifted out of
-## the terrain goes with the rock (lift_water_with(), WaterPocket).
+## Water is kept too: water in the air (a body of water, LiquidBody, under `liquids`; drops) lands
+## back into the water lying on the terrain rather than vanishing, and water lying
+## in a hollow of matter lifted out of the terrain goes with the rock (lift_water_with(),
+## WaterPocket).
 
 signal reset_performed
 ## Something happened that effects or sound may want to show, e.g. &"impact" or
@@ -17,11 +18,11 @@ signal effect_requested(kind: StringName, at: Vector3, details: Dictionary)
 
 ## Maximum number of objects of each kind alive at once (browser performance budget).
 ## Beyond it, the oldest one lying still settles into the ground (terrain matter) or crumbles
-## away; one being held is never taken.
+## away; one being held is never taken. (Bodies of water in the air are limited by their parcels
+## instead: Liquids.MAX_TOTAL_PARCELS.)
 const OBJECT_LIMITS: Dictionary[StringName, int] = {
 	&"rock": 20,
 	&"fragment": 30,
-	&"water": 12,
 }
 ## A rock must have lain still this long (s) to settle into the ground.
 const SETTLE_REST_TIME := 0.5
@@ -46,8 +47,10 @@ var water: WaterField:
 		return arena.water if arena != null else null
 ## Breaks and dents matter under blows: rocks knocking together or into the ground, blasts.
 var breakage: Breakage
-## Drops of water in the air (shed and dripped by masses of water).
+## Drops of water in the air (the lone small parcels bodies of water break into).
 var drops: WaterDrops
+## Bodies of water in the air (LiquidBody): poured, held, thrown.
+var liquids: Liquids
 
 var _objects_by_kind: Dictionary[StringName, Array] = {}
 ## Kinds over their limit waiting for the next frame to retire more, and the last physics frame
@@ -62,6 +65,8 @@ func _ready() -> void:
 	add_child(breakage)
 	drops = WaterDrops.new()
 	add_child(drops)
+	liquids = Liquids.new()
+	add_child(liquids)
 	breakage.setup(self)
 	for child in characters.get_children():
 		var character := child as GameCharacter
@@ -125,6 +130,7 @@ func reset_arena() -> void:
 			rock.water_pocket.discard()
 	arena.reset()
 	drops.clear()
+	liquids.clear()
 	for child in spawned.get_children():
 		spawned.remove_child(child)
 		child.queue_free()
@@ -137,19 +143,18 @@ func get_spawned_count() -> int:
 	return spawned.get_child_count()
 
 
-## All the water in the arena (m³): what lies on the terrain, every mass of it out of its pond, the
-## drops in the air and what rocks hold in their hollows. It only changes when water is added from
-## outside the arena (nothing does, yet).
+## All the water in the arena (m³): what lies on the terrain, the bodies of water and the drops in
+## the air, and what rocks hold in their hollows. It only changes when water is added from outside
+## the arena (nothing does, yet).
 func total_water_volume() -> float:
 	var total := water.total_volume() if water != null else 0.0
 	if drops != null:
 		total += drops.total_volume()
+	if liquids != null:
+		total += liquids.total_volume()
 	for child in spawned.get_children():
 		if child.is_queued_for_deletion():
 			continue
-		var blob := child as WaterBlob
-		if blob != null:
-			total += blob.volume
 		var rock := child as Rock
 		if rock != null:
 			total += rock.get_held_water()

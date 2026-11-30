@@ -312,7 +312,12 @@ Most values are exported, so they can be changed in the Inspector:
   (`SLOW_RATE`), and its mass per cubic metre (`DENSITY`). Where the water is and how much: the
   `POND_...`, `CISTERN_...`, `PLUG_WIDTH`, `CHANNEL_...` and `POOL_...` constants in
   `src/arena/arena.gd`. Its look (colours, clarity, ripples, foam, sky reflection): the uniforms of
-  `assets/shaders/water.gdshader` (and `water_blob.gdshader` for a mass of water in the air). How the
+  `assets/shaders/water.gdshader` (and `liquid_body.gdshader` for water in the air: the smooth surface,
+  `water_drops.gdshader` for drops; how smooth and how thick: `SURFACE_...`, `BLEND`, `SMOOTH_SIZE` in
+  `liquid_body.gd`). How
+  water in the air holds together, breaks up and lands: the constants at the top of
+  `src/water/liquid_body.gd` (`COHESION`, `PRESSURE`, `VISCOSITY`, `REST`, `BREAK`, `AIR_FRICTION`,
+  `THROW_SPREAD`) and the parcel budget and splash effects in `src/water/liquids.gd`. How the
   water holds up and slows rocks: `WATER_DRAG...` in `src/objects/physical_object.gd`. Wading and
   swimming: the `Water` group of the `Player` node. The splash: `_splash()` in `vfx.gd` and
   `_make_splash()` in `sfx.gd`.
@@ -375,7 +380,8 @@ and the pool at their levels and costing nothing at rest, a trench dug from the 
 pond goes down, the cistern's plug pulled out (a hole under the top of its wall) pouring down the
 channel into the pond, a rock splashing in, sinking slowly, taking as much room in the water as it fills
 and the pond calming down again, what a disturbed pond and a flood cost, wading and swimming with the
-camera kept above the water, a mass of water taken out and splashing back into a puddle, a chunk pulled
+camera kept above the water, a body of water taken out, held, thrown, breaking up, merging and landing back
+in a puddle, a chunk pulled
 out of the pond's bed bursting out with a splash, not a drop lost or made at any point, and the reset
 putting all the water back. And hollow rocks: solid lumps keeping one collision hull, a bowl and the
 cistern colliding as convex parts, the inside corner of an L-shaped rock left open, a stone dropped into the cistern landing on its floor and someone
@@ -432,8 +438,10 @@ src/
                                free, reset), voxel_grid.gd, surface_nets.gd (meshing), terrain_carve.gd,
                                terrain_piece.gd, terrain_outcrop.gd, terrain_materials.gd
   water/                       water_field.gd (the water lying on the terrain: simulation, ground, bodies in
-                               it, taking and adding water), water_surface.gd (draws it), water_blob.gd (a
-                               mass of water out of its pond)
+                               it, taking and adding water), water_surface.gd (draws it), liquid_body.gd
+                               and liquids.gd (water in the air: parcels held together like a liquid),
+                               water_drops.gd (drops in the air), water_pocket.gd (water held in a rock's
+                               hollow)
   characters/                  game_character.gd (health, hits, knockback, facing), character_intent.gd,
                                intent_button.gd, character_controller.gd, player_input.gd, character_visual.gd,
                                training_dummy_controller.gd, training_dummy_visual.gd

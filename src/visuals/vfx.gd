@@ -172,7 +172,7 @@ func _splash(at: Vector3, details: Dictionary) -> void:
 		return
 	var speed: float = details.get("speed", 3.0)
 	var strength := clampf(float(details.get("mass", 20.0)) * speed / 1200.0, 0.0, 1.0)
-	if details.get("blob", false):
+	if details.get("water_landed", false):
 		strength = clampf(float(details.get("volume", 0.05)) * 3.0 + 0.1, 0.1, 1.0)
 	var size := clampf(float(details.get("radius", 0.3)), 0.15, 1.5)
 	var rising: bool = details.get("rising", false)
