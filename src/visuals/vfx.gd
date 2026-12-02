@@ -4,7 +4,7 @@ extends Node3D
 ## rock is cut free, dust trickling from the cut while it is being cut (or from under a heavy rock
 ## being lifted), a burst when matter breaks off, dust and chips on impacts (bigger for harder
 ## hits; a ring of dust where a heavy rock knocks the ground), splashes of water (rocks and characters falling in or bursting out, masses of water
-## landing), the dust of a character's moves (a dash, a jump in the air, a hard
+## landing, fine spray where a mass of water hits a wall or the ground), the dust of a character's moves (a dash, a jump in the air, a hard
 ## landing, the ring thrown out by a slam), drops of water landing, rock breaking (a burst of chips and dust, more
 ## dust and fewer chips for soil; a ring of dust along the ground for a big shatter), dents and
 ## craters (dust and chips thrown out of them) and floating texts (damage numbers, a dodge).
@@ -16,6 +16,8 @@ extends Node3D
 const MAX_LIVE_EFFECTS := 40
 const DUST_COLOR := Color(0.88, 0.8, 0.68, 0.9)
 const SPRAY_COLOR := Color(0.86, 0.93, 0.97, 0.85)
+## Fine mist off water slapping a surface: faint, so the water itself still shows through it.
+const MIST_COLOR := Color(0.86, 0.93, 0.97, 0.5)
 
 var _world: World
 ## Dust trickling while someone strains at a rock, by who strains (an instance id).
@@ -45,6 +47,9 @@ func setup(world: World) -> void:
 func _on_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
 	if kind == &"water_splash":
 		_splash(at, details)
+		return
+	if kind == &"water_splat":
+		_splat(at, details)
 		return
 	if kind == &"water_drop":
 		_drop_splash(at, details)
@@ -160,6 +165,28 @@ func _dent_burst(at: Vector3, details: Dictionary, ground: bool) -> void:
 	_chips(at, int((3 if soft else 6) + size * 10.0), 3.0 + size * 3.0, normal)
 	if ground and radius > 0.6:
 		_skirt(at, int(8 + radius * 8.0), 0.4 + radius * 0.4, 2.5 + radius * 2.0, 0.8)
+
+
+## A mass of water hitting a surface (a wall, the ground, a rock: see Liquids.splash()), facing
+## `normal`: fine spray thrown off it in a cone. (The water itself, and the drops of its spray,
+## are simulated: this is only the finest spray, too small to simulate.)
+## Bigger for more water hitting harder.
+func _splat(at: Vector3, details: Dictionary) -> void:
+	if get_child_count() >= MAX_LIVE_EFFECTS - 2:
+		return
+	var normal: Vector3 = details.get("normal", Vector3.UP)
+	var strength := clampf(float(details.get("volume", 0.05)) * 3.0 * clampf(float(details.get("speed", 6.0)) / 8.0, 0.3, 1.2), 0.1, 1.0)
+	var spray := _make_dust(at, int(8 + strength * 16.0), 0.03 + strength * 0.04, 2.5 + strength * 5.0, 0.6, normal)
+	spray.color = MIST_COLOR
+	spray.gravity = Vector3(0.0, -12.0, 0.0)
+	spray.spread = 70.0
+	spray.damping_min = 0.3
+	spray.damping_max = 1.0
+	spray.emission_sphere_radius = 0.15 + strength * 0.2
+	spray.scale_amount_curve = _shrink_curve
+	spray.global_position = at + normal * 0.08
+	spray.finished.connect(spray.queue_free)
+	spray.emitting = true
 
 
 ## Water thrown up where something hit the water or burst out of it, or where a mass of water

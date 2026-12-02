@@ -25,8 +25,8 @@ extends SceneTree
 ## rocks splashing in, sinking slowly and pushing the water aside, wading and swimming, a body of
 ## water taken out and landing back, held, thrown, breaking up, merging, within its parcel budget and
 ## hitting the dummy, water bending (Tab to switch to water and back, water drawn out of the pond or from
-## around the bender, held in a control field that keeps its shape held still, sheds its edge shaken fast
-## and drips when weakened, water in the air taken hold of and thrown at the dummy), the cistern lifted
+## around the bender, held in a control field that keeps its shape held still, loses nothing shaken fast
+## (even dragged over the ground) and drips when weakened, water in the air taken hold of and thrown at the dummy), the cistern lifted
 ## with its water in it and pouring it out when tipped, earth
 ## pulled out of the pond's bed, and every drop kept).
 ## Prints one PASS/FAIL line per check.
@@ -97,7 +97,7 @@ func _run() -> void:
 		_test_crushing, _test_crushing_rocks,
 		_test_rock_breaking, _test_craters, _test_snapping, _test_limits_and_reset,
 		_test_water_at_rest, _test_water_digging, _test_water_cistern, _test_water_flood_sleeps, _test_water_falls, _test_water_tunnel, _test_water_puddles, _test_water_surface, _test_water_push, _test_water_bodies,
-		_test_wading_and_swimming, _test_water_taken, _test_liquid_body, _test_water_bending, _test_water_carried, _test_hollow_rocks, _test_dented_rock_closed, _test_dent_never_goes_through, _test_pitted_platform, _test_water_bed_extraction, _test_water_reset,
+		_test_wading_and_swimming, _test_water_taken, _test_liquid_body, _test_water_on_walls, _test_water_bending, _test_water_carried, _test_hollow_rocks, _test_dented_rock_closed, _test_dent_never_goes_through, _test_pitted_platform, _test_water_bed_extraction, _test_water_reset,
 		_test_hud_and_pause,
 	]
 	for test in tests:
@@ -2769,10 +2769,77 @@ func _test_liquid_body() -> void:
 	await _teleport(home, 0.0)
 
 
+## Water thrown at a wall (the north cliff) doesn't land where it hits: it splats against the wall,
+## throwing spray (drops) and one splash for the lot, clings, and runs down it, landing at the foot
+## of the wall a moment later. A drop hitting a wall runs down it too. Not a drop is lost or made.
+func _test_water_on_walls() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	var world: World = main.world
+	var water: WaterField = world.water
+	await _teleport(Vector3(-1.0, 0.0, -21.0), 0.0)
+	var before := world.total_water_volume()
+	var worst := 0.0
+	var landings: Array[Vector3] = []
+	var listener := func(at: Vector3, _volume: float) -> void:
+		landings.append(at)
+	world.liquids.landed.connect(listener)
+	var splats: Array[Dictionary] = []
+	var effects := func(kind: StringName, _at: Vector3, details: Dictionary) -> void:
+		if kind == &"water_splat" or kind == &"water_splash":
+			splats.append(details)
+	world.effect_requested.connect(effects)
+	var thrown := water.take(_pond_point(0.0), 0.8, 0.3)
+	var body := world.liquids.spawn(thrown, Vector3(2.0, 2.6, -25.5), Vector3(0.0, 1.0, -13.0))
+	var spray := 0
+	var touched_at := -1
+	var touching_most := 0
+	var impact := 0.0
+	for i in 240:
+		await physics_frame
+		worst = maxf(worst, absf(world.total_water_volume() - before))
+		var touching := 0
+		for piece in world.liquids.get_bodies():
+			for k in piece.get_parcel_count():
+				if piece._normal[k] != Vector3.ZERO:
+					touching += 1
+					if touched_at < 0:
+						touched_at = i
+						impact = piece.get_parcel_position(k).y
+		touching_most = maxi(touching_most, touching)
+		spray = maxi(spray, world.drops.count())
+		if i == 14:
+			await _shot("35_water_on_wall.png")
+	var first_landing := landings[0] if not landings.is_empty() else Vector3.INF
+	var highest := -INF
+	for at in landings:
+		highest = maxf(highest, at.y)
+	_check("thrown at a wall, the water splats against it instead of landing there", touched_at >= 0 and touching_most >= 8, "first touched at frame %d, %d parcels touching at most" % [touched_at, touching_most])
+	_check("it runs down the wall and lands at its foot", not landings.is_empty() and highest < impact - 1.0 and first_landing.z < -27.5, "hit at %.2f m, landings up to %.2f m high, first at %s" % [impact, highest, first_landing])
+	_check("all of it has landed 4 s later", not is_instance_valid(body) or body.get_parcel_count() == 0, "%d parcels left" % world.liquids.parcel_count())
+	var splat_volume: float = splats[0].get("volume", 0.0) if not splats.is_empty() else 0.0
+	_check("hitting the wall hard, it throws spray: drops flung off the wall", spray >= 20, "%d drops in the air at most" % spray)
+	_check("all of it hitting the wall makes one splash, not one per parcel", not splats.is_empty() and splats[0].get("normal", Vector3.UP).z > 0.5 and absf(splat_volume - thrown) < 0.03, "%d splashes, the first of %.3f m³ (%.3f m³ thrown), normal %s" % [splats.size(), splat_volume, thrown, splats[0].get("normal") if not splats.is_empty() else null])
+	_check("the water thrown at the wall is all back on the ground", world.liquids.body_count() == 0 and world.drops.count() == 0 and worst < 1e-5 and absf(water.measure_volume() - before) < 1e-5, "%.7f m³ off at worst" % worst)
+	# A drop hitting the wall becomes water touching it, which runs down to the ground.
+	var bodies := world.liquids.body_count()
+	world.drops.emit(Vector3(2.0, 2.5, -28.5), Vector3(0.0, 0.0, -8.0), water.take(_pond_point(0.0), 0.8, 0.005))
+	var ran := false
+	for i in 30:
+		await physics_frame
+		ran = ran or world.liquids.body_count() > bodies
+	await _frames(120)
+	_check("a drop hitting a wall runs down it", ran and world.liquids.body_count() == 0 and world.drops.count() == 0 and absf(world.total_water_volume() - before) < 1e-5, "became water touching the wall: %s" % ran)
+	world.liquids.landed.disconnect(listener)
+	world.effect_requested.disconnect(effects)
+	await _teleport(home, 0.0)
+
+
 ## Water bending (WaterBendingAbility). Tab switches the player's element to water and back, and
 ## the abilities and the HUD follow. Aiming at the pond and clicking draws water out of it into a
 ## body the bender holds in a control field (WaterControl): held still, it keeps its shape; turned
-## slowly, it loses nothing; swung fast, it sheds the water at its edge; with the control weakened,
+## slowly, it loses nothing; swung fast, its lowest water dragged over the ground, it still loses
+## nothing (bending is precise: the ground doesn't strip water from the bender); with the control weakened,
 ## it drips while the rest is still held. Thrown at the dummy, it hits it. Not a drop is lost or
 ## made at any moment, and in the end it is all back on the ground.
 func _test_water_bending() -> void:
@@ -2847,6 +2914,7 @@ func _test_water_bending() -> void:
 	var fastest := 0.0
 	var longest := 0.0
 	var swing_from := rig.yaw
+	var dragged := 0
 	for i in 120:
 		rig.yaw = swing_from + 0.9 * sin(TAU * 3.0 * (i + 1) / 60.0)
 		await process_frame
@@ -2855,11 +2923,14 @@ func _test_water_bending() -> void:
 		if is_instance_valid(body):
 			fastest = maxf(fastest, body.get_velocity().length())
 			longest = maxf(longest, body.get_bounds().size.length())
+			for k in body.get_parcel_count():
+				if body._normal[k] != Vector3.ZERO:
+					dragged += 1
 		if i == 30:
 			await _shot("38_water_swung.png")
 	await _frames(30)
 	var fast_kept: float = _held_volume(bending, body)
-	_check("shaken fast, it sheds the water at its edge and keeps the rest", fast_kept < drawn - 0.01 and fast_kept > drawn * 0.3, "%.3f of %.3f m³ still held, %d bodies, %d drops; up to %.1f m/s, %.2f m long" % [fast_kept, drawn, world.liquids.body_count(), world.drops.count(), fastest, longest])
+	_check("shaken fast, even dragged over the ground, it loses nothing", absf(fast_kept - drawn) < 1e-6 and world.liquids.body_count() == 1 and world.drops.count() == 0 and dragged > 0, "%.3f of %.3f m³ still held, %d bodies, %d drops; up to %.1f m/s, %.2f m long, parcels touching the ground %d times" % [fast_kept, drawn, world.liquids.body_count(), world.drops.count(), fastest, longest, dragged])
 	if bending.body != null:
 		await _press(&"ability_secondary")
 	await _frames(90)

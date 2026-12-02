@@ -32,6 +32,10 @@ const SPLASH_VOLUME := 0.2
 const SPLASH_SPEED := 3.0
 ## Parcels landing spread their water over this many times their radius (at least one column).
 const LANDING_SPREAD := 1.5
+## A body of water hitting something at SPLASH_MIN_SPEED (m/s) or faster makes a splash (splash()):
+## a big one from SPLAT_VOLUME (m³) of water, a drop's small splash for less.
+const SPLASH_MIN_SPEED := 3.0
+const SPLAT_VOLUME := 0.02
 
 var _bodies: Array[LiquidBody] = []
 var _world: World
@@ -158,6 +162,47 @@ func cast(from: Vector3, to: Vector3, exclude: Array[RID]) -> Dictionary:
 	_ray.to = to
 	_ray.exclude = exclude
 	return _space.intersect_ray(_ray)
+
+
+## Would water (of `radius` m) touching `rock` at `at` fall into its hollow?
+func catches(rock: Rock, at: Vector3, radius: float) -> bool:
+	var pocket := WaterPocket.attach(rock)
+	return pocket != null and pocket.can_catch(at, radius)
+
+
+## A body of water hit something: `water_volume` m³ of it, at `speed` (m/s, its mean), around `at`,
+## on a surface facing `normal` (`in_water`: mostly into the water lying on the terrain). One splash
+## for the lot (see LiquidBody.IMPACT_WINDOW): a splash of the water (water_splash) when it fell
+## into water, a splat thrown off the surface it hit (water_splat) otherwise; a drop's small splash
+## when it was little water. Slower than SPLASH_MIN_SPEED, nothing.
+func splash(at: Vector3, normal: Vector3, water_volume: float, speed: float, in_water: bool) -> void:
+	if _world == null or speed < SPLASH_MIN_SPEED:
+		return
+	if water_volume < SPLAT_VOLUME:
+		if _drop_budget >= 1.0:
+			_drop_budget -= 1.0
+			_world.emit_effect(&"water_drop", at, {"volume": water_volume, "speed": speed})
+		return
+	if _splash_budget < 1.0:
+		return
+	_splash_budget -= 1.0
+	var details := {"volume": water_volume, "speed": speed, "mass": water_volume * WaterField.DENSITY, "radius": 0.62 * pow(water_volume, 1.0 / 3.0), "normal": normal}
+	if in_water:
+		details["water_landed"] = true
+		_world.emit_effect(&"water_splash", at, details)
+	else:
+		_world.emit_effect(&"water_splat", at, details)
+
+
+## A drop (WaterDrops) that hit a wall or a rock's side: it becomes a body of one parcel touching it,
+## which runs down it as the water of a body does. Returns null when there are too many bodies (the
+## drop lands as before).
+func add_touching(at: Vector3, velocity: Vector3, water_volume: float) -> LiquidBody:
+	if not has_room_for_body():
+		return null
+	var body := LiquidBody.single(water_volume, at, velocity)
+	add(body)
+	return body
 
 
 ## A parcel carrying `water_volume` m³ (of `radius` m, moving at `speed` m/s) landed at `at`: into

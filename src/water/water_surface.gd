@@ -64,6 +64,11 @@ var _layers: Array[PackedByteArray] = []
 var _wet := PackedByteArray()
 ## Deck > 0, per tile: 1 if its layer isn't blank (it had cells in this deck when last written).
 var _written := PackedByteArray()
+## Per tile: 1 once its layer has been drawn into the textures. Until then both hold the blank
+## layer (dry floor HIGH_FLOOR up): blending from that to the first real layer would lift the
+## water up to 60 m for a moment (vertical needles of water where it meets the tiles beside it), so
+## the first real layer goes into both textures at once.
+var _drawn := PackedByteArray()
 ## Deck 0: the surfaces drawing the other decks (index deck - 1).
 var _deck_surfaces: Array[WaterSurface] = []
 ## One layer's texels, written before they are turned into bytes.
@@ -120,6 +125,8 @@ func setup(source: WaterField) -> void:
 	var blank := _texels.to_byte_array()
 	_written = PackedByteArray()
 	_written.resize(tile_count)
+	_drawn = PackedByteArray()
+	_drawn.resize(tile_count)
 	_layers.clear()
 	_layers.resize(tile_count)
 	for t in tile_count:
@@ -287,13 +294,15 @@ func refresh(tile_list: PackedInt32Array, both := false) -> void:
 		_upload_layer(target, t)
 	owed.clear()
 	var other: Dictionary = _owed[_latest]
-	if both:
-		for t in tile_list:
+	for t in tile_list:
+		if both or _drawn[t] == 0:
+			# (Drawn for the first time: nothing real to blend from.)
 			_upload_layer(_latest, t)
 			other.erase(t)
-	else:
-		for t in tile_list:
+		else:
 			other[t] = true
+		_drawn[t] = 1
+	if not both:
 		_latest = target
 	_redrawn_at = Engine.get_physics_frames()
 	_material.set_shader_parameter(&"field_previous", _textures[1 - _latest])

@@ -223,8 +223,17 @@ func fill(amount: float) -> void:
 ## Water (`amount` m³ in a mass of water of `radius` m at `at`) falling into the hollow: takes what
 ## fits. Returns the volume taken (m³).
 func catch_water(at: Vector3, amount: float, radius: float) -> float:
-	if _discarded or _flooded or amount <= 0.0 or not is_inside_tree():
+	if amount <= 0.0 or not can_catch(at, radius):
 		return 0.0
+	var taken := minf(amount, capacity() - held_volume())
+	fill(taken)
+	return taken
+
+
+## Would water (of `radius` m) touching the rock at `at` fall into the hollow (see catch_water())?
+func can_catch(at: Vector3, radius: float) -> bool:
+	if _discarded or _flooded or not is_inside_tree():
+		return false
 	# It must come down over the hollow's opening, not hit the rock's side. (A hollow big enough
 	# collides as convex parts, so water falls in down to its floor; a small one is closed over by
 	# the rock's one hull, so water falling in touches it about at the rim.)
@@ -233,13 +242,8 @@ func catch_water(at: Vector3, amount: float, radius: float) -> float:
 	var low := _bounds.position - Vector3(spacing, 0.0, spacing)
 	var high := _bounds.end + Vector3(spacing, radius + spacing, spacing)
 	if local.x < low.x or local.z < low.z or local.y < low.y or local.x > high.x or local.y > high.y or local.z > high.z:
-		return 0.0
-	var room := capacity() - held_volume()
-	if room <= EMPTY:
-		return 0.0
-	var taken := minf(amount, room)
-	fill(taken)
-	return taken
+		return false
+	return capacity() - held_volume() > EMPTY
 
 
 ## The rock is settling back into the ground (World.settle_rock()), as it lies now: its water stays

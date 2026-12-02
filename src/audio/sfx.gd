@@ -105,10 +105,13 @@ func _on_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
 			_play(_heavy_boom, at, lerpf(-3.0, 5.0, power), lerpf(1.05, 0.7, power))
 		&"hard_landing":
 			_play(_light_boom, at, -9.0, 0.8)
-		&"water_splash":
+		&"water_splash", &"water_splat":
 			var strength := clampf(float(details.get("mass", 20.0)) * float(details.get("speed", 3.0)) / 1500.0, 0.0, 1.0)
 			if details.get("water_landed", false):
 				strength = clampf(float(details.get("volume", 0.05)) * 3.0, 0.0, 1.0)
+			elif kind == &"water_splat":
+				# Water slapping a surface: louder for more of it, hitting harder.
+				strength = clampf(float(details.get("volume", 0.05)) * 3.0 * clampf(float(details.get("speed", 6.0)) / 8.0, 0.3, 1.2), 0.0, 1.0)
 			if strength < 0.35:
 				_play(_small_splash, at, lerpf(-12.0, -2.0, strength / 0.35), lerpf(1.25, 0.95, strength / 0.35))
 			else:

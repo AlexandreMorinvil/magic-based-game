@@ -14,12 +14,23 @@ extends Node3D
 ## still linked together: a group that came apart becomes a body of its own, and a lone small
 ## parcel becomes a drop (WaterDrops). Bodies whose parcels touch merge again (Liquids).
 ##
-## Every parcel lands on its own. Touching the ground or a wall (the terrain's matter, sampled from
-## its grid), the water lying on the terrain, a rock or a character (one ray per parcel, only
-## while something is near the body), it gives its water to the water lying on the terrain there
-## (WaterField.add()), or to a rock's hollow (WaterPocket), and leaves the body. A pour lands as a
-## continuous series of small splashes. Parcels flying into a character hit it, from their
-## momentum (as a PhysicalObject does).
+## Every parcel lands on its own, where water comes to rest: on a floor (the terrain's matter,
+## sampled from its grid, facing up), in the water lying on the terrain, or over a rock's hollow.
+## It gives its water to the water lying on the terrain there (WaterField.add()), or to the hollow
+## (WaterPocket), and leaves the body. A pour lands as a continuous series of small splashes.
+## Anything else it touches (a wall, an overhang, a rock's side or top, a character: one ray per
+## parcel, only while something is near the body) it doesn't land on: it touches it (_touch()).
+## What of its speed went into the surface spreads out along it, away from the middle of the water
+## (a slug thrown at a wall splats), it clings a little, and it slides down along the surface,
+## slowed by it, until it reaches a floor, or drips off an overhang. Held water touches the ground
+## too, without landing: nothing strips water from its holder (water bending is precise: what the
+## bender holds is only lost when the control lets it go). Parcels flying into a character hit it,
+## from their momentum (as a PhysicalObject does), then run off it.
+##
+## Free water hitting something hard throws spray: a share of each parcel's water, more the harder
+## it hit, leaves as drops (WaterDrops) flung off the surface (_spray()). The parcels of one body
+## that hit within IMPACT_WINDOW make one splash (an effect and a sound, through Liquids.splash()),
+## not one per parcel.
 ##
 ## Its water is never lost: World counts it (total_water_volume(), through Liquids), and the
 ## arena's reset discards it with the rest of the water, which is put back where it was.
@@ -87,6 +98,38 @@ const LAND_REACH := 0.6
 ## points WATER_SAMPLING (m) apart under the body, and parcel by parcel only below its highest.
 const CLEARANCE_SHARE := 0.8
 const WATER_SAMPLING := 1.5
+## Water touching the terrain's matter where it faces up more than this (the y of its normal) is on
+## a floor: it lands. Steeper, it is a wall or an overhang: the water touches it and runs down.
+const FLOOR_NORMAL := 0.7
+## Touching a surface (_touch()): the share of the speed it hit the surface with that is turned into
+## speed along it, away from the middle of the water (the splat), the share it bounces back with,
+## how quickly the surface slows the water sliding along it (1/s: water runs down a wall at about
+## GRAVITY_SCALE × g / SURFACE_DRAG), and how hard the water clings to it (m/s², towards it:
+## gravity pulling it off an overhang harder than this makes it drip).
+const SPLAT := 0.15
+const RESTITUTION := 0.0
+const SURFACE_DRAG := 6.0
+const ADHESION := 4.0
+## Free water still touching something after this long (s) lands where it is (caught in a corner,
+## lying on top of a rock).
+const CLING_TIME := 4.0
+## Free water hitting something (a wall, a floor, a rock, a character) at SPRAY_SPEED (m/s) or
+## faster throws off a share of its water as spray: up to SPRAY_SHARE of it at SPRAY_FULL_SPEED, in
+## SPRAY_DROPS drops (none smaller than MIN_SPRAY_VOLUME, m³), which leave the surface at
+## SPRAY_LAUNCH_MIN to SPRAY_LAUNCH_MAX of the speed it hit with, between straight out from it
+## and along it, away from the middle of the water.
+const SPRAY_SPEED := 4.0
+const SPRAY_FULL_SPEED := 14.0
+const SPRAY_SHARE := 0.3
+const SPRAY_DROPS := 3
+const MIN_SPRAY_VOLUME := 0.0003
+const SPRAY_LAUNCH_MIN := 0.25
+const SPRAY_LAUNCH_MAX := 0.6
+## Its parcels hitting things within this long (s) of the first make one splash: a splash of the
+## water where they fall into water at least SPLASH_DEPTH (m) deep (not a puddle), a splat off the
+## surface they hit otherwise.
+const IMPACT_WINDOW := 0.1
+const SPLASH_DEPTH := 0.15
 ## Thrown, the water at the front of it leaves faster than the water at the back, by up to
 ## THROW_SPREAD of the throw's speed either way, plus a random THROW_JITTER of it: the slug draws
 ## out and breaks up as it flies.
@@ -152,6 +195,10 @@ var _vel := PackedVector3Array()
 var _vol := PackedFloat64Array()
 var _rad := PackedFloat32Array()
 var _born := PackedInt64Array()
+## The normal of the surface each parcel touched in its last step (ZERO when it touched nothing),
+## and for how long (s) it has been touching something.
+var _normal := PackedVector3Array()
+var _touching := PackedFloat32Array()
 ## The box around its parcels (their centres), as of the last step, and the largest radius of a
 ## parcel it has had since it was last measured (_update_bounds()).
 var _low := Vector3.ZERO
@@ -175,6 +222,19 @@ var _near := PackedInt32Array()
 var _clear := PackedFloat32Array()
 ## Parcels that landed this step.
 var _landed := PackedByteArray()
+## Speed (m/s) the last parcel to touch something (_touch()) hit it with, and how fast that
+## surface was moving.
+var _hit_speed := 0.0
+var _hit_surface_velocity := Vector3.ZERO
+## The impact being gathered into one splash: water (m³) that hit, and summed weighted by it, where
+## it hit, the surface's normal and the speed it hit with; how much of it fell into water lying on
+## the terrain; time (s) since the first parcel hit.
+var _impact_volume := 0.0
+var _impact_at := Vector3.ZERO
+var _impact_normal := Vector3.ZERO
+var _impact_speed := 0.0
+var _impact_in_water := 0.0
+var _impact_time := 0.0
 var _discarded := false
 var _liquids: Liquids
 var _view: MultiMeshInstance3D
@@ -248,6 +308,15 @@ static func create(water_volume: float, center: Vector3, velocity := Vector3.ZER
 	middle /= count
 	for k in count:
 		body._append(center + (points[k] - middle) * unit, velocity, share)
+	return body
+
+
+## A body of one parcel of `water_volume` m³ at `at`, moving at `velocity` (a drop that hit a wall:
+## see Liquids.add_touching()).
+static func single(water_volume: float, at: Vector3, velocity: Vector3) -> LiquidBody:
+	var body := LiquidBody.new()
+	if water_volume > 0.0:
+		body._append(at, velocity, water_volume)
 	return body
 
 
@@ -423,12 +492,20 @@ func absorb(other: LiquidBody) -> void:
 		_vol.append(other._vol[k])
 		_rad.append(other._rad[k])
 		_born.append(other._born[k])
+		_normal.append(other._normal[k])
+		_touching.append(other._touching[k])
 		_clear.append(0.0)
 	for id in other._hit_cooldowns:
 		_hit_cooldowns[id] = maxf(_hit_cooldowns.get(id, 0.0), other._hit_cooldowns[id])
 	if not is_instance_valid(poured_from) and is_instance_valid(other.poured_from):
 		poured_from = other.poured_from
 	_since_fed = minf(_since_fed, other._since_fed)
+	_impact_volume += other._impact_volume
+	_impact_at += other._impact_at
+	_impact_normal += other._impact_normal
+	_impact_speed += other._impact_speed
+	_impact_in_water += other._impact_in_water
+	_impact_time = maxf(_impact_time, other._impact_time)
 	_low = _low.min(other._low)
 	_high = _high.max(other._high)
 	_largest_radius = maxf(_largest_radius, other._largest_radius)
@@ -492,6 +569,7 @@ func step(delta: float) -> void:
 		_split()
 	else:
 		_remove_landed()
+	_gather_splash(delta)
 
 
 ## Gravity on the water (m/s², pulling down).
@@ -636,30 +714,73 @@ func _move_and_land(delta: float) -> void:
 				water_top = maxf(water_top, water.level_at(at))
 	var low := Vector3.INF
 	var high := -Vector3.INF
+	# The middle of the water, which a splat spreads away from (worked out once something is touched).
+	var middle := Vector3.INF
 	for i in n:
 		var from := _pos[i]
 		var velocity := _vel[i]
 		var to := from + velocity * delta
 		var r := _rad[i]
+		var touch := r * LAND_REACH
 		_prev[i] = from
+		var last_normal := _normal[i]
+		_normal[i] = Vector3.ZERO
 		if rays:
-			var reach := velocity.normalized() * r * LAND_REACH if velocity.length_squared() > 1e-6 else Vector3.ZERO
-			var hit := _liquids.cast(from, to + reach, source_exclude if _born[i] > clear_after else exclude)
+			var reach := velocity.normalized() * touch if velocity.length_squared() > 1e-6 else Vector3.ZERO
+			# Sliding along something, it also feels for it (it moves along it, not into it).
+			var probe := to + reach - last_normal * touch
+			var hit := _liquids.cast(from, probe, source_exclude if _born[i] > clear_after else exclude)
 			if not hit.is_empty():
 				var collider: Object = hit["collider"]
 				if collider != null and collider.has_method(&"receive_hit") and collider != holder:
 					_strike(collider as Node, i)
-				_land(i, hit["position"] - reach, collider)
-				continue
+				var point: Vector3 = hit["position"]
+				var normal: Vector3 = hit["normal"]
+				var rock := collider as Rock
+				if holder == null and rock != null and rock != poured_from and _liquids.catches(rock, point, r):
+					_land(i, point - reach, collider)
+					continue
+				if middle == Vector3.INF:
+					middle = get_center()
+				to = point + normal * touch
+				velocity = _touch(i, velocity, normal, _surface_velocity(collider, point), middle, delta)
 		var clear := _clear[i] - travel
-		if clear <= 0.0 and grid != null:
+		if (clear <= 0.0 or last_normal != Vector3.ZERO) and grid != null:
 			var density := grid.sample(to)
-			if density > -r * LAND_REACH:
+			if density > -touch:
+				var normal := _terrain_normal(grid, to, density)
+				# (Deep in the matter there is no telling the way out: it lands there.)
+				if normal == Vector3.ZERO or (holder == null and normal.y >= FLOOR_NORMAL):
+					if normal != Vector3.ZERO and holder == null:
+						if middle == Vector3.INF:
+							middle = get_center()
+						var hit_speed := maxf(-velocity.dot(normal), 0.0)
+						_add_impact(to, normal, _vol[i], hit_speed, false)
+						_spray(i, to, normal, hit_speed, Vector3.ZERO, middle)
+					_vel[i] = velocity
+					_land(i, to, null)
+					continue
+				if middle == Vector3.INF:
+					middle = get_center()
+				to += normal * (density + touch)
+				velocity = _touch(i, velocity, normal, Vector3.ZERO, middle, delta)
+				clear = 0.0
+			else:
+				clear = (-density - touch) * CLEARANCE_SHARE
+		_clear[i] = clear
+		_vel[i] = velocity
+		if _normal[i] != Vector3.ZERO:
+			if last_normal == Vector3.ZERO and holder == null:
+				_add_impact(to, _normal[i], _vol[i], _hit_speed, false)
+				_spray(i, to, _normal[i], _hit_speed, _hit_surface_velocity, middle)
+			_touching[i] += delta
+			if holder == null and _touching[i] > CLING_TIME:
 				_land(i, to, null)
 				continue
-			clear = (-density - r * LAND_REACH) * CLEARANCE_SHARE
-		_clear[i] = clear
-		if to.y - r * LAND_REACH < water_top and to.y - r * LAND_REACH < water.level_at(to):
+		else:
+			_touching[i] = 0.0
+		if to.y - touch < water_top and to.y - touch < water.level_at(to):
+			_add_impact(to, Vector3.UP, _vol[i], maxf(-velocity.y, 0.0), water.depth_at(to + Vector3.DOWN * touch) >= SPLASH_DEPTH)
 			_land(i, to, null)
 			continue
 		if to.y < PhysicalObject.FALL_LIMIT:
@@ -671,6 +792,119 @@ func _move_and_land(delta: float) -> void:
 	if low.x <= high.x:
 		_low = low
 		_high = high
+
+
+## Parcel k, moving at `velocity`, touches a surface facing `normal` and moving at `surface_velocity`
+## (as seen from the parcel's middle, `middle` being the water's): returns its velocity after. What
+## of its speed went into the surface is turned, SPLAT of it, into speed along it, away from the
+## middle of the water (water thrown at a wall splats out over it); it bounces back with
+## RESTITUTION of it. Along the surface it is slowed (SURFACE_DRAG) and it clings (ADHESION): on a
+## wall it runs down, off an overhang it drips.
+func _touch(k: int, velocity: Vector3, normal: Vector3, surface_velocity: Vector3, middle: Vector3, delta: float) -> Vector3:
+	var relative := velocity - surface_velocity
+	var into := relative.dot(normal)
+	var along := relative - normal * into
+	_hit_speed = maxf(-into, 0.0)
+	_hit_surface_velocity = surface_velocity
+	if into < 0.0:
+		var out := _pos[k] - middle
+		out -= normal * out.dot(normal)
+		if out.length_squared() < 1e-4:
+			out = along
+		if out.length_squared() > 1e-8:
+			along += out.normalized() * (-into * SPLAT)
+		into *= -RESTITUTION
+	along *= exp(-SURFACE_DRAG * delta)
+	_normal[k] = normal
+	return surface_velocity + along + normal * (into - ADHESION * delta)
+
+
+## How fast the surface of `collider` moves at `point` (m/s).
+static func _surface_velocity(collider: Object, point: Vector3) -> Vector3:
+	var body := collider as RigidBody3D
+	if body != null:
+		return body.linear_velocity + body.angular_velocity.cross(point - body.global_position)
+	var mover := collider as CharacterBody3D
+	if mover != null:
+		return mover.velocity
+	return Vector3.ZERO
+
+
+## Which way the terrain's matter faces at `at` (just outside it, `density` the grid's value there),
+## from how its density changes around; ZERO where it doesn't change (deep inside).
+static func _terrain_normal(grid: VoxelGrid, at: Vector3, density: float) -> Vector3:
+	var h := grid.spacing * 0.5
+	var change := Vector3(
+		clampf(grid.sample(at + Vector3(h, 0.0, 0.0)) - density, -2.0 * h, 2.0 * h),
+		clampf(grid.sample(at + Vector3(0.0, h, 0.0)) - density, -2.0 * h, 2.0 * h),
+		clampf(grid.sample(at + Vector3(0.0, 0.0, h)) - density, -2.0 * h, 2.0 * h))
+	if change.length_squared() < 0.0025 * h * h:
+		return Vector3.ZERO
+	return -change.normalized()
+
+
+## Parcel k, at `at`, hit a surface facing `normal` (moving at `surface_velocity`) at `speed` (m/s):
+## the harder, the more of its water it throws off as spray (see SPRAY_SPEED), drops flung off the
+## surface, away from `middle` (the water's middle) along it. Its water is shared, never made: what
+## the drops carry, it carries less of (none is sprayed when there is no room for drops).
+func _spray(k: int, at: Vector3, normal: Vector3, speed: float, surface_velocity: Vector3, middle: Vector3) -> void:
+	var share := SPRAY_SHARE * clampf((speed - SPRAY_SPEED) / (SPRAY_FULL_SPEED - SPRAY_SPEED), 0.0, 1.0)
+	var each := _vol[k] * share / SPRAY_DROPS
+	if each < MIN_SPRAY_VOLUME:
+		return
+	var world := _liquids.get_world()
+	var drops := world.drops if world != null else null
+	if drops == null:
+		return
+	# Two directions along the surface, and the one away from the middle of the water.
+	var side := normal.cross(Vector3.RIGHT if absf(normal.x) < 0.9 else Vector3.FORWARD).normalized()
+	var other := normal.cross(side)
+	var away := at - middle
+	away -= normal * away.dot(normal)
+	var lift := radius_of(each) * 1.5
+	for d in SPRAY_DROPS:
+		var turn := randf() * TAU
+		var along := side * cos(turn) + other * sin(turn)
+		if away.length_squared() > 1e-4:
+			along = (along * 0.6 + away.normalized()).normalized()
+		var steep := randf_range(0.2, 0.8)
+		var direction := (normal * steep + along * (1.0 - steep)).normalized()
+		var velocity := surface_velocity + direction * speed * randf_range(SPRAY_LAUNCH_MIN, SPRAY_LAUNCH_MAX)
+		if drops.emit(at + normal * lift, velocity, each):
+			_vol[k] -= each
+	_rad[k] = radius_of(_vol[k])
+
+
+## `water_volume` m³ of it hit a surface facing `normal` at `at`, at `speed` (m/s) (`in_water`: it
+## fell into water deep enough to splash): gathered into the splash being made. Water arriving
+## slower than Liquids.SPLASH_MIN_SPEED (running down a wall to its foot) doesn't splash.
+func _add_impact(at: Vector3, normal: Vector3, water_volume: float, speed: float, in_water: bool) -> void:
+	if speed < Liquids.SPLASH_MIN_SPEED:
+		return
+	_impact_volume += water_volume
+	_impact_at += at * water_volume
+	_impact_normal += normal * water_volume
+	_impact_speed += speed * water_volume
+	if in_water:
+		_impact_in_water += water_volume
+
+
+## IMPACT_WINDOW after the first parcel hit (or once all its water has landed), the water that hit
+## makes one splash.
+func _gather_splash(delta: float) -> void:
+	if _impact_volume <= 0.0:
+		return
+	_impact_time += delta
+	if _impact_time < IMPACT_WINDOW and not _pos.is_empty():
+		return
+	var normal := _impact_normal.normalized() if _impact_normal.length_squared() > 1e-8 else Vector3.UP
+	_liquids.splash(_impact_at / _impact_volume, normal, _impact_volume, _impact_speed / _impact_volume, _impact_in_water > _impact_volume * 0.5)
+	_impact_volume = 0.0
+	_impact_at = Vector3.ZERO
+	_impact_normal = Vector3.ZERO
+	_impact_speed = 0.0
+	_impact_in_water = 0.0
+	_impact_time = 0.0
 
 
 ## Parcel k landed at `at` (on `collider`, or on the terrain or its water when null).
@@ -718,7 +952,8 @@ func _split() -> void:
 		if root == kept:
 			continue
 		var members: PackedInt32Array = groups[root]
-		if members.size() == 1 and _vol[members[0]] < DROP_VOLUME and drops != null:
+		# (A lone parcel touching something stays water that runs along it, not a drop.)
+		if members.size() == 1 and _vol[members[0]] < DROP_VOLUME and drops != null and _normal[members[0]] == Vector3.ZERO:
 			var k := members[0]
 			var source: PhysicsBody3D = poured_from if is_instance_valid(poured_from) else null
 			if drops.emit(_pos[k], _vel[k], _vol[k], source):
@@ -735,7 +970,10 @@ func _split() -> void:
 		piece._ignore_time = minf(_ignore_time, RELEASE_CLEAR)
 		for k in members:
 			piece._append(_pos[k], _vel[k], _vol[k], _born[k])
-			piece._prev[piece._prev.size() - 1] = _prev[k]
+			var last := piece._prev.size() - 1
+			piece._prev[last] = _prev[k]
+			piece._normal[last] = _normal[k]
+			piece._touching[last] = _touching[k]
 			_landed[k] = 1 # Gone from this body (its water goes with the piece).
 			_vol[k] = 0.0
 		piece._update_bounds()
@@ -880,6 +1118,8 @@ func _append(at: Vector3, velocity: Vector3, water_volume: float, born := -1) ->
 	var r := radius_of(water_volume)
 	_rad.append(r)
 	_born.append(born if born >= 0 else Engine.get_physics_frames())
+	_normal.append(Vector3.ZERO)
+	_touching.append(0.0)
 	_clear.append(0.0)
 	if _pos.size() == 1:
 		_low = at
@@ -901,6 +1141,8 @@ func _remove(k: int) -> void:
 		_vol[k] = _vol[last]
 		_rad[k] = _rad[last]
 		_born[k] = _born[last]
+		_normal[k] = _normal[last]
+		_touching[k] = _touching[last]
 		_clear[k] = _clear[last]
 		if _landed.size() > last:
 			_landed[k] = _landed[last]
@@ -910,6 +1152,8 @@ func _remove(k: int) -> void:
 	_vol.resize(last)
 	_rad.resize(last)
 	_born.resize(last)
+	_normal.resize(last)
+	_touching.resize(last)
 	_clear.resize(last)
 	if _landed.size() > last:
 		_landed.resize(last)
@@ -922,6 +1166,8 @@ func _clear_parcels() -> void:
 	_vol.clear()
 	_rad.clear()
 	_born.clear()
+	_normal.clear()
+	_touching.clear()
 	_clear.clear()
 	_landed.clear()
 	_view.multimesh.visible_instance_count = 0

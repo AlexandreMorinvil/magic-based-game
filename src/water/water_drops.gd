@@ -133,7 +133,7 @@ func _physics_process(delta: float) -> void:
 		_ray.to = to
 		var hit := space.intersect_ray(_ray)
 		if not hit.is_empty():
-			_land(k, hit["position"], hit["collider"])
+			_land(k, hit["position"], hit["collider"], hit["normal"])
 		elif water != null and water.level_at(to) > to.y:
 			_land(k, to, null)
 		elif to.y < PhysicalObject.FALL_LIMIT:
@@ -163,10 +163,19 @@ func _process(_delta: float) -> void:
 		multimesh.set_instance_transform(k, Transform3D(basis, _previous[k].lerp(_positions[k], fraction)))
 
 
-## Drop k landed at `at` on `collider` (null: the water lying on the terrain, or nothing).
-func _land(k: int, at: Vector3, collider: Object) -> void:
+## Drop k landed at `at` on `collider` (null: the water lying on the terrain, or nothing), whose
+## surface faces `normal` there. On a floor it lands; on a wall, a rock's side or a character it
+## becomes water touching it (a body of one parcel, Liquids.add_touching()), which runs down it.
+func _land(k: int, at: Vector3, collider: Object, normal := Vector3.UP) -> void:
 	var amount := _volumes[k]
 	var rock := collider as Rock
+	var liquids := _world.liquids if _world != null else null
+	if normal.y < LiquidBody.FLOOR_NORMAL and liquids != null and not (rock != null and rock.get_rid() != _sources[k] and liquids.catches(rock, at, _radii[k])):
+		var velocity := _velocities[k]
+		velocity -= normal * minf(velocity.dot(normal), 0.0)
+		if liquids.add_touching(at + normal * _radii[k] * LiquidBody.LAND_REACH, velocity, amount) != null:
+			_splash(at, k)
+			return
 	if rock != null and rock.get_rid() != _sources[k]:
 		# (Water that ran out of a rock's hollow doesn't fall back into it.)
 		var pocket := WaterPocket.attach(rock)
@@ -175,6 +184,11 @@ func _land(k: int, at: Vector3, collider: Object) -> void:
 	var water := _world.water if _world != null else null
 	if amount > 0.0 and water != null:
 		water.add(at, amount, water.cell_size, _velocities[k])
+	_splash(at, k)
+
+
+## Drop k's small splash where it landed, within the budget.
+func _splash(at: Vector3, k: int) -> void:
 	if _splash_budget >= 1.0 and _world != null:
 		_splash_budget -= 1.0
 		_world.emit_effect(&"water_drop", at, {"volume": _volumes[k], "speed": _velocities[k].length()})

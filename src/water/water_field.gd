@@ -1499,6 +1499,8 @@ func _ready_around(t: int) -> void:
 			if _tile_ready[n] == 0:
 				_tile_ready[n] = 1
 				_read_tile_ground(n)
+				# Drawn with its real floor, so the water beside it meets its ground, not a wall.
+				_undrawn[n] = true
 
 
 ## Reads the ground of a tile's columns from the terrain, and links them to their neighbours.

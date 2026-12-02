@@ -50,6 +50,8 @@ const float DRAWN_DEPTH = 0.002;
 // Where a dry column has no water next to it, the surface is put this far below its ground (m, out
 // of sight).
 const float HIDDEN_DROP = 0.6;
+// Depth (m) below zero given to dry columns (see vertex()).
+const float DRY_DEPTH = 0.0005;
 // Floors are drawn no higher than this (m): the walls around the field are far higher.
 const float FLOOR_CAP = 60.0;
 // The water is never drawn running faster than this (m/s).
@@ -68,6 +70,9 @@ const float SHIFT_SPEED = 0.05;
 const float FALL_HEIGHT = 0.2;
 // How fast the streaks of falling water run down its face (m/s).
 const float FALL_SPEED = 2.2;
+// Water going over a ledge (m deep at the lip) is drawn falling from FALL_FILM, fully from FALL_SHEET.
+const float FALL_FILM = 0.008;
+const float FALL_SHEET = 0.05;
 // Where things landed in the water, newest written over the oldest (WaterSurface): world x, world
 // z, the impact_clock time it landed (s), and how strong it was (0..1; 0: none).
 uniform vec4 impacts[8];
@@ -93,7 +98,8 @@ varying vec2 water_velocity;
 varying float water_steepness;
 varying vec3 world_position;
 // 1 at the lip and at the foot of a ledge the water falls off (so 1 all over the face between
-// them), and 1 at the foot alone for water_foot.
+// them), and 1 at the foot alone for water_foot; less where the water going over is shallower than
+// FALL_SHEET, none for a film thinner than FALL_FILM.
 varying float water_fall;
 varying float water_foot;
 
@@ -111,39 +117,34 @@ vec4 column_at(ivec2 c) {
 	return v;
 }
 
-// The height the surface is drawn at over a column, from the column and its four neighbours: its
+float wet_level(vec4 v) {
+	return v.g > DRAWN_DEPTH ? v.r + v.g : -1.0e9;
+}
+
+// The height the surface is drawn at over a column, from the column and its eight neighbours: its
 // own surface if it is wet; if it is dry, the highest wet neighbour's surface, but no higher than
 // its own floor (so the bank cuts it), or out of sight below its floor if no neighbour is wet.
-float drawn_level(vec4 here, vec4 a, vec4 b, vec4 c, vec4 d) {
+// (The diagonal neighbours count too: the mesh joins them. A dry column touching the water only at
+// a corner, hidden below its own floor, would pull a thin sliver of water up to it: up the side of
+// a wall, a needle of water as tall as the wall.)
+float drawn_level(vec4 here, vec4 a, vec4 b, vec4 c, vec4 d, vec4 e, vec4 f, vec4 g, vec4 h) {
 	if (here.g > DRAWN_DEPTH) {
 		return here.r + here.g;
 	}
-	float beside = -1.0e9;
-	if (a.g > DRAWN_DEPTH) {
-		beside = max(beside, a.r + a.g);
-	}
-	if (b.g > DRAWN_DEPTH) {
-		beside = max(beside, b.r + b.g);
-	}
-	if (c.g > DRAWN_DEPTH) {
-		beside = max(beside, c.r + c.g);
-	}
-	if (d.g > DRAWN_DEPTH) {
-		beside = max(beside, d.r + d.g);
-	}
+	float beside = max(max(max(wet_level(a), wet_level(b)), max(wet_level(c), wet_level(d))),
+			max(max(wet_level(e), wet_level(f)), max(wet_level(g), wet_level(h))));
 	return beside > -1.0e8 ? min(beside, here.r) : here.r - HIDDEN_DROP;
 }
 
 void vertex() {
 	vec3 world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	ivec2 c = ivec2(round((world.xz - field_origin) / cell_size));
-	// The columns up to two away (index: (dz + 2) * 5 + dx + 2), but for the four corners, which
-	// are not needed: the column, the eight around it, and their neighbours.
+	// The columns up to two away (index: (dz + 2) * 5 + dx + 2): the column, the eight around it,
+	// and theirs.
 	vec4 raw[25];
 	for (int dz = -2; dz <= 2; dz++) {
 		for (int dx = -2; dx <= 2; dx++) {
-			bool corner = abs(dx) == 2 && abs(dz) == 2;
-			raw[(dz + 2) * 5 + dx + 2] = corner ? vec4(0.0) : column_at(c + ivec2(dx, dz));
+			raw[(dz + 2) * 5 + dx + 2] = column_at(c + ivec2(dx, dz));
 		}
 	}
 	// The column and the eight around it (index: (dz + 1) * 3 + dx + 1): drawn surface height, floor.
@@ -151,7 +152,8 @@ void vertex() {
 	for (int dz = -1; dz <= 1; dz++) {
 		for (int dx = -1; dx <= 1; dx++) {
 			int i = (dz + 2) * 5 + dx + 2;
-			around[(dz + 1) * 3 + dx + 1] = vec2(drawn_level(raw[i], raw[i - 1], raw[i + 1], raw[i - 5], raw[i + 5]), raw[i].r);
+			float drawn = drawn_level(raw[i], raw[i - 1], raw[i + 1], raw[i - 5], raw[i + 5], raw[i - 6], raw[i - 4], raw[i + 4], raw[i + 6]);
+			around[(dz + 1) * 3 + dx + 1] = vec2(drawn, raw[i].r);
 		}
 	}
 	vec2 here = around[4];
@@ -174,8 +176,11 @@ void vertex() {
 		bool foot = n.x - n.y > DRAWN_DEPTH && here.y < n.y - FALL_HEIGHT && raw_level < n.y;
 		across[k] = lip || foot;
 		if (k % 2 == 1 && (lip || foot)) {
-			water_fall = 1.0;
-			water_foot = foot ? 1.0 : water_foot;
+			// As strong as the water going over is deep: a film over an edge (water thrown on top of a
+			// boulder) only wets the face, it isn't a curtain of white water.
+			float sheet = smoothstep(FALL_FILM, FALL_SHEET, lip ? raw_level - here.y : n.x - n.y);
+			water_fall = max(water_fall, sheet);
+			water_foot = foot ? max(water_foot, sheet) : water_foot;
 			if (lip) {
 				to_edge += vec2(float(k % 3 - 1), float(k / 3 - 1));
 			}
@@ -213,7 +218,10 @@ void vertex() {
 	}
 	slope_x *= 0.25;
 	slope_z *= 0.25;
-	water_depth = level - here.y;
+	// A dry column's depth is at most -DRY_DEPTH, not 0: a triangle with no wet corner is then below
+	// zero all over, not zero along an edge, where rounding let thin slivers of it through (a tall
+	// triangle up the side of a wall drew a dotted line up into the sky).
+	water_depth = wet_here ? level - here.y : min(level - here.y, 0.0) - DRY_DEPTH;
 	water_steepness = length(vec2(slope_x, slope_z)) / (2.0 * cell_size);
 	// A thin sheet of water lies flat on the ground: only water with some depth shows its waves.
 	vec3 waved = normalize(vec3(-slope_x, 2.0 * cell_size, -slope_z));
