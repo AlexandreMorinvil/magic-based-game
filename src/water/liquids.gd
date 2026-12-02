@@ -38,6 +38,11 @@ const SPLASH_MIN_SPEED := 3.0
 const SPLAT_VOLUME := 0.02
 
 var _bodies: Array[LiquidBody] = []
+## PROTOTYPE (prototype/mesh-water): big water drawn as meshes, stepped after the bodies: held or
+## thrown shells (LiquidShell) and waves (WaterWave).
+var _big: Array[Node3D] = []
+## Time (ms) the last physics step of the big water took.
+var last_big_step_ms := 0.0
 var _world: World
 var _space: PhysicsDirectSpaceState3D
 var _ray: PhysicsRayQueryParameters3D
@@ -83,6 +88,25 @@ func add(body: LiquidBody) -> void:
 	add_child(body)
 
 
+## PROTOTYPE: adds a shell (LiquidShell) or a wave (WaterWave).
+func add_big(node: Node3D) -> void:
+	_big.append(node)
+	add_child(node)
+
+
+## PROTOTYPE: the shells and waves now.
+func get_big() -> Array[Node3D]:
+	_prune_big()
+	return _big.duplicate()
+
+
+func _prune_big() -> void:
+	for k in range(_big.size() - 1, -1, -1):
+		var node := _big[k]
+		if not is_instance_valid(node) or node.is_queued_for_deletion() or node.call(&"is_discarded"):
+			_big.remove_at(k)
+
+
 ## The bodies in the air now.
 func get_bodies() -> Array[LiquidBody]:
 	_prune()
@@ -107,6 +131,9 @@ func total_volume() -> float:
 	for body in _bodies:
 		if not body.is_discarded():
 			sum += body.get_volume()
+	for node in _big:
+		if is_instance_valid(node) and not node.is_queued_for_deletion():
+			sum += node.call(&"get_volume")
 	return sum
 
 
@@ -120,16 +147,21 @@ func clear() -> void:
 		if is_instance_valid(body):
 			body.discard()
 	_bodies.clear()
+	for node in _big:
+		if is_instance_valid(node):
+			node.call(&"discard")
+	_big.clear()
 
 
 func _physics_process(delta: float) -> void:
 	_drop_budget = minf(_drop_budget + DROP_EFFECTS_PER_SECOND * delta, 3.0)
 	_splash_budget = minf(_splash_budget + SPLASH_EFFECTS_PER_SECOND * delta, 1.0)
+	_space = get_world_3d().direct_space_state
+	_step_big(delta)
 	if _bodies.is_empty():
 		last_step_ms = 0.0
 		return
 	var started := Time.get_ticks_usec()
-	_space = get_world_3d().direct_space_state
 	# Groups that come apart this step are added as new bodies: they move from the next step.
 	var stepping := _bodies.duplicate()
 	for body: LiquidBody in stepping:
@@ -139,6 +171,19 @@ func _physics_process(delta: float) -> void:
 	_merge_touching()
 	_keep_budget()
 	last_step_ms = (Time.get_ticks_usec() - started) / 1000.0
+
+
+## PROTOTYPE: steps the shells and waves (before the bodies: a shell's crown is a body).
+func _step_big(delta: float) -> void:
+	if _big.is_empty():
+		last_big_step_ms = 0.0
+		return
+	var started := Time.get_ticks_usec()
+	for node in _big.duplicate():
+		if is_instance_valid(node) and not node.is_queued_for_deletion():
+			node.call(&"step", delta)
+	_prune_big()
+	last_big_step_ms = (Time.get_ticks_usec() - started) / 1000.0
 
 
 #region Shared by the bodies

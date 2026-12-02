@@ -533,6 +533,17 @@ func level_at(at: Vector3) -> float:
 	return surface_of(cell_at(at))
 
 
+## PROTOTYPE (prototype/mesh-water): the top of what lies in the column under `at`, for water
+## running over it (WaterWave): its open water's surface, or its ground where it is dry. WALL outside
+## the water's area.
+func top_at(at: Vector3) -> float:
+	var column := cell_of(at)
+	if column < 0:
+		return WALL
+	_ensure_ready(column)
+	return ground[column] + obstacle[column] + depth[column]
+
+
 ## Depth of water at `at` (m), 0 where there is none (see cell_at()).
 func depth_at(at: Vector3) -> float:
 	var c := cell_at(at)

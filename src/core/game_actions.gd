@@ -25,12 +25,19 @@ const MANIPULATE_PULL := &"manipulate_pull"
 const SWITCH_ELEMENT := &"switch_element"
 ## Held: the mouse turns the held object instead of the view, and the wheel rolls it.
 const TURN_HELD := &"turn_held"
+## PROTOTYPE (prototype/mesh-water): giant water on and off; held giant water: ball or wall; send it
+## as a wave.
+const DEBUG_GIANT_WATER := &"debug_giant_water"
+const DEBUG_WATER_FORM := &"debug_water_form"
+const DEBUG_WATER_WAVE := &"debug_water_wave"
 
 ## Which Input Map action drives each logical intent button (see CharacterIntent).
 ## Magic systems only know the logical names; this is the only place they meet real keys.
 const INTENT_BUTTON_ACTIONS: Dictionary[StringName, StringName] = {
 	&"primary": ABILITY_PRIMARY,
 	&"secondary": ABILITY_SECONDARY,
+	&"form": DEBUG_WATER_FORM,
+	&"wave": DEBUG_WATER_WAVE,
 }
 
 ## Rows of the controls panel: [description, keys]. `keys` is either an Array of actions
@@ -64,6 +71,8 @@ const CONTROL_ROWS := [
 	["Debug info (FPS, speed)", [TOGGLE_DEBUG]],
 	["Test: hit yourself (knockback)", [DEBUG_SELF_HIT]],
 	["Test: change the earth mastery level", [DEBUG_MASTERY]],
+	["Prototype: giant water on / off (draw a whole pond as one surface)", [DEBUG_GIANT_WATER]],
+	["Prototype: giant water held: ball / wall · send it as a wave", [DEBUG_WATER_FORM, DEBUG_WATER_WAVE]],
 	["Pause and free the mouse", [PAUSE]],
 ]
 

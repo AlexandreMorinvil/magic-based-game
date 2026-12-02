@@ -8,7 +8,7 @@ extends RefCounted
 
 ## Logical buttons for magic. What each one does is decided by the character's magic system
 ## (from its data), so the same intent works for any kind of magic.
-const BUTTON_NAMES: Array[StringName] = [&"primary", &"secondary"]
+const BUTTON_NAMES: Array[StringName] = [&"primary", &"secondary", &"form", &"wave"]
 
 ## Desired movement on the ground: x = right, y = forward, length <= 1.
 var move := Vector2.ZERO

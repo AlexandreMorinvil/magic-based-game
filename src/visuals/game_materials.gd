@@ -10,6 +10,7 @@ const WATER_SHADER := preload("res://assets/shaders/water.gdshader")
 const WATER_DROPS_SHADER := preload("res://assets/shaders/water_drops.gdshader")
 const LIQUID_BODY_SHADER := preload("res://assets/shaders/liquid_body.gdshader")
 const HELD_WATER_SHADER := preload("res://assets/shaders/held_water.gdshader")
+const LIQUID_MESH_SHADER := preload("res://assets/shaders/liquid_mesh.gdshader")
 
 static var _cache := {}
 
@@ -40,6 +41,14 @@ static func water() -> ShaderMaterial:
 static func liquid_surface() -> ShaderMaterial:
 	var material := ShaderMaterial.new()
 	material.shader = LIQUID_BODY_SHADER
+	return material
+
+
+## PROTOTYPE (prototype/mesh-water): big water drawn as a mesh (LiquidShell, WaterWave). Not shared:
+## each sets its own uniforms.
+static func liquid_mesh() -> ShaderMaterial:
+	var material := ShaderMaterial.new()
+	material.shader = LIQUID_MESH_SHADER
 	return material
 
 

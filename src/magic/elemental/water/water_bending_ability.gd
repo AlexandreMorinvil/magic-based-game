@@ -20,7 +20,7 @@ extends Ability
 ##   The water's front leaves faster than its back: the slug draws out and breaks up as it flies.
 ## - `secondary` lets go of it: it falls.
 
-enum State { IDLE, HOLDING }
+enum State { IDLE, HOLDING, HOLDING_SHELL }
 
 const AIM_RAY_LENGTH := 150.0
 ## How long the arms keep pointing at the target after a throw (s).
@@ -56,6 +56,31 @@ var _follow_through_point := Vector3.ZERO
 var _last_center := Vector3.ZERO
 var _ray := PhysicsRayQueryParameters3D.new()
 
+## PROTOTYPE (branch prototype/mesh-water): giant water. On (G, for every caster), a click on water
+## draws up to `giant_volume` m³ (a whole pond) from GIANT_DRAW_RADIUS around the aim, and holds it as
+## one surface (LiquidShell) in front of the caster: {form} switches it between a ball and a wall,
+## {primary} throws it, {wave} sends it down as a wave running along the aim (WaterWave), {secondary}
+## lets go. No energy, no capacity limit: it is only there to see big water.
+static var giant := false
+const GIANT_DRAW_RADIUS := 7.5
+const GIANT_MIN_VOLUME := 2.0
+const GIANT_MAX_VOLUME := 80.0
+const GIANT_VOLUME_STEP := 5.0
+const GIANT_THROW_SPEED := 13.0
+## The control holding giant water (see LiquidShell's form_* variables), how fast its form moves at
+## most (m/s), how far it leads the water (m), and the gap (m) between the caster and the water.
+const GIANT_GRIP := 45.0
+const GIANT_STIFFNESS := 14.0
+const GIANT_DAMPING := 4.5
+const GIANT_SHAPING := 60.0
+const GIANT_MAX_FORM_SPEED := 9.0
+const GIANT_LEAD := 2.0
+const GIANT_GAP := 2.5
+var giant_volume := 60.0
+## The giant water held.
+var shell: LiquidShell
+var _giant_distance := 0.0
+
 
 func _init(ability_definition: AbilityDefinition, owner_magic: MagicSystem) -> void:
 	super(ability_definition, owner_magic)
@@ -75,17 +100,24 @@ func tick(intent: CharacterIntent, delta: float) -> void:
 	match state:
 		State.IDLE:
 			if intent.adjust != 0:
-				draw_volume = clampf(draw_volume + intent.adjust * data.draw_volume_step, data.min_draw_volume, get_capacity())
+				if giant:
+					giant_volume = clampf(giant_volume + intent.adjust * GIANT_VOLUME_STEP, GIANT_MIN_VOLUME, GIANT_MAX_VOLUME)
+				else:
+					draw_volume = clampf(draw_volume + intent.adjust * data.draw_volume_step, data.min_draw_volume, get_capacity())
 			_update_target(intent)
 			if trigger.pressed and not _await_release:
 				_start()
 		State.HOLDING:
 			_tick_holding(intent, trigger, secondary, delta)
+		State.HOLDING_SHELL:
+			_tick_holding_shell(intent, trigger, secondary, delta)
 
 
 func cancel() -> void:
 	if state == State.HOLDING and is_instance_valid(body) and body.holder == caster:
 		body.release(body.get_velocity(), 0.0)
+	if state == State.HOLDING_SHELL and is_instance_valid(shell) and shell.holder == caster:
+		shell.release(shell.get_velocity())
 	_clear_state()
 	_target = {}
 	_follow_through = 0.0
@@ -118,12 +150,18 @@ func wants_aim_stance() -> bool:
 
 
 func get_move_speed_multiplier() -> float:
+	if state == State.HOLDING_SHELL:
+		return 0.75
 	if state != State.HOLDING or not is_instance_valid(body):
 		return 1.0
 	return lerpf(1.0, data.full_load_speed, clampf(body.get_volume() / get_capacity(), 0.0, 1.0))
 
 
 func get_hint() -> String:
+	if state == State.HOLDING_SHELL:
+		if _charging:
+			return "Release {primary} to throw"
+		return "{primary} throw · {secondary} let go · {form} ball / wall · {wave} send it as a wave · {adjust} push / pull"
 	if state == State.HOLDING:
 		if _charging:
 			return "Release {primary} to throw"
@@ -132,7 +170,7 @@ func get_hint() -> String:
 		&"water":
 			if not _target.get("valid", false):
 				return String(_target.get("reason", ""))
-			return "{primary} draw %s of water · {adjust} how much" % _format_volume(_target.get("volume", draw_volume))
+			return "{primary} draw %s of water%s · {adjust} how much" % [_format_volume(_target.get("volume", draw_volume)), " (giant)" if giant else ""]
 		&"water_body":
 			if not _target.get("valid", false):
 				return String(_target.get("reason", ""))
@@ -141,6 +179,8 @@ func get_hint() -> String:
 
 
 func get_target_preview() -> Dictionary:
+	if state == State.HOLDING_SHELL:
+		return {"kind": &"held", "position": shell.get_center(), "valid": true} if is_instance_valid(shell) else {}
 	if state == State.HOLDING:
 		if not is_instance_valid(body):
 			return {}
@@ -153,6 +193,8 @@ func get_charge() -> float:
 
 
 func get_focus_point() -> Variant:
+	if state == State.HOLDING_SHELL and is_instance_valid(shell):
+		return shell.get_center()
 	if state == State.HOLDING and is_instance_valid(body):
 		return body.get_center()
 	if _follow_through > 0.0:
@@ -161,6 +203,8 @@ func get_focus_point() -> Variant:
 
 
 func get_status_text() -> String:
+	if giant:
+		return "giant water (prototype): draws up to %s" % _format_volume(giant_volume)
 	return "holds up to %s" % _format_volume(get_capacity())
 
 #endregion
@@ -189,6 +233,8 @@ func _draw(point: Vector3) -> bool:
 	var water := world.water
 	if water == null:
 		return false
+	if giant:
+		return _draw_giant(point)
 	var wanted := minf(draw_volume, get_capacity())
 	var cost := data.draw_cost + data.draw_cost_per_m3 * wanted
 	if not magic.can_pay(cost):
@@ -341,9 +387,138 @@ func _charge_amount() -> float:
 func _clear_state() -> void:
 	state = State.IDLE
 	body = null
+	shell = null
 	_charging = false
 	_charge_time = 0.0
 	_rise_time = INF
+
+#endregion
+
+#region Giant water (prototype)
+
+func _draw_giant(point: Vector3) -> bool:
+	var water := world.water
+	var taken := water.take(point, GIANT_DRAW_RADIUS, giant_volume)
+	if taken < GIANT_MIN_VOLUME * 0.5:
+		if taken > 0.0:
+			water.add(point, taken, GIANT_DRAW_RADIUS)
+		return false
+	var start := point + Vector3.UP * (LiquidBody.radius_of(taken) + 0.2)
+	shell = LiquidShell.create(taken, start)
+	world.liquids.add_big(shell)
+	shell.grab(caster)
+	state = State.HOLDING_SHELL
+	_giant_distance = 0.0
+	_rise_time = 0.0
+	_rise_from = start
+	_last_center = start
+	_charging = false
+	_charge_time = 0.0
+	_await_release = true
+	world.emit_effect(&"water_drawn", point, {"volume": taken, "source": caster.get_instance_id()})
+	return true
+
+
+func _tick_holding_shell(intent: CharacterIntent, trigger: IntentButton, secondary: IntentButton, delta: float) -> void:
+	if not is_instance_valid(shell) or shell.is_discarded() or shell.holder != caster:
+		_clear_state()
+		return
+	if secondary.pressed:
+		shell.release(shell.get_velocity())
+		world.emit_effect(&"water_released", shell.get_center(), {"volume": shell.get_volume()})
+		_clear_state()
+		return
+	var form_button := intent.button(&"form")
+	if form_button != null and form_button.pressed:
+		shell.form = LiquidShell.Form.WALL if shell.form == LiquidShell.Form.BALL else LiquidShell.Form.BALL
+	var wave_button := intent.button(&"wave")
+	if wave_button != null and wave_button.pressed:
+		_send_wave(intent)
+		return
+	if intent.adjust != 0:
+		_giant_distance = clampf(_giant_distance + intent.adjust * data.hold_distance_step, -1.0, 8.0)
+	if trigger.pressed and not _charging and not _await_release:
+		_charging = true
+		_charge_time = 0.0
+	if _charging:
+		_charge_time += delta
+		if not trigger.held:
+			_throw_shell(intent)
+			return
+	var flat := _flat_aim(intent)
+	var center := _giant_hold_point(intent, flat)
+	var rise := data.rise_time * 2.0
+	if _rise_time < rise:
+		# Rising out of the surface: up first, then over to the caster.
+		_rise_time += delta
+		var s := smoothstep(0.0, 1.0, clampf(_rise_time / rise, 0.0, 1.0))
+		var lift := _rise_from + Vector3.UP * (data.rise_height + 1.0)
+		center = _rise_from.lerp(lift, s).lerp(lift.lerp(center, s), s)
+	var wanted_velocity := Vector3.ZERO
+	if _last_center.is_finite():
+		wanted_velocity = ((center - _last_center) / maxf(delta, 1e-4)).limit_length(GIANT_MAX_FORM_SPEED)
+	_last_center = center
+	var middle := shell.get_center()
+	shell.form_center = middle + (center - middle).limit_length(GIANT_LEAD)
+	shell.form_velocity = wanted_velocity
+	shell.form_basis = Basis(Vector3.UP.cross(flat).normalized(), Vector3.UP, flat)
+	shell.grip = GIANT_GRIP
+	shell.stiffness = GIANT_STIFFNESS
+	shell.damping = GIANT_DAMPING
+	shell.shaping = GIANT_SHAPING
+
+
+## The aim, made level (the way the caster faces when it is straight up or down).
+func _flat_aim(intent: CharacterIntent) -> Vector3:
+	var flat := Vector3(intent.aim_direction.x, 0.0, intent.aim_direction.z)
+	if flat.length_squared() < 1e-4:
+		flat = -caster.global_basis.z
+		flat.y = 0.0
+	return flat.normalized()
+
+
+## Where giant water is held: in front of the caster, its near side GIANT_GAP away, its bottom
+## just off the ground (aiming up lifts it); charging a throw draws it back.
+func _giant_hold_point(intent: CharacterIntent, flat: Vector3) -> Vector3:
+	var half := LiquidShell.form_half_size(shell.form, shell.get_volume())
+	var feet := caster.global_position
+	var distance := half.z + GIANT_GAP + _giant_distance - 1.0 * _charge_amount()
+	var point := feet + flat * distance
+	point.y = feet.y + half.y + 0.5 + maxf(intent.aim_direction.y, 0.0) * distance
+	return point
+
+
+func _throw_shell(intent: CharacterIntent) -> void:
+	var charge := _charge_amount()
+	var speed := GIANT_THROW_SPEED * lerpf(1.0, data.charge_speed_multiplier, charge)
+	var from := shell.get_center()
+	var target := _throw_target(intent)
+	if (target - from).dot(intent.aim_direction) < 2.0:
+		target = from + intent.aim_direction * 20.0
+	shell.release(Ballistics.launch_velocity(from, target, speed, LiquidBody.gravity()))
+	_follow_through = FOLLOW_THROUGH_TIME
+	_follow_through_point = target
+	world.emit_effect(&"water_thrown", from, {"speed": speed, "charge": charge, "volume": shell.get_volume()})
+	_clear_state()
+
+
+## Sends the giant water down in front of the caster as a wave running along the aim: it falls onto
+## the ground there and pours into the wave (LiquidShell.feed_wave).
+func _send_wave(intent: CharacterIntent) -> void:
+	var flat := _flat_aim(intent)
+	var water := world.water
+	var middle := shell.get_center()
+	var ground := water.top_at(middle) if water != null else caster.global_position.y
+	if ground >= WaterField.WALL:
+		ground = caster.global_position.y
+	var wave := WaterWave.create(water, Vector3(middle.x, ground, middle.z), flat)
+	world.liquids.add_big(wave)
+	shell.feed_wave = wave
+	shell.release(flat * WaterWave.SPEED + Vector3.DOWN * 4.0)
+	_follow_through = FOLLOW_THROUGH_TIME
+	_follow_through_point = middle + flat * 10.0
+	world.emit_effect(&"water_thrown", middle, {"speed": WaterWave.SPEED, "charge": 0.0, "volume": shell.get_volume()})
+	_clear_state()
 
 #endregion
 
@@ -383,16 +558,16 @@ func _update_target(intent: CharacterIntent) -> void:
 	else:
 		_target = {"kind": &"water", "valid": false, "reason": "Aim at water (a pond, a puddle), or stand in it, to draw it out"}
 		return
-	var wanted := minf(draw_volume, get_capacity())
-	var around := Vector3.ONE * data.draw_radius
+	var wanted := giant_volume if giant else minf(draw_volume, get_capacity())
+	var around := Vector3.ONE * (GIANT_DRAW_RADIUS if giant else data.draw_radius)
 	var available := water.volume_in(AABB(point - around, around * 2.0))
 	var amount := minf(wanted, available)
 	var reason := ""
 	if Vector2(point.x - caster.global_position.x, point.z - caster.global_position.z).length() > data.draw_range:
 		reason = "Too far"
-	elif amount < data.min_draw_volume:
+	elif amount < (GIANT_MIN_VOLUME if giant else data.min_draw_volume):
 		reason = "Not enough water here"
-	elif not magic.can_pay(data.draw_cost + data.draw_cost_per_m3 * amount):
+	elif not giant and not magic.can_pay(data.draw_cost + data.draw_cost_per_m3 * amount):
 		reason = "Not enough energy"
 	_target = {"kind": &"water", "position": point, "normal": Vector3.UP, "radius": data.draw_radius * 0.6, "outline": &"circle",
 		"volume": amount, "valid": reason == "", "reason": reason}
