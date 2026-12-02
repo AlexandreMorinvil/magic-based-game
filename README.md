@@ -537,11 +537,18 @@ Breaking:
 
 Water:
 
-- The water is a height field: one water surface per column of the terrain grid (1/3 m). Water can't
-  lie under other water or be held up under a ceiling. Water pouring off a ledge falls as a straight
-  sheet of streaked white water from the edge down to the water about a column (1/3 m) away, not in
-  an arc, and a tall fall looks like a wall of water. Water does pour through a hole in a wall
-  and under an overhang. Tunnels dug later will need the model extended.
+- The water is a height field per column of the terrain grid (1/3 m), with one more cell for each
+  enclosed space in the column: water can lie in a tunnel under the pond, pour through a hole in a
+  wall and run under an overhang, and a flooded tunnel holds it under pressure (water rises up a
+  shaft to the level of the pond feeding it). Each enclosed space holds one body of water on its
+  floor: no air pocket trapped under water against a ceiling. A flooded tunnel at rest can be about
+  a centimetre out of level from end to end, and a character swimming in one floats up to its
+  ceiling (there is no diving). Water pouring off a ledge falls as a straight sheet of streaked white
+  water from the edge down to the water about a column (1/3 m) away, not in an arc, and a tall fall
+  looks like a wall of water; water pouring out of a hole in a wall isn't drawn as falling.
+- A hole in a wall lets water through only as fast as its opening allows: the cistern drains about a
+  fifth more slowly through the plug's hole than before enclosed spaces were modelled (then the water
+  in the wall could stand higher than the hole's roof).
 - Cost: still water costs nothing (checking the bodies near it is about 0.05 ms per frame). After a
   rock splashes into the pond, about 0.3 ms per frame (in the game window) for the 8 seconds until it
   is still again. Emptying the cistern is the heaviest case: about 1 to 1.5 ms per frame for the

@@ -19,6 +19,8 @@ extends SceneTree
 ## and overlapping, keeping every pit open and its stone solid), and denting the ground (a crater with a rim that
 ## keeps the ground's matter, less in stone, a blast), and the water (ponds at rest costing
 ## nothing, water pouring into a trench dug from the pond and out of the cistern down its channel,
+## water lying in a tunnel dug under the pond and, broken into from the pond, filling it under
+## pressure and rising up a shaft to the pond's level,
 ## rocks splashing in, sinking slowly and pushing the water aside, wading and swimming, a body of
 ## water taken out and landing back, held, thrown, breaking up, merging, within its parcel budget and
 ## hitting the dummy, water bending (Tab to switch to water and back, water drawn out of the pond or from
@@ -90,7 +92,7 @@ func _run() -> void:
 		_test_mastery_limits, _test_settling, _test_rock_knocks, _test_heavy_rocks, _test_heavy_rocks_plow,
 		_test_crushing, _test_crushing_rocks,
 		_test_rock_breaking, _test_craters, _test_snapping, _test_limits_and_reset,
-		_test_water_at_rest, _test_water_digging, _test_water_cistern, _test_water_flood_sleeps, _test_water_falls, _test_water_puddles, _test_water_surface, _test_water_push, _test_water_bodies,
+		_test_water_at_rest, _test_water_digging, _test_water_cistern, _test_water_flood_sleeps, _test_water_falls, _test_water_tunnel, _test_water_puddles, _test_water_surface, _test_water_push, _test_water_bodies,
 		_test_wading_and_swimming, _test_water_taken, _test_liquid_body, _test_water_bending, _test_water_carried, _test_hollow_rocks, _test_dented_rock_closed, _test_dent_never_goes_through, _test_pitted_platform, _test_water_bed_extraction, _test_water_reset,
 		_test_hud_and_pause,
 	]
@@ -2196,35 +2198,111 @@ func _test_water_falls() -> void:
 	var face := Vector3(Arena.CISTERN_CENTER.x, 0.55, Arena.CISTERN_CENTER.y + Arena.CISTERN_HALF)
 	terrain.extract(TerrainCarve.block(face, Vector3.BACK, Vector3.BACK, 0.82, 1), 0.25)
 	await _frames(2)
-	# The edge: along the middle of the hole, the first column whose next one (in +z) is more than
-	# FALL_HEIGHT lower.
-	var sx := water.size.x
+	# The edge: along the middle of the hole, the link from the hole (an enclosed space in the wall)
+	# out to the ditch beyond, whose sill stands more than FALL_HEIGHT over the ditch's floor.
 	var lip := -1
-	var z := Arena.CISTERN_CENTER.y + Arena.CISTERN_HALF - Arena.CISTERN_WALL
-	while z < Arena.CISTERN_CENTER.y + Arena.CISTERN_HALF + 0.5 and lip < 0:
-		var c := water.cell_of(Vector3(Arena.CISTERN_CENTER.x, 0.0, z))
-		if water.ground[c] - water.ground[c + sx] > WaterField.FALL_HEIGHT:
-			lip = c
-		z += water.cell_size
+	for l in water.link_a.size():
+		var hole := water.link_a[l]
+		var ditch := water.link_b[l]
+		if water.link_axis[l] == 2 and hole >= water.size.x * water.size.y and ditch < water.size.x * water.size.y and water.link_low[l] - water.ground[ditch] > WaterField.FALL_HEIGHT and absf(water.cell_position(hole).x - Arena.CISTERN_CENTER.x) < water.cell_size * 0.6:
+			lip = l
 	_check("the hole in the cistern's wall ends at a ledge over the ditch", lip >= 0, "")
 	if lip < 0:
 		return
+	var hole := water.link_a[lip]
+	var ditch := water.link_b[lip]
+	var sill := water.link_low[lip]
 	water.set_physics_process(false)
 	var deep := 0.0
 	var steps := 0
 	while steps < 60 * 8:
-		deep = water.depth[lip]
+		deep = minf(water.ground[hole] + water.depth[hole], water.ceiling[hole]) - sill
 		water.step(1.0 / 60.0) # One step of the field, as when it runs fast.
 		steps += 1
 		if steps % 60 == 0:
 			await process_frame
 	water.set_physics_process(true)
-	var below := water.ground[lip + sx] + water.depth[lip + sx]
+	var below := water.ground[ditch] + water.depth[ditch]
 	var expected := water.fall_rate(deep) # From the depth the step started with.
-	var detail := "after 8 s: %.3f m deep at the edge (ground %.3f m, water below at %.3f m), %.4f m³/s over it (weir rate %.4f)" % [deep, water.ground[lip], below, water.flow_z[lip], expected]
-	_check("the water in the hole stays deep right up to the edge, and falls off it", deep > 0.08 and below < water.ground[lip], detail)
-	_check("it pours over the edge at the weir rate", absf(water.flow_z[lip] - expected) < 0.01 * expected, detail)
+	var detail := "after 8 s: %.3f m deep over the sill (at %.3f m, water below at %.3f m), %.4f m³/s over it (weir rate %.4f)" % [deep, sill, below, water.link_flow[lip], expected]
+	_check("the water in the hole stays deep right up to the edge, and falls off it", deep > 0.08 and below < sill, detail)
+	_check("it pours over the edge at the weir rate", absf(water.link_flow[lip] - expected) < 0.01 * expected, detail)
 	_check("all the water is still there", absf(water.measure_volume() - total) < 1e-6, "%.6f -> %.6f m³" % [total, water.measure_volume()])
+
+
+## Water at several heights in one place. A tunnel dug under the pond (2 m tall, its roof half a
+## metre under the deepest of the pond's bed, out east beyond the bank, with a shaft up to the floor
+## at its end) is an enclosed space under the pond's water: it stays dry, nothing in it is in the
+## pond, and water poured into it lies in it, level, with the pond still over it. Breaking through the
+## pond's bed into it, the pond drains in, the tunnel fills, and the water rises up the shaft to the
+## pond's level (the full tunnel is under pressure). Not a drop is lost or made, and the water comes
+## to rest. The water alone is fast-forwarded.
+func _test_water_tunnel() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	var world: World = main.world
+	var water: WaterField = world.water
+	var surface: WaterSurface = world.arena.get_node("WaterSurface")
+	var total := water.measure_volume()
+	var z := Arena.POND_CENTER.y
+	const FLOOR := -4.4
+	const ROOF := -2.4
+	_dig_box(Vector3(-14.5, (FLOOR + ROOF) * 0.5, z), Vector3(5.5, (ROOF - FLOOR) * 0.5, 0.6))
+	_dig_box(Vector3(-9.6, (FLOOR + 1.0) * 0.5, z), Vector3(0.6, (1.0 - FLOOR) * 0.5, 0.6))
+	# (Digging lowers the bed over the tunnel by a few millimetres: the pond evens out.)
+	water.set_physics_process(false)
+	await _fast_forward(water, 10.0)
+	var under := Vector3(-16.0, FLOOR + 0.5, z) # In the tunnel, under the pond.
+	var far := Vector3(-11.0, FLOOR + 0.5, z) # In the tunnel, beyond the pond's bank.
+	var pond := Vector3(-16.0, 0.0, z)
+	var shaft := Vector3(-9.6, 0.0, z)
+	var spaces := water.enclosed_cells(water.cell_of(under))
+	var pond_level := water.level_at(pond)
+	_check("a tunnel dug under the pond is an enclosed space under the pond's water, and stays dry", spaces.size() == 1 and water.depth_at(pond) > 1.0 and water.level_at(under) == -INF and absf(pond_level - Arena.POND_LEVEL) < 0.003 and absf(water.measure_volume() - total) < 1e-6, "%d spaces under the pond, pond %.3f m deep at %.4f m, tunnel %s" % [spaces.size(), water.depth_at(pond), pond_level, water.level_at(under)])
+	_check("nothing in the tunnel is in the pond's water", water.level_around(under, 0.6) == -INF and not water.is_underwater(under + Vector3.UP * 1.3), "around %s, under the roof %s" % [water.level_around(under, 0.6), water.level_at(under + Vector3.UP * 1.3)])
+	# Water poured into the tunnel lies in it, under the pond.
+	water.add(Vector3(-14.0, FLOOR + 0.02, z), 2.0, 0.5)
+	await _fast_forward(water, 20.0)
+	var in_tunnel := water.level_at(under)
+	var level_off := absf(water.level_at(far) - in_tunnel)
+	var detail := "tunnel water at %.3f m (%.3f m beyond the bank), pond at %.4f m, volume %.6f -> %.6f m³" % [in_tunnel, water.level_at(far), water.level_at(pond), total, water.measure_volume()]
+	_check("water poured into the tunnel lies in it, level, under the pond", in_tunnel > FLOOR + 0.08 and in_tunnel < FLOOR + 0.3 and level_off < 0.01, detail)
+	_check("the pond over it stays as it was, and no water is lost or made", absf(water.level_at(pond) - pond_level) < 0.0005 and absf(water.measure_volume() - total - 2.0) < 1e-6, detail)
+	var deck := surface.deck_surface(1) if water.deck_count() > 1 else null
+	var t := (water.cell_of(under) / water.size.x - 1) / WaterField.TILE * water.tiles.x + (water.cell_of(under) % water.size.x - 1) / WaterField.TILE
+	_check("the tunnel's water is drawn by a surface of its own, under the pond's", deck != null and deck._wet[t] == 1 and surface._wet[t] == 1, "%d decks" % water.deck_count())
+	water.set_physics_process(true)
+	await _shot_from("33_water_in_a_tunnel.png", Vector3(-9.4, FLOOR + 1.6, z + 0.3), Vector3(-16.0, FLOOR + 0.2, z))
+	# Through the pond's bed into the tunnel.
+	water.set_physics_process(false)
+	_dig_box(Vector3(-17.0, ROOF - 0.1, z), Vector3(0.6, 0.6, 0.6))
+	var cost := _StepCost.new()
+	var settled := await _fast_forward(water, 150.0, cost)
+	var head := water.head_of(water.cell_at(under))
+	detail = "tunnel head %.3f m (roof %.2f), pond at %.3f m, shaft at %.3f m, asleep after %.0f s, volume %.6f -> %.6f m³" % [head, ROOF, water.level_at(pond), water.level_at(shaft), settled, total + 2.0, water.measure_volume()]
+	_check("broken into from the pond, the tunnel fills up, under pressure", water.level_at(under) >= ROOF - 0.05 and head > ROOF + 0.5, detail)
+	_check("the water rises up the shaft at its far end to the pond's level", water.level_at(pond) < Arena.POND_LEVEL - 0.1 and absf(water.level_at(shaft) - water.level_at(pond)) < 0.03, detail)
+	_check("all the water is still there, and it comes to rest", absf(water.measure_volume() - total - 2.0) < 1e-6 and settled > 0.0, detail)
+	_check("flooding the tunnel costs little: under 6 ms per frame on average", cost.average() < 6.0, cost.describe())
+	water.set_physics_process(true)
+	await _shot_from("34_shaft_filled_to_the_pond_level.png", Vector3(-6.8, 2.2, z + 1.5), Vector3(-10.0, -0.8, z))
+
+
+## Runs the water alone (its physics processing must be off) for up to `seconds` of game time, a
+## second of it per rendered frame, adding the steps to `cost` if given. Returns when it fell
+## asleep (s), or -1 if it never did.
+func _fast_forward(water: WaterField, seconds: float, cost: _StepCost = null) -> float:
+	var tick := 0
+	while tick < roundi(seconds * 60.0):
+		for n in 60:
+			tick += 1
+			water._physics_process(1.0 / 60.0)
+			if cost != null:
+				cost.add(water)
+		if water.awake_tile_count() == 0:
+			return tick / 60.0
+		await process_frame
+	return -1.0
 
 
 ## Water poured onto flat dry ground stops as a puddle about a centimetre deep; as much again poured
@@ -3293,6 +3371,16 @@ func _pond_point(along: float) -> Vector3:
 	return Vector3(p.x, 0.0, p.y)
 
 
+## Digs out the box of terrain around `center`, `half` its size (m), as earth magic would.
+func _dig_box(center: Vector3, half: Vector3) -> void:
+	var carve := TerrainCarve.new()
+	carve.shape = TerrainCarve.Shape.BLOCK
+	carve.center = center
+	carve.half_extents = half
+	carve.radius = minf(half.x, half.z)
+	terrain.extract(carve, 0.5)
+
+
 func _cistern_point() -> Vector3:
 	return Vector3(Arena.CISTERN_CENTER.x, 0.0, Arena.CISTERN_CENTER.y)
 
@@ -3487,6 +3575,21 @@ func _teleport(at: Vector3, look_yaw: float) -> void:
 	rig.snap_behind_target(look_yaw)
 	await _frames(10)
 	player.set_spawn(home, 0.0)
+
+
+## A screenshot taken from `from`, looking at `to`, by a camera of its own (for views the camera
+## behind the player can't take: inside a tunnel, down a shaft).
+func _shot_from(file_name: String, from: Vector3, to: Vector3) -> void:
+	if shots_dir == "" or DisplayServer.get_name() == "headless":
+		return
+	var camera := Camera3D.new()
+	root.add_child(camera)
+	camera.look_at_from_position(from, to)
+	camera.current = true
+	await _frames(20)
+	await _shot(file_name)
+	camera.queue_free()
+	rig.camera.current = true
 
 
 func _shot(file_name: String) -> void:

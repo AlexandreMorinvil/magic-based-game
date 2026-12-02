@@ -20,6 +20,12 @@ extends Node3D
 ## Where something lands in the water (a rock or a character falling in, a parcel of water from
 ## the air), rings spread over the surface. They only bend its light: the field makes the real
 ## waves.
+##
+## Water in enclosed spaces (a flooded tunnel under the pond) is drawn by more surfaces, one per
+## deck of the field (WaterField.deck_cells()): this surface draws deck 0, the open water, and makes
+## a child surface for each deck under it as the field finds them. A deck's texel for a column
+## with no space in that deck is the wall of the space beside it: its floor is put at the level of
+## the water next to it, so the water is drawn up to the wall and fades out inside it.
 
 ## Water shallower than this (m) is not drawn (the shader has the same threshold).
 const DRAWN_DEPTH := 0.002
@@ -41,14 +47,25 @@ const RING_DEPTH := 0.03
 ## the square root of the volume), but no weaker than FAINTEST_RING (0..1).
 const FULL_RING_VOLUME := 0.05
 const FAINTEST_RING := 0.15
+## Enclosed water is in the dark: it reflects this much of the sky (the open water's `reflection`
+## is 0.6).
+const ENCLOSED_REFLECTION := 0.08
+## Floor given to columns with no water next to them (dry ground too high to matter, like a wall).
+const HIGH_FLOOR := 60.0
 
 var field: WaterField
+## The deck of the field this surface draws: 0 the open water, 1 the highest enclosed spaces...
+var deck := 0
 
 ## Per tile: its layer as last written, as bytes (RGBA float per column: floor height, depth, flow
 ## to +x, flow to +z).
 var _layers: Array[PackedByteArray] = []
 ## Per tile: 1 if any of its columns has water deep enough to be drawn.
 var _wet := PackedByteArray()
+## Deck > 0, per tile: 1 if its layer isn't blank (it had cells in this deck when last written).
+var _written := PackedByteArray()
+## Deck 0: the surfaces drawing the other decks (index deck - 1).
+var _deck_surfaces: Array[WaterSurface] = []
 ## One layer's texels, written before they are turned into bytes.
 var _texels := PackedFloat32Array()
 var _textures: Array[Texture2DArray] = []
@@ -83,7 +100,7 @@ func _process(delta: float) -> void:
 	# No redraw came after the last one (the water went to sleep): the previous texture array must
 	# catch up with the latest, or the drawing would keep blending back to what was there before.
 	var behind: Dictionary = _owed[1 - _latest]
-	if not behind.is_empty() and Engine.get_physics_frames() - _redrawn_at >= WaterField.DRAW_TICKS:
+	if not behind.is_empty() and not _textures.is_empty() and Engine.get_physics_frames() - _redrawn_at >= WaterField.DRAW_TICKS:
 		for t: int in behind:
 			_upload_layer(1 - _latest, t)
 		behind.clear()
@@ -99,27 +116,29 @@ func setup(source: WaterField) -> void:
 	_texels.resize(LAYER * LAYER * 4)
 	# Until a tile is written, its columns are dry ground too high to matter (like a wall).
 	for k in range(0, _texels.size(), 4):
-		_texels[k] = 60.0
+		_texels[k] = HIGH_FLOOR
 	var blank := _texels.to_byte_array()
+	_written = PackedByteArray()
+	_written.resize(tile_count)
 	_layers.clear()
 	_layers.resize(tile_count)
-	var images: Array[Image] = []
 	for t in tile_count:
 		_layers[t] = blank
-		images.append(Image.create_from_data(LAYER, LAYER, false, Image.FORMAT_RGBAF, blank))
 	_wet = PackedByteArray()
 	_wet.resize(tile_count)
 	_textures.clear()
-	for k in 2:
-		var texture := Texture2DArray.new()
-		texture.create_from_images(images)
-		_textures.append(texture)
 	_owed = [{}, {}]
 	_latest = 0
 	_material = GameMaterials.water()
+	if deck > 0:
+		_material = _material.duplicate()
+		_material.set_shader_parameter(&"reflection", ENCLOSED_REFLECTION)
 	_material.set_shader_parameter(&"field_origin", field.origin)
 	_material.set_shader_parameter(&"cell_size", field.cell_size)
 	_material.set_shader_parameter(&"tile_count", field.tiles)
+	# A deck of enclosed water makes its textures once water first lies in it (most never hold any).
+	if deck == 0:
+		_create_textures()
 	_tile_mesh = _build_tile_mesh()
 	for instance in _instances.values():
 		instance.queue_free()
@@ -136,12 +155,39 @@ func setup(source: WaterField) -> void:
 	if not field.splashed.is_connected(_on_splashed):
 		field.splashed.connect(_on_splashed)
 	_listen_to_landings.call_deferred()
+	if deck == 0:
+		for surface in _deck_surfaces:
+			surface.queue_free()
+		_deck_surfaces.clear()
+		if not field.decks_changed.is_connected(_on_decks_changed):
+			field.decks_changed.connect(_on_decks_changed)
+		_on_decks_changed(field.deck_count())
+
+
+## Makes a surface for each deck of enclosed water the field has (up to WaterField.MAX_DECKS).
+func _on_decks_changed(count: int) -> void:
+	while _deck_surfaces.size() < count - 1:
+		var surface := WaterSurface.new()
+		surface.deck = _deck_surfaces.size() + 1
+		surface.name = "Deck%d" % surface.deck
+		_deck_surfaces.append(surface)
+		add_child(surface)
+		surface.setup(field)
+
+
+## The surface drawing deck `index` (0: this one).
+func deck_surface(index: int) -> WaterSurface:
+	return self if index == 0 else _deck_surfaces[index - 1]
 
 
 ## Sends rings spreading from `at` (on the water), `strength` 0..1, starting at `radius` (m). A
 ## landing close to a ring that has just started makes that ring stronger instead.
 func add_ring(at: Vector3, strength: float, radius: float) -> void:
-	if field == null or _material == null or field.depth_at(at) < RING_DEPTH:
+	if field == null or _material == null:
+		return
+	# Only on the water at `at` (it is on its surface), and only if this surface draws it.
+	var below := at - Vector3.UP * 0.05
+	if field.depth_at(below) < RING_DEPTH or field.deck_of(field.cell_at(below)) != deck:
 		return
 	var spot := Vector2(at.x, at.z)
 	var oldest := 0
@@ -188,9 +234,33 @@ func _on_landed(at: Vector3, volume: float) -> void:
 	add_ring(at, strength, 0.62 * pow(volume, 1.0 / 3.0))
 
 
+## Makes the two texture arrays, both holding the layers as last written.
+func _create_textures() -> void:
+	var images: Array[Image] = []
+	for t in _layers.size():
+		images.append(Image.create_from_data(LAYER, LAYER, false, Image.FORMAT_RGBAF, _layers[t]))
+	_textures.clear()
+	for k in 2:
+		var texture := Texture2DArray.new()
+		texture.create_from_images(images)
+		_textures.append(texture)
+	_owed = [{}, {}]
+	_material.set_shader_parameter(&"field_previous", _textures[1 - _latest])
+	_material.set_shader_parameter(&"field_latest", _textures[_latest])
+
+
 ## Redraws the given tiles. `both`: into both texture arrays (no blending from what was there).
 func refresh(tile_list: PackedInt32Array, both := false) -> void:
-	if field == null or tile_list.is_empty():
+	if field == null:
+		return
+	if deck > 0:
+		# Only tiles with cells in this deck, or that had some.
+		var kept := PackedInt32Array()
+		for t in tile_list:
+			if field.deck_tile_count(deck, t) > 0 or _written[t] == 1:
+				kept.append(t)
+		tile_list = kept
+	if tile_list.is_empty():
 		return
 	for t in tile_list:
 		_write_tile(t)
@@ -202,6 +272,10 @@ func refresh(tile_list: PackedInt32Array, both := false) -> void:
 		for n: Vector2i in [Vector2i(tx, tz), Vector2i(tx - 1, tz), Vector2i(tx, tz - 1), Vector2i(tx - 1, tz - 1)]:
 			if n.x >= 0 and n.y >= 0:
 				check[n.y * field.tiles.x + n.x] = true
+	if _textures.is_empty():
+		if not _wet.has(1):
+			return # Nothing to draw yet: the layers are kept for when there is.
+		_create_textures()
 	for t: int in check:
 		_update_visibility(t)
 	var target := 1 - _latest
@@ -233,6 +307,9 @@ func _on_stepped(tile_list: PackedInt32Array) -> void:
 ## Writes a tile's layer: for each column, the height of the floor the water rests on (the ground
 ## plus anything standing in the water), the depth, and the flows to the next columns.
 func _write_tile(t: int) -> void:
+	if deck > 0:
+		_write_deck_tile(t)
+		return
 	var rect := field.tile_columns(t)
 	var sx := field.size.x
 	var g := field.ground
@@ -259,6 +336,52 @@ func _write_tile(t: int) -> void:
 	_layers[t] = texels.to_byte_array()
 
 
+## Writes a tile's layer for a deck of enclosed water (see _write_tile()): the cells of this deck,
+## their flows through their links; for columns without one, the level of the water beside them.
+func _write_deck_tile(t: int) -> void:
+	var rect := field.tile_columns(t)
+	var sx := field.size.x
+	var map := field.deck_cells(deck)
+	var g := field.ground
+	var o := field.obstacle
+	var d := field.depth
+	var top := field.ceiling
+	var texels := _texels
+	var k := 0
+	var wet := 0
+	for z in range(rect.position.y, rect.end.y):
+		var column := z * sx + rect.position.x
+		for i in LAYER:
+			var c := map[column]
+			if c >= 0:
+				var floor_height := g[c] + o[c]
+				var deep := clampf(minf(floor_height + d[c], top[c]) - floor_height, 0.0, maxf(top[c] - floor_height, 0.0)) if d[c] > 0.0 else 0.0
+				texels[k] = floor_height
+				texels[k + 1] = deep
+				texels[k + 2] = field.link_flow_out(c, 1)
+				texels[k + 3] = field.link_flow_out(c, 2)
+				if deep > DRAWN_DEPTH:
+					wet = 1
+			else:
+				# A wall: as high as the water beside it, which reaches it and fades out there (the
+				# diagonal neighbours too: the drawing joins them, and a wall left at HIGH_FLOOR would
+				# pull the water up to it).
+				var beside := -INF
+				for n: int in [column - 1, column + 1, column - sx, column + sx, column - sx - 1, column - sx + 1, column + sx - 1, column + sx + 1]:
+					var other := map[n]
+					if other >= 0 and d[other] > DRAWN_DEPTH:
+						beside = maxf(beside, minf(g[other] + o[other] + d[other], top[other]))
+				texels[k] = beside if beside > -INF else HIGH_FLOOR
+				texels[k + 1] = 0.0
+				texels[k + 2] = 0.0
+				texels[k + 3] = 0.0
+			k += 4
+			column += 1
+	_wet[t] = wet
+	_written[t] = 1 if field.deck_tile_count(deck, t) > 0 else 0
+	_layers[t] = texels.to_byte_array()
+
+
 ## Copies tile `t`'s layer into texture array `k`.
 func _upload_layer(k: int, t: int) -> void:
 	_textures[k].update_layer(Image.create_from_data(LAYER, LAYER, false, Image.FORMAT_RGBAF, _layers[t]), t)
@@ -270,7 +393,10 @@ func _update_visibility(t: int) -> void:
 	var tx := t % field.tiles.x
 	var tz := t / field.tiles.x
 	var wet := _wet[t] == 1
-	if not wet:
+	if not wet and deck > 0:
+		# Its mesh reaches the first column and row of the tiles after it.
+		wet = (tx + 1 < field.tiles.x and _wet[t + 1] == 1) or (tz + 1 < field.tiles.y and _wet[t + field.tiles.x] == 1) or (tx + 1 < field.tiles.x and tz + 1 < field.tiles.y and _wet[t + field.tiles.x + 1] == 1)
+	elif not wet:
 		var rect := field.tile_columns(t)
 		var d := field.depth
 		var sx := field.size.x

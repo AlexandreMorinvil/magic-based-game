@@ -16,10 +16,15 @@ extends Node3D
 ## - The columns are grouped in tiles of 16 x 16. A tile where the water has come to rest goes to
 ##   sleep and costs nothing until something disturbs it (water added or taken, the ground dug
 ##   under it, a rock falling in, water arriving from a neighbour). A pond at rest is free.
-## - The ground of a column follows the terrain as it is dug, filled and cut. A column can have
-##   gaps (a hole through a wall, the space under an overhang or, later, a tunnel): water reaching
-##   a gap from the side pours through it onto the floor below, while water coming from above
-##   rests on top.
+## - The ground of a column follows the terrain as it is dug, filled and cut.
+## - Water can lie at several heights in one column. The column's water open to the sky (a pond, a
+##   puddle on top of a hill) is its main cell, the one the grid of pipes joins. Each enclosed space
+##   in the column (a tunnel, a cave, a hole through a wall, the space under an overhang) is a cell
+##   of its own, with a floor and a ceiling, that can hold water too: a flooded tunnel under a pond.
+##   Links join cells of neighbouring columns wherever their spaces meet (at least MIN_GAP high), and
+##   carry water like pipes through the opening between them. A full enclosed cell holds its water
+##   under pressure (SLOT), so water pushed into a flooded tunnel rises up a shaft at its other end
+##   to the level of the water pushing it.
 ## - Rocks and characters in the water push it aside (they raise the water around them by what
 ##   they displace) and make waves when they move. Rocks are held up a little (buoyancy: they
 ##   sink more slowly) and slowed down (drag): see PhysicalObject. Characters wade and swim: see
@@ -27,9 +32,9 @@ extends Node3D
 ## - Water reaching a ledge (FALL_HEIGHT) falls off it: it pours over the edge at the rate of a weir,
 ##   whatever lies below, so it stays deep right up to the edge.
 ##
-## Limits of the model: one water surface per column (no water under water, no water held up in
-## a tunnel's ceiling), and a waterfall is drawn as a straight sheet from the edge down to the next
-## column, not an arc.
+## Limits of the model: each enclosed space holds one body of water, resting on its floor (no air
+## trapped under water against a ceiling), and a waterfall is drawn as a straight sheet from the
+## edge down to the next column, not an arc.
 ##
 ## Water taken out of it (by water magic, later) becomes a body of water in the air (LiquidBody)
 ## that carries its volume and gives it back where each of its parcels lands: see take() and add(). Water lying in a hollow of matter
@@ -41,6 +46,9 @@ extends Node3D
 signal stepped(tiles: PackedInt32Array)
 ## Something hit the water or burst out of it (presentation only): where, and how hard.
 signal splashed(at: Vector3, details: Dictionary)
+## Enclosed water now lies `count` - 1 spaces deep under the open water somewhere: more decks must be
+## drawn (see deck_cells()).
+signal decks_changed(count: int)
 
 ## Mass of one cubic metre of water (kg/m³). A game value on the same scale as the terrain's
 ## matter (TerrainMaterials.DENSITIES), which is far lighter than real rock: water is about 40%
@@ -91,6 +99,9 @@ const WAKE_HEAD := 0.005
 ## into a steep slope. Gentler slopes than FALL_HEIGHT per column run as usual.
 const FALL_HEIGHT := 0.2
 const WEIR := 1.0
+## Water running out through an opening (a link) runs at least this share of the depth it stands in
+## the opening on the side it comes from (the critical depth over a weir).
+const WEIR_DEPTH := 2.0 / 3.0
 ## Water doesn't spread onto dry ground unless its surface is this much higher (m): spilt water
 ## stops as a puddle about a centimetre deep instead of thinning out forever. Only the edge of the
 ## water clings like this: inside it, a thin sheet levels out like deep water, so more water poured
@@ -115,6 +126,22 @@ const SLEEP_RATE := 0.006
 const SLEEP_TIME := 0.5
 ## Gaps in a column thinner than this (m) are ignored: water can't get through.
 const MIN_GAP := 0.12
+## A full enclosed cell (a flooded tunnel) holds its water under pressure, as if a narrow slot rose
+## from its ceiling, SLOT times the column's area (the Preissmann slot): water pushed into it raises
+## its head 1/SLOT times faster than in the open. The pressure pushes the water on (up a shaft at
+## the other end of the tunnel), and the little extra it holds is real water, so none is made.
+const SLOT := 0.05
+## An enclosed cell about to be full fills in one step no more than this share of the way to the
+## head of the water pushing into it (its head then moves so fast that more would overshoot).
+const EVEN_SHARE := 0.5
+## Where the ground changes around a full enclosed cell (a tunnel filled in), water squeezed into it
+## beyond this pressure head (m) is pushed up into the space above.
+const MAX_SQUEEZE_HEAD := 4.0
+## A point more than this (m) below the floor of the space it is under is inside the ground: it is in
+## none of the water (the rock beside a tunnel isn't in the pond above).
+const LEVEL_REACH := 1.0
+## Most decks of enclosed water drawn under the open water (more are simulated, not drawn).
+const MAX_DECKS := 4
 ## Ground height given to columns outside the water's area: a wall nothing flows into.
 const WALL := 10000.0
 ## Most columns one fill() may flood (a basin that leaks into the whole arena is an error).
@@ -139,14 +166,27 @@ var tiles := Vector2i.ZERO
 var origin := Vector2.ZERO
 ## Width of a column (m), the terrain's grid spacing.
 var cell_size := 1.0 / 3.0
-## Per column: height of the floor the water rests on (m), how deep the water is (m), and how much
-## of the water's height is taken by rocks or characters standing in it (m).
+## Per cell: height of the floor the water rests on (m), how deep the water is (m), how much of the
+## water's height is taken by rocks or characters standing in it (m), and the height of the ceiling
+## over it (m; INF for water open to the sky). Cell c < size.x × size.y is column c's open water;
+## the cells after those are enclosed spaces (see _column_cells).
 var ground := PackedFloat32Array()
 var depth := PackedFloat64Array()
 var obstacle := PackedFloat32Array()
-## Flow (m³/s) from each column to its neighbour in +x and in +z.
+var ceiling := PackedFloat32Array()
+## Flow (m³/s) from each column's open water to its neighbour's in +x and in +z.
 var flow_x := PackedFloat32Array()
 var flow_z := PackedFloat32Array()
+## Links between cells of neighbouring columns, other than two columns' open water (the pipes
+## above): the cells (`link_a` in the column with the lower index), the bottom and top of the
+## opening between them (m), the flow from a to b (m³/s), and 1 if b's column is the next in +x, 2
+## in +z, 0 if the link is unused.
+var link_a := PackedInt32Array()
+var link_b := PackedInt32Array()
+var link_low := PackedFloat32Array()
+var link_high := PackedFloat32Array()
+var link_flow := PackedFloat32Array()
+var link_axis := PackedByteArray()
 ## Time the water took this physics tick (ms; 0 when it didn't step), and on average over the last
 ## second or so.
 var tick_ms := 0.0
@@ -155,13 +195,35 @@ var average_ms := 0.0
 var _area := 1.0 / 9.0
 ## Share of its flow a pipe loses each second to damping, as a rate (1/s): -ln(DAMPING).
 static var _damping_loss := -log(DAMPING)
-## Per column: share (0..1) of its planned outflow it can afford this step.
+## Per cell: share (0..1) of its planned outflow it can afford this step.
 var _limit := PackedFloat32Array()
-## Columns whose terrain has gaps: their layers as [top 0, bottom 1, top 1, ...] (heights of the
-## top of each run of matter and of the bottom of the run above it, lowest first).
-var _layers: Dictionary[int, PackedFloat32Array] = {}
-## Per tile: its columns that have layers.
-var _tile_layered: Array[PackedInt32Array] = []
+## Number of columns (size.x × size.y): the first cell of the enclosed ones.
+var _columns := 0
+## Per enclosed cell: its column, and the deck it is drawn in (1 for the highest enclosed space of
+## its column, 2 for the next one down...; 0 for open water and cells not drawn).
+var _cell_column := PackedInt32Array()
+var _cell_deck := PackedByteArray()
+## Columns with enclosed spaces: their cells, lowest first.
+var _column_cells: Dictionary[int, PackedInt32Array] = {}
+var _free_cells := PackedInt32Array()
+## Columns with links: the links of their cells.
+var _column_links: Dictionary[int, PackedInt32Array] = {}
+## Per link: the tile of a's column, which steps it, and the tile of b's column if it is another
+## one (-1 if not).
+var _link_owner := PackedInt32Array()
+var _link_other := PackedInt32Array()
+var _free_links := PackedInt32Array()
+## Per tile: the links it steps (link -> true), and the links of other tiles that reach into it.
+var _tile_links: Array[Dictionary] = []
+var _tile_foreign: Array[Dictionary] = []
+## Per cell: its planned outflow through links this step (m³/s).
+var _link_out := PackedFloat32Array()
+## Per deck (index deck - 1): the cell drawn in it for each column (-1: none), and per tile how
+## many of its columns have one.
+var _deck_cells: Array[PackedInt32Array] = []
+var _deck_tiles: Array[PackedInt32Array] = []
+## Water in enclosed cells when mark_initial() was called: [column, floor, depth] each.
+var _initial_enclosed: Array[PackedFloat64Array] = []
 ## Per tile: 1 once its ground has been read from the terrain.
 var _tile_ready := PackedByteArray()
 var _awake := PackedByteArray()
@@ -236,6 +298,7 @@ func setup(source: VoxelTerrain, area: Rect2) -> void:
 	_column_offset = first - Vector2i.ONE
 	origin = Vector2(grid.origin.x + _column_offset.x * cell_size, grid.origin.z + _column_offset.y * cell_size)
 	var count := size.x * size.y
+	_columns = count
 	ground = PackedFloat32Array()
 	ground.resize(count)
 	ground.fill(WALL)
@@ -243,6 +306,9 @@ func setup(source: VoxelTerrain, area: Rect2) -> void:
 	depth.resize(count)
 	obstacle = PackedFloat32Array()
 	obstacle.resize(count)
+	ceiling = PackedFloat32Array()
+	ceiling.resize(count)
+	ceiling.fill(INF)
 	flow_x = PackedFloat32Array()
 	flow_x.resize(count)
 	flow_z = PackedFloat32Array()
@@ -250,6 +316,17 @@ func setup(source: VoxelTerrain, area: Rect2) -> void:
 	_limit = PackedFloat32Array()
 	_limit.resize(count)
 	_limit.fill(1.0)
+	_link_out = PackedFloat32Array()
+	_link_out.resize(count)
+	_cell_column = PackedInt32Array()
+	_cell_column.resize(count)
+	_cell_deck = PackedByteArray()
+	_cell_deck.resize(count)
+	_free_cells.clear()
+	_column_cells.clear()
+	_clear_links()
+	_deck_cells.clear()
+	_deck_tiles.clear()
 	var tile_count := tiles.x * tiles.y
 	_tile_ready = PackedByteArray()
 	_tile_ready.resize(tile_count)
@@ -259,12 +336,12 @@ func setup(source: VoxelTerrain, area: Rect2) -> void:
 	_quiet.resize(tile_count)
 	_motion = PackedFloat32Array()
 	_motion.resize(tile_count)
-	_tile_layered.clear()
-	_tile_layered.resize(tile_count)
+	_tile_links.clear()
+	_tile_foreign.clear()
 	for t in tile_count:
-		_tile_layered[t] = PackedInt32Array()
+		_tile_links.append({})
+		_tile_foreign.append({})
 	_awake_list.clear()
-	_layers.clear()
 	_stale.clear()
 	_obstacle_cells.clear()
 	_body_depths.clear()
@@ -273,13 +350,15 @@ func setup(source: VoxelTerrain, area: Rect2) -> void:
 		terrain.changed.connect(_on_terrain_changed)
 
 
-## Floods the basin around `at` with water up to `level` (m): every column connected to it whose
-## ground is below that level. Returns the volume added (m³).
+## Floods the basin around `at` with water up to `level` (m): every cell connected to it (through
+## pipes and links) whose floor is below that level. Enclosed spaces under that level fill up under
+## pressure. Returns the volume added (m³).
 func fill(at: Vector3, level: float) -> float:
-	var start := cell_of(at)
-	if start < 0:
+	var column := cell_of(at)
+	if column < 0:
 		return 0.0
-	_ensure_ready(start)
+	_ensure_ready(column)
+	var start := _cell_for(column, at.y)
 	if ground[start] >= level:
 		return 0.0
 	var seen: Dictionary[int, bool] = {start: true}
@@ -292,16 +371,21 @@ func fill(at: Vector3, level: float) -> float:
 		if flooded.size() > FILL_LIMIT:
 			push_warning("WaterField.fill: the basin at %s leaks; nothing was filled." % at)
 			return 0.0
-		for n: int in [c - 1, c + 1, c - size.x, c + size.x]:
-			if seen.has(n):
-				continue
-			seen[n] = true
-			_ensure_ready(n)
-			if ground[n] < level:
+		var col := column_of_cell(c)
+		if c < _columns:
+			for n: int in [c - 1, c + 1, c - size.x, c + size.x]:
+				_ensure_ready(n)
+		else:
+			_ensure_ready(col)
+		for n in _neighbour_cells(c, level):
+			if not seen.has(n):
+				seen[n] = true
 				stack.append(n)
 	var added := 0.0
 	for c in flooded:
 		var wanted := float(level - ground[c])
+		if level > ceiling[c]:
+			wanted = ceiling[c] - ground[c] + (level - ceiling[c]) * SLOT
 		if wanted > depth[c]:
 			added += (wanted - depth[c]) * _area
 			depth[c] = wanted
@@ -309,9 +393,30 @@ func fill(at: Vector3, level: float) -> float:
 	return added
 
 
+## The cells water in cell `c` up to `level` (m) reaches next: neighbours whose floor is below it,
+## through an opening whose bottom is below it.
+func _neighbour_cells(c: int, level: float) -> PackedInt32Array:
+	var result := PackedInt32Array()
+	if c < _columns:
+		for n: int in [c - 1, c + 1, c - size.x, c + size.x]:
+			if ground[n] < level:
+				result.append(n)
+	var listed: PackedInt32Array = _column_links.get(column_of_cell(c), PackedInt32Array())
+	for l in listed:
+		var other := link_b[l] if link_a[l] == c else (link_a[l] if link_b[l] == c else -1)
+		if other >= 0 and link_low[l] < level and ground[other] < level:
+			result.append(other)
+	return result
+
+
 ## Remembers the water as it is now: reset() returns to it.
 func mark_initial() -> void:
-	_initial_depth = depth.duplicate()
+	_initial_depth = depth.slice(0, _columns)
+	_initial_enclosed.clear()
+	for column: int in _column_cells:
+		for c in _column_cells[column]:
+			if depth[c] > 0.0:
+				_initial_enclosed.append(PackedFloat64Array([column, ground[c], depth[c]]))
 
 
 ## Restores the water as it was when mark_initial() was called, on the terrain as it is now
@@ -319,14 +424,25 @@ func mark_initial() -> void:
 func reset() -> void:
 	if terrain == null:
 		return
-	if _initial_depth.size() == depth.size():
-		depth = _initial_depth.duplicate()
-	else:
-		depth.fill(0.0)
+	depth.fill(0.0)
+	if _initial_depth.size() == _columns:
+		for c in _columns:
+			depth[c] = _initial_depth[c]
 	flow_x.fill(0.0)
 	flow_z.fill(0.0)
 	obstacle.fill(0.0)
 	_limit.fill(1.0)
+	_link_out.fill(0.0)
+	# The enclosed spaces are found again as the ground is read.
+	for column: int in _column_cells.keys():
+		_set_decks(column, PackedInt32Array())
+		for c in _column_cells[column]:
+			_free_cell(c)
+	_column_cells.clear()
+	_clear_links()
+	for t in _tile_links.size():
+		_tile_links[t] = {}
+		_tile_foreign[t] = {}
 	_obstacle_cells.clear()
 	_body_depths.clear()
 	_body_bottoms.clear()
@@ -341,6 +457,9 @@ func reset() -> void:
 	var ready := ready_tiles()
 	for t in ready:
 		_read_tile_ground(t, true)
+	for entry in _initial_enclosed:
+		var column := int(entry[0])
+		depth[_cell_for(column, entry[1] + 0.001)] += entry[2]
 	_total = measure_volume()
 	stepped.emit(ready)
 
@@ -355,29 +474,103 @@ func cell_of(at: Vector3) -> int:
 	return z * size.x + x
 
 
-## World position of a column's centre, at the height of its water surface.
+## The cell whose water is at world point `at`: in the column under it, the space it is in, or, if it
+## is inside the ground, the space above it (unless that is more than LEVEL_REACH up: then -1, as
+## outside the water's area).
+func cell_at(at: Vector3) -> int:
+	var column := cell_of(at)
+	if column < 0:
+		return -1
+	return _cell_near(column, at.y)
+
+
+## The cell of `column` whose water is at height `y` (see cell_at()), or -1.
+func _cell_near(column: int, y: float) -> int:
+	var c := _cell_for(column, y)
+	return c if y >= ground[c] - LEVEL_REACH else -1
+
+
+## The column a cell is in.
+func column_of_cell(c: int) -> int:
+	return c if c < _columns else _cell_column[c]
+
+
+## The enclosed cells of a column, lowest first (empty for most columns).
+func enclosed_cells(column: int) -> PackedInt32Array:
+	return _column_cells.get(column, PackedInt32Array())
+
+
+## The cell of `column` whose space is at height `y`, or the first one above it if `y` is inside the
+## ground: the open water if there is no enclosed space higher up.
+func _cell_for(column: int, y: float) -> int:
+	if not _column_cells.has(column):
+		return column
+	for c in _column_cells[column]:
+		if y < ceiling[c]:
+			return c
+	return column
+
+
+## World position of a cell's column centre, at the height of its water surface.
 func cell_position(c: int) -> Vector3:
-	var x := c % size.x
-	var z := c / size.x
+	var column := column_of_cell(c)
+	var x := column % size.x
+	var z := column / size.x
 	return Vector3(origin.x + x * cell_size, surface_of(c), origin.y + z * cell_size)
 
 
-## Height of the water surface in a column (m), or -INF if it is dry.
+## Height of the water surface in a cell (m), or -INF if it is dry. A full enclosed space's water
+## reaches its ceiling.
 func surface_of(c: int) -> float:
 	if c < 0 or depth[c] <= WET:
 		return -INF
-	return ground[c] + obstacle[c] + depth[c]
+	return minf(ground[c] + obstacle[c] + depth[c], ceiling[c])
 
 
-## Height of the water surface at (x, z) of `at` (m), or -INF where there is no water.
+## Height of the water surface at `at` (m), or -INF where there is no water: in the space `at` is in
+## (see cell_at()).
 func level_at(at: Vector3) -> float:
-	return surface_of(cell_of(at))
+	return surface_of(cell_at(at))
 
 
-## Depth of water at (x, z) of `at` (m), 0 where there is none.
+## Depth of water at `at` (m), 0 where there is none (see cell_at()).
 func depth_at(at: Vector3) -> float:
-	var c := cell_of(at)
-	return depth[c] if c >= 0 and depth[c] > WET else 0.0
+	var c := cell_at(at)
+	if c < 0 or depth[c] <= WET:
+		return 0.0
+	return minf(depth[c], ceiling[c] - ground[c] - obstacle[c])
+
+
+## Deck (see deck_cells()) that cell `c` is drawn in: 0 for open water.
+func deck_of(c: int) -> int:
+	return 0 if c < _columns else _cell_deck[c]
+
+
+## Decks of water that can be drawn: 1 (the open water) and one more for each enclosed space under
+## it somewhere (up to MAX_DECKS).
+func deck_count() -> int:
+	return _deck_cells.size() + 1
+
+
+## The enclosed cells drawn in deck `deck` (1: the highest enclosed space of each column, 2: the one
+## under it...), per column (-1 where there is none).
+func deck_cells(deck: int) -> PackedInt32Array:
+	return _deck_cells[deck - 1]
+
+
+## Number of columns of tile `t` with a cell in deck `deck`.
+func deck_tile_count(deck: int, t: int) -> int:
+	return _deck_tiles[deck - 1][t]
+
+
+## Flow (m³/s) through cell `c`'s links into the next column in +x (`axis` 1) or +z (2).
+func link_flow_out(c: int, axis: int) -> float:
+	var sum := 0.0
+	var listed: PackedInt32Array = _column_links.get(column_of_cell(c), PackedInt32Array())
+	for l in listed:
+		if link_a[l] == c and link_axis[l] == axis:
+			sum += link_flow[l]
+	return sum
 
 
 ## Highest water surface (m) at the columns within `radius` of (x, z) of `at` (its centre and four
@@ -427,9 +620,9 @@ func intersect_ray(from: Vector3, to: Vector3) -> Dictionary:
 					low = middle
 				else:
 					high = middle
-			var c := cell_of(high)
+			var c := cell_at(high)
 			var hit := Vector3(high.x, surface_of(c), high.z)
-			return {"position": hit, "normal": Vector3.UP, "depth": depth[c], "cell": c}
+			return {"position": hit, "normal": Vector3.UP, "depth": depth_at(high), "cell": c}
 		was_above = above
 		previous = point
 	return {}
@@ -448,14 +641,23 @@ func measure_volume() -> float:
 	return sum * _area
 
 
-## Volume of water (m³) in the columns inside a box (x and z only).
+## Volume of water (m³) in the columns inside a box (x and z), counting the cells whose water reaches
+## into the box's heights.
 func volume_in(box: AABB) -> float:
 	var first := Vector2i(maxi(ceili((box.position.x - origin.x) / cell_size), 1), maxi(ceili((box.position.z - origin.y) / cell_size), 1))
 	var last := Vector2i(mini(floori((box.end.x - origin.x) / cell_size), size.x - 2), mini(floori((box.end.z - origin.y) / cell_size), size.y - 2))
 	var sum := 0.0
+	var low := box.position.y
+	var high := box.end.y
 	for z in range(first.y, last.y + 1):
 		for x in range(first.x, last.x + 1):
-			sum += depth[z * size.x + x]
+			var column := z * size.x + x
+			if _column_cells.has(column):
+				for c in _column_cells[column]:
+					if depth[c] > 0.0 and ground[c] <= high and surface_of(c) >= low:
+						sum += depth[c]
+			if depth[column] > 0.0 and ground[column] <= high and ground[column] + obstacle[column] + depth[column] >= low:
+				sum += depth[column]
 	return sum * _area
 
 
@@ -506,8 +708,10 @@ func take(at: Vector3, radius: float, volume: float) -> float:
 	var cells := PackedInt32Array()
 	var weights := PackedFloat32Array()
 	var total_weight := 0.0
-	for c in _columns_within(at, radius):
-		if depth[c] <= WET:
+	for column in _columns_within(at, radius):
+		# The water in the space `at` is in (just under it: `at` is on the surface).
+		var c := _cell_for(column, at.y - 0.05)
+		if depth[c] <= WET or ground[c] > at.y + 0.4:
 			continue
 		var offset := Vector2(cell_position(c).x - at.x, cell_position(c).z - at.z)
 		var weight := float(depth[c]) * (1.0 - minf(offset.length_squared() / (radius * radius), 0.95))
@@ -538,10 +742,10 @@ func add(at: Vector3, volume: float, radius: float, velocity := Vector3.ZERO) ->
 	var cells := PackedInt32Array()
 	var weights := PackedFloat32Array()
 	var total_weight := 0.0
-	for c in _columns_within(at, radius):
-		if ground[c] + obstacle[c] > at.y + 0.4 and ground[c] < WALL:
-			continue
-		if ground[c] >= WALL:
+	for column in _columns_within(at, radius):
+		# Into the space it lands in (just under `at`: it lands on the ground or the water).
+		var c := _cell_for(column, at.y - 0.05)
+		if ground[c] + obstacle[c] > at.y + 0.4 or ground[c] >= WALL:
 			continue
 		var position := cell_position(c)
 		var offset := Vector2(position.x - at.x, position.z - at.z)
@@ -553,7 +757,7 @@ func add(at: Vector3, volume: float, radius: float, velocity := Vector3.ZERO) ->
 		# Nowhere near: give it to the nearest column of the area.
 		var nearest := _nearest_cell(at)
 		_ensure_ready(nearest)
-		cells = PackedInt32Array([nearest])
+		cells = PackedInt32Array([_cell_for(nearest, at.y - 0.05)])
 		weights = PackedFloat32Array([1.0])
 		total_weight = 1.0
 	for k in cells.size():
@@ -581,6 +785,8 @@ func _push(cells: PackedInt32Array, weights: PackedFloat32Array, share: float, v
 	var speed_cap := MAX_SPEED * cell_size
 	for k in cells.size():
 		var c := cells[k]
+		if c >= _columns:
+			continue # Enclosed water: it lands without pushing.
 		var qx := push.x * weights[k]
 		var qz := push.y * weights[k]
 		for pipe: Vector2i in [Vector2i(c - 1, 1), Vector2i(c, 1), Vector2i(c - sx, sx), Vector2i(c, sx)]:
@@ -636,10 +842,11 @@ func add_to_columns(points: PackedVector3Array, volumes: PackedFloat32Array) -> 
 	for k in points.size():
 		if volumes[k] <= 0.0:
 			continue
-		var c := cell_of(points[k])
-		if c < 0:
-			c = _nearest_cell(points[k])
-		_ensure_ready(c)
+		var column := cell_of(points[k])
+		if column < 0:
+			column = _nearest_cell(points[k])
+		_ensure_ready(column)
+		var c := _cell_for(column, points[k].y)
 		depth[c] += volumes[k] / _area
 		_total += volumes[k]
 		_wake_cell(c)
@@ -657,12 +864,16 @@ func _columns_on(matter: VoxelGrid) -> PackedInt32Array:
 	var last_z := mini(floori((box.end.z - origin.y) / cell_size), size.y - 2)
 	for z in range(first_z, last_z + 1):
 		for x in range(first_x, last_x + 1):
-			var c := z * size.x + x
-			if depth[c] <= WET:
-				continue
-			var under := Vector3(origin.x + x * cell_size, ground[c] - matter.spacing * 0.4, origin.y + z * cell_size)
-			if matter.sample(under) > 0.0:
-				result.append(c)
+			var column := z * size.x + x
+			var cells := PackedInt32Array([column])
+			if _column_cells.has(column):
+				cells.append_array(_column_cells[column])
+			for c in cells:
+				if depth[c] <= WET:
+					continue
+				var under := Vector3(origin.x + x * cell_size, ground[c] - matter.spacing * 0.4, origin.y + z * cell_size)
+				if matter.sample(under) > 0.0:
+					result.append(c)
 	return result
 
 
@@ -703,16 +914,24 @@ func step(dt: float) -> void:
 		tick_ms = (Time.get_ticks_usec() - started) / 1000.0
 		return
 	var active := _awake_list.duplicate()
+	# The links to step: those of awake tiles whose other end is awake too.
+	var links := PackedInt32Array()
 	for t in active:
-		_settle_layered(t)
+		for l: int in _tile_links[t]:
+			var other := _link_other[l]
+			if other < 0 or _awake[other] == 1:
+				links.append(l)
 	for t in active:
 		_update_flow(t, dt)
+	var giving := _update_links(links, dt)
 	for t in active:
 		_update_limit(t, dt)
+	_limit_linked(giving, dt)
+	var link_motion := _transfer_links(links, dt)
 	var asleep := PackedInt32Array()
 	var fastest := 0.0
 	for t in active:
-		var rate := _transfer(t, dt) / dt
+		var rate := maxf(_transfer(t, dt), link_motion.get(t, 0.0)) / dt
 		_last_motion[t] = rate
 		fastest = maxf(fastest, rate)
 		if rate < SLEEP_RATE:
@@ -906,10 +1125,238 @@ func _transfer(t: int, dt: float) -> float:
 	return maxf(most, -least)
 
 
+## Pass 1 for links: each link's flow speeds up or slows down with the difference between the heads
+## of its two cells, through the part of the opening their water reaches (as _update_flow(), with
+## the opening for the pipe). Water reaching an opening whose sill is more than FALL_HEIGHT above
+## the floor on the other side, where the water is below the sill, pours over it at the weir rate.
+## A full enclosed cell's head is its ceiling plus its pressure (SLOT); see _limit_pressure().
+## Returns the cells planning to give water through links (their planned outflow in _link_out).
+func _update_links(links: PackedInt32Array, dt: float) -> PackedInt32Array:
+	var giving := PackedInt32Array()
+	if links.is_empty():
+		return giving
+	var g := ground
+	var o := obstacle
+	var d := depth
+	var top := ceiling
+	var la := link_a
+	var lb := link_b
+	var lf := link_flow
+	var out := _link_out
+	var accel := dt * GRAVITY
+	var keep := pow(DAMPING, dt)
+	var calm := pow(DAMPING * SETTLE_KEEP, dt)
+	var drag := dt * DRAG / cell_size
+	var speed_cap := MAX_SPEED * cell_size
+	var weir := WEIR * sqrt(GRAVITY) * cell_size
+	# Enclosed cells water runs into (cell -> true).
+	var filling := {}
+	for l in links:
+		var a := la[l]
+		var b := lb[l]
+		var da := d[a]
+		var db := d[b]
+		if da <= WET and db <= WET:
+			lf[l] = 0.0
+			continue
+		var low := link_low[l]
+		var opening := link_high[l] - low
+		var ca := top[a]
+		var cb := top[b]
+		var ta := g[a] + o[a] + da
+		var tb := g[b] + o[b] + db
+		var ha := ta if ta <= ca else ca + (ta - ca) / SLOT
+		var hb := tb if tb <= cb else cb + (tb - cb) / SLOT
+		# How high each side's water stands in the opening.
+		var wa := clampf(minf(ta, ca) - low, 0.0, opening) if da > WET else 0.0
+		var wb := clampf(minf(tb, cb) - low, 0.0, opening) if db > WET else 0.0
+		var dh := ha - hb
+		var up_w := wa if dh > 0.0 else wb
+		if up_w <= WET:
+			lf[l] = 0.0 # The water that would run is below the opening.
+			continue
+		var down := b if dh > 0.0 else a
+		var down_w := wb if dh > 0.0 else wa
+		var q: float
+		if down_w <= 0.0 and low - g[down] > FALL_HEIGHT:
+			q = minf(weir * sqrt(up_w), speed_cap) * up_w # Pours over the sill.
+			if dh < 0.0:
+				q = -q
+		else:
+			# Through an opening, the water runs at least as deep as over a weir (2/3 of what stands
+			# in it on the side it comes from), even where it is shallower on the other side.
+			var mean := maxf((wa + wb) * 0.5, up_w * WEIR_DEPTH)
+			var drop := absf(dh)
+			q = lf[l]
+			var settling := _motion[_link_owner[l]] < SETTLE_RATE
+			q *= (keep if drop > SETTLE_HEAD or mean < SETTLE_DEPTH or not settling else calm) / (1.0 + drag * absf(q) / (mean * mean))
+			if drop > (PUDDLE_DEPTH if d[down] <= WET else (SETTLE_TENSION if settling and mean >= SETTLE_DEPTH else TENSION)):
+				q += accel * minf(mean, MAX_FLOW_DEPTH) * dh
+			var cap := speed_cap * mean
+			q = clampf(q, -cap, cap)
+		lf[l] = q
+		if q != 0.0:
+			# An enclosed cell this fills may be full by the end of the step: check it below.
+			var taker := b if q > 0.0 else a
+			if taker >= _columns and not filling.has(taker):
+				filling[taker] = true
+	if not filling.is_empty():
+		_limit_pressure(links, filling, dt)
+	for l in links:
+		var q := lf[l]
+		if q != 0.0:
+			var giver := link_a[l] if q > 0.0 else link_b[l]
+			if out[giver] == 0.0:
+				giving.append(giver)
+			out[giver] += absf(q)
+	return giving
+
+
+## Keeps enclosed cells from filling past the water pushing into them: once full, a cell's head
+## rises 1/SLOT times faster than its water, so the flows planned into it in one step could lift it
+## far above the head of the water feeding it, and it would push back as hard (pressure swinging
+## back and forth). A cell taking more than it gives is allowed to fill only up to EVEN_SHARE of the
+## way to the highest head pushing into it: the flows into it are scaled down. Water running through
+## a full cell (as much out as in) isn't held back. Two passes, as scaling the flows into one cell
+## changes what the cell feeding it gives.
+func _limit_pressure(links: PackedInt32Array, filling: Dictionary, dt: float) -> void:
+	var lf := link_flow
+	for pass_number in 2:
+		var gained := {}
+		var given := {}
+		var pushed := {}
+		for l in links:
+			var q := lf[l]
+			if q == 0.0:
+				continue
+			var giver := link_a[l] if q > 0.0 else link_b[l]
+			var taker := link_b[l] if q > 0.0 else link_a[l]
+			if filling.has(taker):
+				gained[taker] = gained.get(taker, 0.0) + absf(q)
+				pushed[taker] = maxf(pushed.get(taker, -INF), head_of(giver))
+			if filling.has(giver):
+				given[giver] = given.get(giver, 0.0) + absf(q)
+		var scales := {}
+		for c: int in gained:
+			var inflow: float = gained[c]
+			var outflow: float = given.get(c, 0.0)
+			if inflow <= outflow:
+				continue
+			var floor_height := ground[c] + obstacle[c]
+			var room := ceiling[c] - floor_height
+			var have := depth[c]
+			if floor_height + have + (inflow - outflow) * dt / _area <= ceiling[c]:
+				continue # Still not full by the end of the step.
+			# Depth (m) at which its head would reach the highest head pushing into it.
+			var target: float = pushed[c]
+			var full := room + maxf(target - ceiling[c], 0.0) * SLOT if target > ceiling[c] else target - floor_height
+			var allowed := maxf(full - have, 0.0) * EVEN_SHARE * _area / dt
+			scales[c] = clampf((outflow + allowed) / inflow, 0.0, 1.0)
+		if scales.is_empty():
+			return
+		for l in links:
+			var q := lf[l]
+			if q == 0.0:
+				continue
+			var taker := link_b[l] if q > 0.0 else link_a[l]
+			if scales.has(taker):
+				lf[l] = q * float(scales[taker])
+
+
+## The head of the water in a cell (m): its surface, or for a full enclosed cell, its ceiling plus
+## its pressure (see SLOT).
+func head_of(c: int) -> float:
+	var top := ground[c] + obstacle[c] + depth[c]
+	return top if top <= ceiling[c] else ceiling[c] + (top - ceiling[c]) / SLOT
+
+
+## Pass 2 for links: the share of its planned outflow (through pipes and links) each cell giving
+## through links can afford. Clears _link_out.
+func _limit_linked(giving: PackedInt32Array, dt: float) -> void:
+	var sx := size.x
+	var fx := flow_x
+	var fz := flow_z
+	for c in giving:
+		var planned := _link_out[c]
+		_link_out[c] = 0.0
+		if c < _columns:
+			planned += maxf(fx[c], 0.0) + maxf(fz[c], 0.0) - minf(fx[c - 1], 0.0) - minf(fz[c - sx], 0.0)
+		var have := depth[c] * _area
+		var out := planned * dt
+		_limit[c] = 0.0 if have <= 0.0 else (1.0 if out <= have else have / out)
+
+
+## Pass 3 for links: moves the water through them. Returns, per tile with a link that moved water,
+## the most a cell gained or lost through its links (m).
+func _transfer_links(links: PackedInt32Array, dt: float) -> Dictionary:
+	var moved := {}
+	if links.is_empty():
+		return moved
+	var d := depth
+	var k := _limit
+	var lf := link_flow
+	var scale := dt / _area
+	for l in links:
+		var q := lf[l]
+		if q == 0.0:
+			continue
+		var a := link_a[l]
+		var b := link_b[l]
+		q *= k[a] if q > 0.0 else k[b]
+		lf[l] = q
+		var amount := q * scale
+		d[a] -= amount
+		d[b] += amount
+		var size_moved := absf(amount)
+		var owner := _link_owner[l]
+		if size_moved > moved.get(owner, 0.0):
+			moved[owner] = size_moved
+		var other := _link_other[l]
+		if other >= 0 and size_moved > moved.get(other, 0.0):
+			moved[other] = size_moved
+	return moved
+
+
+## True if water would run through link `l` fast enough to count as moving (as _border_needs_flow()
+## for a pipe).
+func _link_needs_flow(l: int) -> bool:
+	var a := link_a[l]
+	var b := link_b[l]
+	var da := depth[a]
+	var db := depth[b]
+	if da <= WET and db <= WET:
+		return false
+	var low := link_low[l]
+	var opening := link_high[l] - low
+	var ta := ground[a] + obstacle[a] + da
+	var tb := ground[b] + obstacle[b] + db
+	var ha := ta if ta <= ceiling[a] else ceiling[a] + (ta - ceiling[a]) / SLOT
+	var hb := tb if tb <= ceiling[b] else ceiling[b] + (tb - ceiling[b]) / SLOT
+	var wa := clampf(minf(ta, ceiling[a]) - low, 0.0, opening) if da > WET else 0.0
+	var wb := clampf(minf(tb, ceiling[b]) - low, 0.0, opening) if db > WET else 0.0
+	var dh := ha - hb
+	var up_w := wa if dh > 0.0 else wb
+	var down := b if dh > 0.0 else a
+	if up_w <= WET or absf(dh) <= maxf(_hold(depth[down]), WAKE_HEAD):
+		return false
+	var fast := SLEEP_RATE * _area
+	if (wb if dh > 0.0 else wa) <= 0.0 and low - ground[down] > FALL_HEIGHT:
+		return fall_rate(minf(up_w, opening)) > fast
+	return _flows_faster(absf(dh), (wa + wb) * 0.5, up_w, fast)
+
+
 ## Wakes the sleeping tiles next to awake ones where water would cross between them.
 func _wake_across_borders() -> void:
 	var sx := size.x
 	for t in _awake_list.duplicate():
+		for l: int in _tile_links[t]:
+			var other := _link_other[l]
+			if other >= 0 and _awake[other] == 0 and _link_needs_flow(l):
+				_wake(other)
+		for l: int in _tile_foreign[t]:
+			var owner := _link_owner[l]
+			if _awake[owner] == 0 and _link_needs_flow(l):
+				_wake(owner)
 		var rect := tile_columns(t)
 		var tx := t % tiles.x
 		var tz := t / tiles.x
@@ -987,8 +1434,9 @@ func _flows_faster(head: float, mean: float, source: float, rate: float) -> bool
 
 
 func _wake_cell(c: int) -> void:
-	var x := c % size.x
-	var z := c / size.x
+	var column := column_of_cell(c)
+	var x := column % size.x
+	var z := column / size.x
 	if x < 1 or z < 1 or x > size.x - 2 or z > size.y - 2:
 		return
 	_wake((z - 1) / TILE * tiles.x + (x - 1) / TILE)
@@ -1019,6 +1467,10 @@ func _sleep(t: int) -> void:
 		flow_x[row + rect.position.x - 1] = 0.0
 	for x in range(rect.position.x, rect.end.x):
 		flow_z[(rect.position.y - 1) * sx + x] = 0.0
+	for l: int in _tile_links[t]:
+		link_flow[l] = 0.0
+	for l: int in _tile_foreign[t]:
+		link_flow[l] = 0.0
 	_awake[t] = 0
 	_quiet[t] = 0.0
 	var index := _awake_list.find(t)
@@ -1049,37 +1501,253 @@ func _ready_around(t: int) -> void:
 				_read_tile_ground(n)
 
 
-## Reads the ground of a tile's columns from the terrain. `fresh`: as if they were dry (columns
-## with gaps take their topmost floor), which is how fill() saw them.
+## Reads the ground of a tile's columns from the terrain, and links them to their neighbours.
+## `fresh`: the open water keeps its depth and the enclosed cells start dry (reset()).
 func _read_tile_ground(t: int, fresh := false) -> void:
 	var rect := tile_columns(t)
-	_tile_layered[t] = PackedInt32Array()
 	for z in range(rect.position.y, rect.end.y):
 		for x in range(rect.position.x, rect.end.x):
-			_read_column(z * size.x + x, t, fresh)
+			_read_column(z * size.x + x, fresh)
+	for z in range(rect.position.y, rect.end.y):
+		for x in range(rect.position.x, rect.end.x):
+			_relink_column(z * size.x + x)
 
 
-## Reads a column's ground from the terrain. Water already in it stays on the floor it was on, or
-## on the floor that is now under it (unless `fresh`: see _read_tile_ground()).
-func _read_column(c: int, t: int, fresh := false) -> void:
-	var x := c % size.x
-	var z := c / size.x
-	var layers := _scan_column(x + _column_offset.x, z + _column_offset.y)
-	var listed := _tile_layered[t]
-	if layers.size() == 1:
-		_layers.erase(c)
-		var index := listed.find(c)
-		if index >= 0:
-			listed.remove_at(index)
-		ground[c] = layers[0]
-		return
-	_layers[c] = layers
-	if not listed.has(c):
-		listed.append(c)
-	if depth[c] > WET and not fresh:
-		ground[c] = _floor_for(layers, ground[c], ground[c] + depth[c])
+## Reads a column's ground from the terrain: the floor of its open water, and its enclosed spaces
+## (each a cell). Water already in it stays on the floor it was on, or falls onto the floor now under
+## it; where that floor has been filled in, it is pushed up into the space above (unless `fresh`: see
+## _read_tile_ground()). Links must be rebuilt after (_relink_column()).
+func _read_column(column: int, fresh := false) -> void:
+	var x := column % size.x
+	var z := column / size.x
+	var runs := _scan_column(x + _column_offset.x, z + _column_offset.y)
+	var old: PackedInt32Array = _column_cells.get(column, PackedInt32Array())
+	# The water in it, as floor and depth pairs.
+	var water := PackedFloat64Array()
+	if not fresh:
+		for c in old:
+			if depth[c] > 0.0:
+				water.append_array([ground[c], depth[c]])
+		if depth[column] > 0.0:
+			water.append_array([ground[column], depth[column]])
+		depth[column] = 0.0
+	# Its spaces: between the top of each run of matter and the bottom of the next.
+	var count := (runs.size() - 1) / 2
+	var cells := old
+	if count != old.size():
+		# Its links go first (they are rebuilt after), so none is left on a cell given back.
+		if _column_links.has(column):
+			for l in _column_links[column].duplicate():
+				_remove_link(l)
+		for c in old:
+			_free_cell(c)
+		cells = PackedInt32Array()
+		for k in count:
+			cells.append(_alloc_cell(column))
+	for k in count:
+		var c := cells[k]
+		ground[c] = runs[2 * k]
+		ceiling[c] = runs[2 * k + 1]
+		depth[c] = 0.0
+	ground[column] = runs[runs.size() - 1]
+	if count > 0:
+		_column_cells[column] = cells
 	else:
-		ground[c] = layers[layers.size() - 1]
+		_column_cells.erase(column)
+	_set_decks(column, cells)
+	for k in range(0, water.size(), 2):
+		depth[_cell_for(column, water[k] + 0.001)] += water[k + 1]
+	# Squeezed by the ground: pushed up into the space above.
+	for k in count:
+		var c := cells[k]
+		var room := ceiling[c] - ground[c] + MAX_SQUEEZE_HEAD * SLOT
+		if depth[c] > room:
+			depth[cells[k + 1] if k + 1 < count else column] += depth[c] - room
+			depth[c] = room
+
+
+## A new enclosed cell in `column` (dry, no links).
+func _alloc_cell(column: int) -> int:
+	if _free_cells.is_empty():
+		var old := ground.size()
+		var grown := old + maxi(256, old - _columns)
+		ground.resize(grown)
+		depth.resize(grown)
+		obstacle.resize(grown)
+		ceiling.resize(grown)
+		_limit.resize(grown)
+		_link_out.resize(grown)
+		_cell_column.resize(grown)
+		_cell_deck.resize(grown)
+		for c in range(grown - 1, old - 1, -1):
+			ground[c] = WALL
+			depth[c] = 0.0
+			obstacle[c] = 0.0
+			ceiling[c] = INF
+			_limit[c] = 1.0
+			_link_out[c] = 0.0
+			_free_cells.append(c)
+	var c := _free_cells[_free_cells.size() - 1]
+	_free_cells.resize(_free_cells.size() - 1)
+	_cell_column[c] = column
+	_cell_deck[c] = 0
+	depth[c] = 0.0
+	obstacle[c] = 0.0
+	_limit[c] = 1.0
+	return c
+
+
+## Gives back an enclosed cell (its water must have been moved out first; its links removed).
+func _free_cell(c: int) -> void:
+	depth[c] = 0.0
+	obstacle[c] = 0.0
+	ground[c] = WALL
+	ceiling[c] = INF
+	_cell_deck[c] = 0
+	_free_cells.append(c)
+
+
+## Puts a column's enclosed cells (lowest first) in the decks they are drawn in: the highest in deck
+## 1, the next one down in deck 2...
+func _set_decks(column: int, cells: PackedInt32Array) -> void:
+	var t := _tile_of_column(column)
+	for k in _deck_cells.size():
+		if _deck_cells[k][column] >= 0:
+			_deck_cells[k][column] = -1
+			_deck_tiles[k][t] -= 1
+	var count := cells.size()
+	for i in count:
+		var deck := count - i
+		if deck > MAX_DECKS:
+			continue
+		while _deck_cells.size() < deck:
+			var map := PackedInt32Array()
+			map.resize(_columns)
+			map.fill(-1)
+			_deck_cells.append(map)
+			var counts := PackedInt32Array()
+			counts.resize(tiles.x * tiles.y)
+			_deck_tiles.append(counts)
+			decks_changed.emit(_deck_cells.size() + 1)
+		_deck_cells[deck - 1][column] = cells[i]
+		_deck_tiles[deck - 1][t] += 1
+		_cell_deck[cells[i]] = deck
+
+
+func _tile_of_column(column: int) -> int:
+	return (column / size.x - 1) / TILE * tiles.x + (column % size.x - 1) / TILE
+
+
+## True if the column is inside the water's area and its ground has been read.
+func _is_ready_column(column: int) -> bool:
+	var x := column % size.x
+	var z := column / size.x
+	if x < 1 or z < 1 or x > size.x - 2 or z > size.y - 2:
+		return false
+	return _tile_ready[_tile_of_column(column)] == 1
+
+
+## Rebuilds the links between a column's cells and its four neighbours' (where either has
+## enclosed spaces, or had links).
+func _relink_column(column: int) -> void:
+	_relink_pair(column - 1, column)
+	_relink_pair(column, column + 1)
+	_relink_pair(column - size.x, column)
+	_relink_pair(column, column + size.x)
+
+
+## Rebuilds the links between the cells of neighbouring columns `p` and `q` (q after p in +x or +z):
+## one between every two of their spaces (open water and enclosed spaces, but not the two open
+## waters, joined by a pipe) whose heights overlap by MIN_GAP or more.
+func _relink_pair(p: int, q: int) -> void:
+	var has_p := _column_cells.has(p)
+	var has_q := _column_cells.has(q)
+	if _column_links.has(p):
+		var listed: PackedInt32Array = _column_links[p]
+		for l in listed.duplicate():
+			if column_of_cell(link_b[l]) == q:
+				_remove_link(l)
+	if not (has_p or has_q) or not _is_ready_column(p) or not _is_ready_column(q):
+		return
+	var axis := 1 if q - p == 1 else 2
+	var cells_p: PackedInt32Array = _column_cells.get(p, PackedInt32Array()).duplicate()
+	cells_p.append(p)
+	var cells_q: PackedInt32Array = _column_cells.get(q, PackedInt32Array()).duplicate()
+	cells_q.append(q)
+	for a in cells_p:
+		for b in cells_q:
+			if a == p and b == q:
+				continue
+			var low := maxf(ground[a], ground[b])
+			var high := minf(ceiling[a], ceiling[b])
+			if high - low >= MIN_GAP:
+				_add_link(a, b, low, high, axis)
+
+
+func _add_link(a: int, b: int, low: float, high: float, axis: int) -> void:
+	var l: int
+	if _free_links.is_empty():
+		l = link_a.size()
+		link_a.append(a)
+		link_b.append(b)
+		link_low.append(low)
+		link_high.append(high)
+		link_flow.append(0.0)
+		link_axis.append(axis)
+		_link_owner.append(-1)
+		_link_other.append(-1)
+	else:
+		l = _free_links[_free_links.size() - 1]
+		_free_links.resize(_free_links.size() - 1)
+		link_a[l] = a
+		link_b[l] = b
+		link_low[l] = low
+		link_high[l] = high
+		link_flow[l] = 0.0
+		link_axis[l] = axis
+	var p := column_of_cell(a)
+	var q := column_of_cell(b)
+	var owner := _tile_of_column(p)
+	var other := _tile_of_column(q)
+	_link_owner[l] = owner
+	_link_other[l] = other if other != owner else -1
+	_tile_links[owner][l] = true
+	if other != owner:
+		_tile_foreign[other][l] = true
+	for column in [p, q]:
+		var listed: PackedInt32Array = _column_links.get(column, PackedInt32Array())
+		listed.append(l)
+		_column_links[column] = listed
+
+
+func _remove_link(l: int) -> void:
+	for column in [column_of_cell(link_a[l]), column_of_cell(link_b[l])]:
+		var listed: PackedInt32Array = _column_links[column]
+		listed.remove_at(listed.find(l))
+		if listed.is_empty():
+			_column_links.erase(column)
+		else:
+			_column_links[column] = listed
+	_tile_links[_link_owner[l]].erase(l)
+	if _link_other[l] >= 0:
+		_tile_foreign[_link_other[l]].erase(l)
+	link_axis[l] = 0
+	link_flow[l] = 0.0
+	_free_links.append(l)
+
+
+## Forgets every link.
+func _clear_links() -> void:
+	link_a.clear()
+	link_b.clear()
+	link_low.clear()
+	link_high.clear()
+	link_flow.clear()
+	link_axis.clear()
+	_link_owner.clear()
+	_link_other.clear()
+	_free_links.clear()
+	_column_links.clear()
 
 
 ## The runs of matter in a terrain column, as [top 0, bottom 1, top 1, ..., bottom n, top n]
@@ -1118,44 +1786,6 @@ func _scan_column(gx: int, gz: int) -> PackedFloat32Array:
 	return crossings
 
 
-## The floor water spanning heights `low` to `high` rests on in a column with these layers: the
-## top of the run under the lowest gap the water reaches. If it reaches no gap (the matter there
-## is solid all through those heights), it is pushed up onto the run it is in.
-func _floor_for(layers: PackedFloat32Array, low: float, high: float) -> float:
-	var runs := (layers.size() + 1) / 2
-	for k in runs:
-		var top := layers[2 * k]
-		var gap_top := layers[2 * k + 1] if 2 * k + 1 < layers.size() else INF
-		if top < high and gap_top > low:
-			return top
-	for k in runs:
-		var top := layers[2 * k]
-		var bottom := -INF if k == 0 else layers[2 * k - 1]
-		if high >= bottom and high <= top:
-			return top
-	return layers[layers.size() - 1]
-
-
-## In a tile's columns with gaps, dry columns take the floor that the water next to them would
-## reach: through a hole in a wall, under an overhang. Water arriving from above rests on top.
-func _settle_layered(t: int) -> void:
-	var listed := _tile_layered[t]
-	if listed.is_empty():
-		return
-	var sx := size.x
-	for c in listed:
-		if depth[c] > WET:
-			continue
-		var low := INF
-		var high := -INF
-		for n: int in [c - 1, c + 1, c - sx, c + sx]:
-			if depth[n] > WET:
-				low = minf(low, ground[n])
-				high = maxf(high, ground[n] + depth[n])
-		var layers: PackedFloat32Array = _layers[c]
-		ground[c] = _floor_for(layers, low, high) if high > -INF else layers[layers.size() - 1]
-
-
 func _on_terrain_changed(bounds: AABB) -> void:
 	if size == Vector2i.ZERO:
 		return
@@ -1174,11 +1804,10 @@ func _refresh_stale_ground() -> void:
 	if _stale.is_empty():
 		return
 	for c: int in _stale:
-		var x := c % size.x
-		var z := c / size.x
-		var t := (z - 1) / TILE * tiles.x + (x - 1) / TILE
-		_read_column(c, t)
-		_wake(t)
+		_read_column(c)
+		_wake(_tile_of_column(c))
+	for c: int in _stale:
+		_relink_column(c)
 	_stale.clear()
 
 #endregion
@@ -1253,11 +1882,14 @@ func _add_body(id: int, bounds: AABB, volume: float, upright: bool, velocity: Ve
 	if last_x < first_x or last_z < first_z:
 		return
 	present[id] = true
+	# The water it is in, in each column: that of the space its lower part is in.
+	var probe := bounds.position.y + minf(0.3, half.y)
 	# Far from any water (most of the time): nothing to do.
 	if not _body_depths.has(id) or _body_depths[id] <= 0.0:
 		var wet := false
-		for c: int in [first_z * size.x + first_x, first_z * size.x + last_x, last_z * size.x + first_x, last_z * size.x + last_x, roundi((center.z - origin.y) / cell_size) * size.x + roundi((center.x - origin.x) / cell_size)]:
-			if depth[c] > WET:
+		for column: int in [first_z * size.x + first_x, first_z * size.x + last_x, last_z * size.x + first_x, last_z * size.x + last_x, roundi((center.z - origin.y) / cell_size) * size.x + roundi((center.x - origin.x) / cell_size)]:
+			var c := _cell_near(column, probe)
+			if c >= 0 and depth[c] > WET:
 				wet = true
 				break
 		if not wet and last_x - first_x < 6 and last_z - first_z < 6:
@@ -1275,14 +1907,14 @@ func _add_body(id: int, bounds: AABB, volume: float, upright: bool, velocity: Ve
 	for z in range(maxi(first_z - 1, 1), mini(last_z + 1, size.y - 2) + 1):
 		var dz := (origin.y + z * cell_size - center.z) / radius_z
 		for x in range(maxi(first_x - 1, 1), mini(last_x + 1, size.x - 2) + 1):
-			var c := z * size.x + x
-			if depth[c] <= WET:
+			var c := _cell_near(z * size.x + x, probe)
+			if c < 0 or depth[c] <= WET:
 				continue
 			var dx := (origin.x + x * cell_size - center.x) / radius_x
 			if dx * dx + dz * dz >= 1.0:
-				level = maxf(level, ground[c] + obstacle[c] + depth[c])
+				level = maxf(level, minf(ground[c] + obstacle[c] + depth[c], ceiling[c]))
 			else:
-				under = maxf(under, ground[c] + depth[c])
+				under = maxf(under, minf(ground[c] + depth[c], ceiling[c]))
 	if level == -INF:
 		level = under
 	var bottom := bounds.position.y
@@ -1317,7 +1949,9 @@ func _add_body(id: int, bounds: AABB, volume: float, upright: bool, velocity: Ve
 			var reach := dx * dx + dz * dz
 			if reach >= 1.0:
 				continue
-			var c := z * size.x + x
+			var c := _cell_near(z * size.x + x, probe)
+			if c < 0:
+				continue
 			var low := bottom
 			var high := bounds.end.y
 			if not upright:

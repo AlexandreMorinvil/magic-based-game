@@ -312,9 +312,25 @@ VoxelTerrain ──changed(box)──▶ WaterField ◀── bodies (World): ro
 - **It follows the terrain.** `VoxelTerrain` announces every change (`changed`); the water reads the
   columns there again on its next step and wakes. Removing ground under water lowers its surface (it
   flows in from around: dig beside the pond and the pond drains into the hole); adding ground under it
-  raises it (it flows away). A column can have gaps: each column keeps the runs of matter in it, and
-  water reaching a gap from the side (a hole through a wall, the space under an overhang) pours
-  through it onto the floor below, while water coming from above rests on top.
+  raises it (it flows away).
+- **Water at several heights.** A column's water open to the sky is its main cell, the one the grid
+  of pipes joins. Each enclosed space in the column (found as the gaps between its runs of matter, at
+  least 0.12 m high: a tunnel, a cave, a hole through a wall, the space under an overhang) is a cell
+  of its own, with a floor and a ceiling, so water can lie in a tunnel under the pond. Wherever the
+  spaces of two neighbouring columns meet, a link joins their cells and carries water like a pipe,
+  through the opening between them (its sill and top) and at least as deep as over a weir; over a sill
+  high above the water beyond, it pours at the weir rate. A full enclosed cell holds its water under
+  pressure (a Preissmann slot: as if a narrow slot, 5% of the column, rose from its ceiling), so the
+  pond pushing into a flooded tunnel lifts the water up a shaft at its other end to the pond's level;
+  a cell about to fill is kept from overshooting the head pushing into it, while water running
+  through a full cell isn't held back. Links are stepped by the tiles of their columns after the grid
+  passes (they leave the grid's own loops unchanged), and woken across tiles like pipes. When the
+  ground changes, a column's water stays on the floor it was on or falls onto the floor under it;
+  where its space was filled in it is pushed up into the space above. The arena starts with about
+  680 enclosed cells and 1,350 links, nearly all under the cliffs' overhangs; dry links cost nothing.
+  `level_at()`, `depth_at()`, `take()`, `add()` and the bodies in the water use the space at the
+  point's height (`cell_at()`: the space it is in, or the one above if it is inside the ground, but
+  not more than 1 m above), so the rock beside a dry tunnel isn't in the pond over it.
 - **Bodies in it.** Every physics tick, the field looks at the rocks and characters in the water.
   Each takes room in the water columns under it (as much as the part of it under the surface), which
   raises the water around it and makes waves as it moves; a resting rock keeps its room without being
@@ -387,7 +403,11 @@ VoxelTerrain ──changed(box)──▶ WaterField ◀── bodies (World): ro
   a body filling the screen, 0.2 to 0.3 ms for eight bodies in view; a weaker GPU on the web will
   take several times that.
 - **Drawn on the GPU.** `WaterSurface` keeps the field in a texture array, one 16×16 layer per tile
-  and one float texel per column (floor height, depth, flow to +x, flow to +z). After a step it
+  and one float texel per column (floor height, depth, flow to +x, flow to +z), for the open water;
+  enclosed water is drawn by one more `WaterSurface` per deck (the highest enclosed space of each
+  column is deck 1, the next one down deck 2...), made when water first lies in it, darker (it
+  reflects little sky), its texels the cells of that deck and, for columns without one, a wall at the
+  level of the water beside it, so the water is drawn up to the rock and fades out inside it. After a step it
   writes and uploads only the layers of the tiles that changed: the GDScript only copies raw values,
   and the shader works out the rest. The tiles with water are flat grids of vertices that the water
   shader lifts to their surface, blending between two texture arrays so the water moves smoothly
@@ -406,9 +426,12 @@ VoxelTerrain ──changed(box)──▶ WaterField ◀── bodies (World): ro
   at once, as shader uniforms, with landings close in place and time merged into one (a pour). They
   only bend the light; the field makes the real waves. No screen or depth texture is read, so it
   looks the same on the web.
-- **Limits.** One surface per column (no water under water; a waterfall is a straight sheet from the
-  edge down to the water a column away, not an arc). Tunnels dug
-  later will need water that can lie at more than one height in a column.
+- **Limits.** Each enclosed space holds one body of water resting on its floor (no air trapped under
+  water against a ceiling); a waterfall is a straight sheet from the edge down to the water a column
+  away, not an arc, and water pouring out of a hole in a wall isn't drawn as falling (it is in another
+  deck than the water below). A flooded tunnel at rest can be about a centimetre out of level from end
+  to end (each link counts heads within 0.4 mm as level). Swimming in a flooded tunnel floats a
+  character up to its ceiling.
 
 ## Breaking and deforming matter
 
