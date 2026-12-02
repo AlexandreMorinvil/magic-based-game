@@ -303,6 +303,12 @@ VoxelTerrain ──changed(box)──▶ WaterField ◀── bodies (World): ro
   spilt water clings (it stops as a puddle about a centimetre deep instead of spreading forever, and
   more water poured in pushes the edge further out): so a disturbed pond goes back to sleep within
   seconds.
+- **Falls.** Where the ground drops by more than 0.2 m from one column to the next and the water
+  below is lower than the ledge, the water falls off it: its pipe pours at the rate of a weir,
+  √(g h) × h per metre of edge for water h deep on the ledge, whatever lies below. So the water stays
+  deep right up to the edge (a deep drop below no longer sucks the last column down into a steep
+  slope), and the flow over the edge doesn't depend on the drop's height. The tile wake check measures
+  a fall the same way. It costs one comparison per pipe.
 - **It follows the terrain.** `VoxelTerrain` announces every change (`changed`); the water reads the
   columns there again on its next step and wakes. Removing ground under water lowers its surface (it
   flows in from around: dig beside the pond and the pond drains into the hole); adding ground under it
@@ -390,13 +396,18 @@ VoxelTerrain ──changed(box)──▶ WaterField ◀── bodies (World): ro
   reaches under the bank and the bank cuts it: the shoreline follows the real ground. The shader
   turns depth into colour and clarity and the shoreline into a fade, and adds ripples, a sky
   reflection and the sun's glint, and foam where the water runs fast or pours down a slope. Where the
+  water falls off a ledge, the shader finds it from the columns it reads (the same rule as the
+  field's): the lip's vertices move out to the edge of their column, nothing is smoothed across the
+  ledge, and the steep face down to the water below is drawn as a sheet of white water whose streaks
+  run down it, foaming where it lands (no CPU cost). Where the
   water runs, the ripples and foam drift with its velocity (from the flows), as two copies of the
   pattern half a cycle apart (a flow map); still water draws one copy that doesn't drift. Where
   something lands in the water (`WaterField.splashed`, `Liquids.landed`), rings spread: up to eight
   at once, as shader uniforms, with landings close in place and time merged into one (a pour). They
   only bend the light; the field makes the real waves. No screen or depth texture is read, so it
   looks the same on the web.
-- **Limits.** One surface per column (no water under water; a waterfall is a steep slope). Tunnels dug
+- **Limits.** One surface per column (no water under water; a waterfall is a straight sheet from the
+  edge down to the water a column away, not an arc). Tunnels dug
   later will need water that can lie at more than one height in a column.
 
 ## Breaking and deforming matter

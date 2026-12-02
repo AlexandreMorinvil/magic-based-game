@@ -90,7 +90,7 @@ func _run() -> void:
 		_test_mastery_limits, _test_settling, _test_rock_knocks, _test_heavy_rocks, _test_heavy_rocks_plow,
 		_test_crushing, _test_crushing_rocks,
 		_test_rock_breaking, _test_craters, _test_snapping, _test_limits_and_reset,
-		_test_water_at_rest, _test_water_digging, _test_water_cistern, _test_water_flood_sleeps, _test_water_puddles, _test_water_surface, _test_water_push, _test_water_bodies,
+		_test_water_at_rest, _test_water_digging, _test_water_cistern, _test_water_flood_sleeps, _test_water_falls, _test_water_puddles, _test_water_surface, _test_water_push, _test_water_bodies,
 		_test_wading_and_swimming, _test_water_taken, _test_liquid_body, _test_water_bending, _test_water_carried, _test_hollow_rocks, _test_dented_rock_closed, _test_dent_never_goes_through, _test_pitted_platform, _test_water_bed_extraction, _test_water_reset,
 		_test_hud_and_pause,
 	]
@@ -2182,6 +2182,49 @@ func _test_water_flood_sleeps() -> void:
 	_check("the cistern drains down to its hole: the trickle out of it isn't stopped early", tank < 0.28, detail)
 	_check("once the cistern stops draining, every tile of the flood falls asleep within a minute and a half, and stays asleep", asleep_at >= 0.0 and asleep_at - drained_at < 90.0, detail)
 	_check("all the water is still there after the flood", absf(water.measure_volume() - total) < 1e-6, "%.6f -> %.6f m³" % [total, water.measure_volume()])
+
+
+## Water pours off a ledge at the weir rate (WaterField.FALL_HEIGHT): with the plug pulled out, the
+## water in the hole keeps its depth right up to the edge above the ditch, half a metre down, instead
+## of being sucked down into a steep slope, and the flow over the edge depends only on that depth.
+## The water alone is fast-forwarded.
+func _test_water_falls() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	var water: WaterField = main.world.water
+	var total := water.measure_volume()
+	var face := Vector3(Arena.CISTERN_CENTER.x, 0.55, Arena.CISTERN_CENTER.y + Arena.CISTERN_HALF)
+	terrain.extract(TerrainCarve.block(face, Vector3.BACK, Vector3.BACK, 0.82, 1), 0.25)
+	await _frames(2)
+	# The edge: along the middle of the hole, the first column whose next one (in +z) is more than
+	# FALL_HEIGHT lower.
+	var sx := water.size.x
+	var lip := -1
+	var z := Arena.CISTERN_CENTER.y + Arena.CISTERN_HALF - Arena.CISTERN_WALL
+	while z < Arena.CISTERN_CENTER.y + Arena.CISTERN_HALF + 0.5 and lip < 0:
+		var c := water.cell_of(Vector3(Arena.CISTERN_CENTER.x, 0.0, z))
+		if water.ground[c] - water.ground[c + sx] > WaterField.FALL_HEIGHT:
+			lip = c
+		z += water.cell_size
+	_check("the hole in the cistern's wall ends at a ledge over the ditch", lip >= 0, "")
+	if lip < 0:
+		return
+	water.set_physics_process(false)
+	var deep := 0.0
+	var steps := 0
+	while steps < 60 * 8:
+		deep = water.depth[lip]
+		water.step(1.0 / 60.0) # One step of the field, as when it runs fast.
+		steps += 1
+		if steps % 60 == 0:
+			await process_frame
+	water.set_physics_process(true)
+	var below := water.ground[lip + sx] + water.depth[lip + sx]
+	var expected := water.fall_rate(deep) # From the depth the step started with.
+	var detail := "after 8 s: %.3f m deep at the edge (ground %.3f m, water below at %.3f m), %.4f m³/s over it (weir rate %.4f)" % [deep, water.ground[lip], below, water.flow_z[lip], expected]
+	_check("the water in the hole stays deep right up to the edge, and falls off it", deep > 0.08 and below < water.ground[lip], detail)
+	_check("it pours over the edge at the weir rate", absf(water.flow_z[lip] - expected) < 0.01 * expected, detail)
+	_check("all the water is still there", absf(water.measure_volume() - total) < 1e-6, "%.6f -> %.6f m³" % [total, water.measure_volume()])
 
 
 ## Water poured onto flat dry ground stops as a puddle about a centimetre deep; as much again poured

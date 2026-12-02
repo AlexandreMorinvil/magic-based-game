@@ -16,6 +16,8 @@ render_mode blend_mix, cull_back, depth_draw_opaque, specular_schlick_ggx;
 // ripples move over it, carried along by the current where the water runs, and rings spread from
 // where things land in it. It reflects the sky at grazing angles and the sun as a glint, and it
 // foams where it runs fast (a broken wall pouring out, a stream) and along the very edge.
+// Where the water falls off a ledge, the face from the edge down to the water below is a sheet of
+// white water streaked downwards, foaming where it lands.
 // No screen or depth texture is read: the same look on desktop and on the web.
 
 uniform sampler2DArray field_previous : filter_nearest, repeat_disable;
@@ -60,7 +62,12 @@ const float STILL_SPEED = 0.005;
 // At this speed (m/s) and above, the second copy of the pattern is shifted fully away from the
 // first (below it, less, so still water looks just as it would without the drift).
 const float SHIFT_SPEED = 0.05;
-
+// Where the floor drops by more than this (m) from one column to the next and the water below is
+// lower than the ledge, the water falls off it (WaterField.FALL_HEIGHT): the face from the lip down
+// to the water below is drawn as falling water, and it foams where it lands.
+const float FALL_HEIGHT = 0.2;
+// How fast the streaks of falling water run down its face (m/s).
+const float FALL_SPEED = 2.2;
 // Where things landed in the water, newest written over the oldest (WaterSurface): world x, world
 // z, the impact_clock time it landed (s), and how strong it was (0..1; 0: none).
 uniform vec4 impacts[8];
@@ -85,6 +92,10 @@ varying vec2 water_velocity;
 // How steep the surface is (rise per metre): water pouring over an edge, churning.
 varying float water_steepness;
 varying vec3 world_position;
+// 1 at the lip and at the foot of a ledge the water falls off (so 1 all over the face between
+// them), and 1 at the foot alone for water_foot.
+varying float water_fall;
+varying float water_foot;
 
 // Column c as stored (floor height, depth, flow to +x, flow to +z), blended between the two steps.
 // Outside the tiles is dry wall.
@@ -146,13 +157,40 @@ void vertex() {
 	vec2 here = around[4];
 	float raw_level = here.x;
 	float level = raw_level;
+	// The columns around that are across a ledge the water falls off: this column is its lip (the
+	// floor there is far below this one's, and so is the water on it) or its foot (the other way
+	// round). Nothing is smoothed across a ledge, so the water stays level up to its edge and the
+	// falling face stays sharp.
+	// A lip's vertex is moved out to the edge of its column, so the water stays level right up to the
+	// edge and falls from there, rather than from the middle of the column through the ledge.
+	bool across[9];
+	water_fall = 0.0;
+	water_foot = 0.0;
+	vec2 to_edge = vec2(0.0);
+	bool wet_here = raw_level - here.y > DRAWN_DEPTH;
+	for (int k = 0; k < 9; k++) {
+		vec2 n = around[k];
+		bool lip = wet_here && n.y < here.y - FALL_HEIGHT && n.x < here.y;
+		bool foot = n.x - n.y > DRAWN_DEPTH && here.y < n.y - FALL_HEIGHT && raw_level < n.y;
+		across[k] = lip || foot;
+		if (k % 2 == 1 && (lip || foot)) {
+			water_fall = 1.0;
+			water_foot = foot ? 1.0 : water_foot;
+			if (lip) {
+				to_edge += vec2(float(k % 3 - 1), float(k / 3 - 1));
+			}
+		}
+	}
+	to_edge = clamp(to_edge, vec2(-1.0), vec2(1.0)) * (0.5 * cell_size);
+	VERTEX.xz += to_edge;
+	world.xz += to_edge;
 	// Where the water churns, neighbouring columns can differ by a few centimetres: smooth the drawn
 	// surface over the wet columns around (a still pond is unchanged).
-	if (raw_level - here.y > DRAWN_DEPTH) {
+	if (wet_here) {
 		float sum = 0.0;
 		float weight = 0.0;
 		for (int k = 0; k < 9; k++) {
-			if (around[k].x - around[k].y > DRAWN_DEPTH) {
+			if (around[k].x - around[k].y > DRAWN_DEPTH && !across[k]) {
 				float w = k == 4 ? 4.0 : (k % 2 == 1 ? 2.0 : 1.0);
 				sum += around[k].x * w;
 				weight += w;
@@ -160,13 +198,18 @@ void vertex() {
 		}
 		level = sum / weight;
 	}
-	// The slope, averaged over the columns around (steep drops to hidden columns are clamped).
+	// The slope, averaged over the columns around (steep drops to hidden columns are clamped, and
+	// drops across a ledge left out: the falling face takes its own slope in the fragment).
 	float slope_x = 0.0;
 	float slope_z = 0.0;
 	for (int k = 0; k < 3; k++) {
 		float w = k == 1 ? 2.0 : 1.0;
-		slope_x += w * (clamp(around[k * 3 + 2].x - raw_level, -0.4, 0.4) - clamp(around[k * 3].x - raw_level, -0.4, 0.4));
-		slope_z += w * (clamp(around[6 + k].x - raw_level, -0.4, 0.4) - clamp(around[k].x - raw_level, -0.4, 0.4));
+		float right = across[k * 3 + 2] ? raw_level : around[k * 3 + 2].x;
+		float left = across[k * 3] ? raw_level : around[k * 3].x;
+		float back = across[6 + k] ? raw_level : around[6 + k].x;
+		float front = across[k] ? raw_level : around[k].x;
+		slope_x += w * (clamp(right - raw_level, -0.4, 0.4) - clamp(left - raw_level, -0.4, 0.4));
+		slope_z += w * (clamp(back - raw_level, -0.4, 0.4) - clamp(front - raw_level, -0.4, 0.4));
 	}
 	slope_x *= 0.25;
 	slope_z *= 0.25;
@@ -287,6 +330,11 @@ vec2 rings(vec2 p) {
 }
 
 void fragment() {
+	// How the surface runs across the screen, for the slope of a falling face (below). Taken here,
+	// before any pixel is discarded or branches off: inside a branch, at its edge, they would be
+	// undefined (a dotted line along the edge of the falling water).
+	vec3 face_x = dFdx(world_position);
+	vec3 face_y = dFdy(world_position);
 	float d = water_depth;
 	if (d <= 0.0) {
 		discard;
@@ -316,15 +364,31 @@ void fragment() {
 		vec2 at_a = p - velocity * ((phase_a - 0.5) * FLOW_CYCLE);
 		vec2 at_b = p - velocity * ((phase_b - 0.5) * FLOW_CYCLE) + shift;
 		slope = (running_ripples(at_a, TIME) * weight_a + running_ripples(at_b, TIME) * weight_b) * boost;
-		// The foam's grain only where there may be foam (white water, the shore).
+		// The foam's grain only where there may be foam (white water, the shore, a fall's foot).
 		grain = 0.5;
-		if (rush > 0.0 || water_steepness > 0.3 || d < 0.045) {
+		if (rush > 0.0 || water_steepness > 0.3 || d < 0.045 || water_foot > 0.0) {
 			grain += (foam_grain(at_a, TIME) * weight_a + foam_grain(at_b, TIME) * weight_b - 0.5) * boost;
 		}
 	}
 	slope *= ripple_strength * mix(1.0, 0.5, rush);
 	slope += rings(p) * ring_strength;
 	vec3 n = normalize(base_normal + vec3(-slope.x, 0.0, -slope.y));
+	// Water falling off a ledge: the steep face between its lip and its foot (its own slope, from
+	// the triangle drawn) is a sheet of white water, streaked downwards and running down.
+	float falling = 0.0;
+	float streaks = 0.0;
+	if (water_fall > 0.0) {
+		vec3 face = normalize(cross(face_y, face_x));
+		face *= face.y < 0.0 ? -1.0 : 1.0;
+		falling = water_fall * (1.0 - smoothstep(0.7, 0.88, face.y));
+		if (falling > 0.0) {
+			vec2 outward = normalize(face.xz + vec2(1.0e-5, 0.0));
+			float along = dot(p, vec2(-outward.y, outward.x));
+			float down = world_position.y + TIME * FALL_SPEED;
+			streaks = value_noise(vec2(along * 11.0, down * 1.3)) * 0.6 + value_noise(vec2(along * 29.0, down * 2.6 + 7.0)) * 0.4;
+			n = normalize(mix(n, normalize(face + vec3(outward.x, 0.0, outward.y) * (streaks - 0.5) * 0.6), falling));
+		}
+	}
 	NORMAL = normalize((VIEW_MATRIX * vec4(n, 0.0)).xyz);
 
 	float facing = clamp(dot(NORMAL, VIEW), 0.0, 1.0);
@@ -344,6 +408,9 @@ void fragment() {
 	float white = max(rush, churn);
 	float shore = (1.0 - smoothstep(0.0, 0.045, d)) * smoothstep(0.003, 0.012, d);
 	float foam = clamp(white * mix(0.55, 1.0, smoothstep(0.25, 0.7, grain)) + shore * smoothstep(0.5, 0.85, grain) * 0.45, 0.0, 1.0);
+	// A fall foams where it lands, and its face is streaks of white water over clear water.
+	foam = max(foam, water_foot * mix(0.35, 0.95, smoothstep(0.3, 0.75, grain)) * smoothstep(0.02, 0.08, d));
+	foam = max(foam, falling * mix(0.25, 0.95, smoothstep(0.35, 0.75, streaks)));
 
 	// Foam is lit evenly (it is bubbles, not a smooth surface).
 	NORMAL = normalize(mix(NORMAL, (VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz, foam * 0.6));

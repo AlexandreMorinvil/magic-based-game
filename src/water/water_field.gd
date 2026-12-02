@@ -24,9 +24,12 @@ extends Node3D
 ##   they displace) and make waves when they move. Rocks are held up a little (buoyancy: they
 ##   sink more slowly) and slowed down (drag): see PhysicalObject. Characters wade and swim: see
 ##   GameCharacter.
+## - Water reaching a ledge (FALL_HEIGHT) falls off it: it pours over the edge at the rate of a weir,
+##   whatever lies below, so it stays deep right up to the edge.
 ##
 ## Limits of the model: one water surface per column (no water under water, no water held up in
-## a tunnel's ceiling), and a waterfall is a steep slope of water rather than a falling sheet.
+## a tunnel's ceiling), and a waterfall is drawn as a straight sheet from the edge down to the next
+## column, not an arc.
 ##
 ## Water taken out of it (by water magic, later) becomes a body of water in the air (LiquidBody)
 ## that carries its volume and gives it back where each of its parcels lands: see take() and add(). Water lying in a hollow of matter
@@ -79,6 +82,15 @@ const TENSION := 0.0004
 ## (faster than SLEEP_RATE, see _flows_faster()): a thin film trickling down a bank lets the tiles
 ## around it sleep, and then doesn't wake them again: it stays where it is, a wet bank.
 const WAKE_HEAD := 0.005
+## Where the ground drops by more than FALL_HEIGHT (m) from one column to the next (a ledge, the edge
+## of a pit, a hole in a wall above a ditch) and the water below the ledge is lower than the ledge,
+## the water falls off it: it pours over the edge at the rate of a weir, which depends only on how
+## deep it stands on the ledge, h (m): WEIR × √(g h) × h m³/s per metre of edge (the water leaves
+## the edge at about the speed of a wave in water that deep). Whatever lies below doesn't pull it
+## faster, so the water on the ledge keeps its depth up to the edge instead of being sucked down
+## into a steep slope. Gentler slopes than FALL_HEIGHT per column run as usual.
+const FALL_HEIGHT := 0.2
+const WEIR := 1.0
 ## Water doesn't spread onto dry ground unless its surface is this much higher (m): spilt water
 ## stops as a puddle about a centimetre deep instead of thinning out forever. Only the edge of the
 ## water clings like this: inside it, a thin sheet levels out like deep water, so more water poured
@@ -746,6 +758,9 @@ func _update_flow(t: int, dt: float) -> void:
 	var level := SETTLE_TENSION if settling else TENSION
 	var drag := dt * DRAG / cell_size
 	var speed_cap := MAX_SPEED * cell_size
+	# Over a ledge (FALL_HEIGHT), a column h m deep pours minf(weir × √h, speed_cap) × h m³/s.
+	# (A surface more than its own depth above the other side's is above that side's floor.)
+	var weir := WEIR * sqrt(GRAVITY) * cell_size
 	for z in range(z0, z1):
 		var row := z * sx
 		for x in range(x0, x_pipes):
@@ -763,9 +778,15 @@ func _update_flow(t: int, dt: float) -> void:
 				if db <= WET:
 					fx[a] = 0.0
 					continue
+				if drop > db and g[b] - g[a] > FALL_HEIGHT:
+					fx[a] = -minf(weir * sqrt(db), speed_cap) * db # Falls off b's ledge.
+					continue
 				downwind = da
 			elif da <= WET:
 				fx[a] = 0.0
+				continue
+			elif dh > da and g[a] - g[b] > FALL_HEIGHT:
+				fx[a] = minf(weir * sqrt(da), speed_cap) * da # Falls off a's ledge.
 				continue
 			var mean := (da + db) * 0.5
 			var q := fx[a]
@@ -791,9 +812,15 @@ func _update_flow(t: int, dt: float) -> void:
 				if db <= WET:
 					fz[a] = 0.0
 					continue
+				if drop > db and g[b] - g[a] > FALL_HEIGHT:
+					fz[a] = -minf(weir * sqrt(db), speed_cap) * db
+					continue
 				downwind = da
 			elif da <= WET:
 				fz[a] = 0.0
+				continue
+			elif dh > da and g[a] - g[b] > FALL_HEIGHT:
+				fz[a] = minf(weir * sqrt(da), speed_cap) * da
 				continue
 			var mean := (da + db) * 0.5
 			var q := fz[a]
@@ -912,11 +939,27 @@ func _border_needs_flow(first: int, along: int, across: int) -> bool:
 			continue
 		var dh := (g[a] + o[a] + da) - (g[b] + o[b] + db)
 		var mean := (da + db) * 0.5
-		if dh > 0.0 and da > WET and dh > maxf(_hold(db), WAKE_HEAD) and _flows_faster(dh, mean, da, fast):
+		if dh > 0.0 and da > WET and dh > maxf(_hold(db), WAKE_HEAD) and _runs_faster(a, b, dh, mean, fast):
 			return true
-		if dh < 0.0 and db > WET and -dh > maxf(_hold(da), WAKE_HEAD) and _flows_faster(-dh, mean, db, fast):
+		if dh < 0.0 and db > WET and -dh > maxf(_hold(da), WAKE_HEAD) and _runs_faster(b, a, -dh, mean, fast):
 			return true
 	return false
+
+
+## True if the water in column `from`, its surface `head` m above the water in `to`, with `mean` m
+## of water in the pipe between them, would settle at a flow into `to` faster than `rate` (m³/s):
+## over a ledge at the weir rate (FALL_HEIGHT, as in _update_flow()), otherwise see _flows_faster().
+func _runs_faster(from: int, to: int, head: float, mean: float, rate: float) -> bool:
+	var source := depth[from]
+	if head > source and ground[from] - ground[to] > FALL_HEIGHT:
+		return fall_rate(source) > rate
+	return _flows_faster(head, mean, source, rate)
+
+
+## Flow (m³/s) of water `h` m deep pouring over a ledge one column wide (see FALL_HEIGHT and WEIR),
+## no faster than MAX_SPEED.
+func fall_rate(h: float) -> float:
+	return minf(WEIR * sqrt(GRAVITY * h), MAX_SPEED) * cell_size * h
 
 
 ## How much higher (m) the water must stand on one side of a pipe to start flowing through it into

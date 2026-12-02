@@ -343,7 +343,8 @@ Most values are exported, so they can be changed in the Inspector:
   how far it may reach, how sudden a widening marks the ground, the smallest piece worth taking whole).
 - **Water:** how it moves is set by the constants at the top of `src/water/water_field.gd`: how fast
   waves die down (`DAMPING`) and the last ripples (`SETTLE_...`), how much the bed holds back fast,
-  shallow water (`DRAG`), the fastest it runs, how deep a puddle's edge stays (`PUDDLE_DEPTH`), when a
+  shallow water (`DRAG`), the fastest it runs, how deep a puddle's edge stays (`PUDDLE_DEPTH`), what
+  counts as a ledge the water falls off and how fast it pours over it (`FALL_HEIGHT`, `WEIR`), when a
   tile of it falls asleep and wakes (`SLEEP_...`, `WAKE_HEAD`), when it is simulated at 60 or 30 steps a second
   (`SLOW_RATE`), how hard water landing in it pushes it on the way it was moving (`LANDING_PUSH`),
   and its mass per cubic metre (`DENSITY`). Where the water is and how much: the
@@ -537,8 +538,9 @@ Breaking:
 Water:
 
 - The water is a height field: one water surface per column of the terrain grid (1/3 m). Water can't
-  lie under other water or be held up under a ceiling, and water pouring off an edge is drawn as a
-  steep slope of water with foam rather than a falling sheet. Water does pour through a hole in a wall
+  lie under other water or be held up under a ceiling. Water pouring off a ledge falls as a straight
+  sheet of streaked white water from the edge down to the water about a column (1/3 m) away, not in
+  an arc, and a tall fall looks like a wall of water. Water does pour through a hole in a wall
   and under an overhang. Tunnels dug later will need the model extended.
 - Cost: still water costs nothing (checking the bodies near it is about 0.05 ms per frame). After a
   rock splashes into the pond, about 0.3 ms per frame (in the game window) for the 8 seconds until it
