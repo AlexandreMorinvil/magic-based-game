@@ -174,7 +174,7 @@ func _land(k: int, at: Vector3, collider: Object) -> void:
 			amount -= pocket.catch_water(at, amount, _radii[k])
 	var water := _world.water if _world != null else null
 	if amount > 0.0 and water != null:
-		water.add(at, amount, water.cell_size)
+		water.add(at, amount, water.cell_size, _velocities[k])
 	if _splash_budget >= 1.0 and _world != null:
 		_splash_budget -= 1.0
 		_world.emit_effect(&"water_drop", at, {"volume": _volumes[k], "speed": _velocities[k].length()})

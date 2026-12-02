@@ -90,7 +90,7 @@ func _run() -> void:
 		_test_mastery_limits, _test_settling, _test_rock_knocks, _test_heavy_rocks, _test_heavy_rocks_plow,
 		_test_crushing, _test_crushing_rocks,
 		_test_rock_breaking, _test_craters, _test_snapping, _test_limits_and_reset,
-		_test_water_at_rest, _test_water_digging, _test_water_cistern, _test_water_bodies,
+		_test_water_at_rest, _test_water_digging, _test_water_cistern, _test_water_flood_sleeps, _test_water_puddles, _test_water_surface, _test_water_push, _test_water_bodies,
 		_test_wading_and_swimming, _test_water_taken, _test_liquid_body, _test_water_bending, _test_water_carried, _test_hollow_rocks, _test_dented_rock_closed, _test_dent_never_goes_through, _test_pitted_platform, _test_water_bed_extraction, _test_water_reset,
 		_test_hud_and_pause,
 	]
@@ -2140,6 +2140,237 @@ func _test_water_cistern() -> void:
 	_check("the water runs down the channel into the pond", arrived > 0.8, "%.2f m³ arrived" % arrived)
 	_check("all the water is still there", absf(water.measure_volume() - total) < 1e-6, "%.6f -> %.6f m³" % [total, water.measure_volume()])
 	_check("a flood costs little: under 6 ms per frame on average", cost.average() < 6.0, cost.describe())
+
+
+## After the plug is pulled out, the cistern drains down to its hole and the trickle out of it runs
+## on into the pond, then every tile of the water falls asleep: a flood ends up costing nothing.
+## The water alone is fast-forwarded (minutes of it in seconds).
+func _test_water_flood_sleeps() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	var water: WaterField = main.world.water
+	var total := water.measure_volume()
+	var face := Vector3(Arena.CISTERN_CENTER.x, 0.55, Arena.CISTERN_CENTER.y + Arena.CISTERN_HALF)
+	terrain.extract(TerrainCarve.block(face, Vector3.BACK, Vector3.BACK, 0.82, 1), 0.25)
+	await _frames(240) # The torn-out chunk lands.
+	water.set_physics_process(false)
+	var tick := 240
+	var tank := water.level_at(_cistern_point())
+	var mark := tank
+	var drained_at := 0.0 # When the cistern last went down by more than 0.2 mm in 10 s.
+	var asleep_at := -1.0 # Since when no tile has been awake.
+	var most_tiles := 0
+	while tick < 60 * 420:
+		for n in 60:
+			tick += 1
+			water._physics_process(1.0 / 60.0)
+			most_tiles = maxi(most_tiles, water.awake_tile_count())
+		tank = water.level_at(_cistern_point())
+		if tick % 600 == 0:
+			if mark - tank > 0.0002:
+				drained_at = tick / 60.0
+			mark = tank
+		if water.awake_tile_count() > 0:
+			asleep_at = -1.0
+		elif asleep_at < 0.0:
+			asleep_at = tick / 60.0
+		if asleep_at >= 0.0 and tick / 60.0 - asleep_at >= 30.0:
+			break
+		await process_frame
+	water.set_physics_process(true)
+	var detail := "up to %d tiles awake; the cistern drained down to %.3f m until %.0f s, all asleep from %.0f s" % [most_tiles, tank, drained_at, asleep_at]
+	_check("the cistern drains down to its hole: the trickle out of it isn't stopped early", tank < 0.28, detail)
+	_check("once the cistern stops draining, every tile of the flood falls asleep within a minute and a half, and stays asleep", asleep_at >= 0.0 and asleep_at - drained_at < 90.0, detail)
+	_check("all the water is still there after the flood", absf(water.measure_volume() - total) < 1e-6, "%.6f -> %.6f m³" % [total, water.measure_volume()])
+
+
+## Water poured onto flat dry ground stops as a puddle about a centimetre deep; as much again poured
+## in the middle pushes its edge out, so that it covers about twice the ground, rather than heaping
+## up. Each time it comes to rest within seconds, its tiles sleep, and it doesn't creep on after.
+func _test_water_puddles() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	var water: WaterField = main.world.water
+	var total := water.measure_volume()
+	var at := Vector3(-24.0, 0.0, -24.0) # Flat, dry ground in the north-west corner.
+	var cells := water._columns_within(at, 6.0)
+	var low := INF
+	var high := -INF
+	var dry := true
+	for c in water._columns_within(at, 4.0):
+		low = minf(low, water.ground[c])
+		high = maxf(high, water.ground[c])
+		dry = dry and water.depth[c] == 0.0
+	_check("the puddle's ground is flat and dry", high - low < 0.005 and dry, "ground from %.3f to %.3f m" % [low, high])
+	var areas: Array[float] = []
+	var depths: Array[float] = []
+	var rest_times: Array[float] = []
+	for pour in 2:
+		water.add(at + Vector3.UP * 0.05, 0.15, 0.25 * Liquids.LANDING_SPREAD)
+		var rested := -1.0
+		for i in 60 * 20:
+			await physics_frame
+			if i > 30 and water.awake_tile_count() == 0:
+				rested = i / 60.0
+				break
+		var wet := 0
+		var volume := 0.0
+		for c in cells:
+			if water.depth[c] > WaterField.WET:
+				wet += 1
+				volume += water.depth[c] * water._area
+		areas.append(wet * water._area)
+		depths.append(volume / maxf(wet * water._area, 1e-6))
+		rest_times.append(rested)
+	await _frames(180)
+	var wet_after := 0
+	for c in cells:
+		if water.depth[c] > WaterField.WET:
+			wet_after += 1
+	var detail := "wet %.1f then %.1f m², %.1f then %.1f mm deep on average, at rest after %.1f and %.1f s" % [areas[0], areas[1], depths[0] * 1000.0, depths[1] * 1000.0, rest_times[0], rest_times[1]]
+	_check("spilt water stops as a puddle about a centimetre deep, and its tiles sleep within seconds", rest_times[0] > 0.0 and rest_times[0] < 12.0 and depths[0] > 0.006 and depths[0] < 0.018, detail)
+	_check("as much again poured into it pushes its edge out: about twice the area, about as deep", rest_times[1] > 0.0 and rest_times[1] < 12.0 and areas[1] > areas[0] * 1.7 and areas[1] < areas[0] * 2.4 and depths[1] < depths[0] * 1.3, detail)
+	_check("at rest, the puddle doesn't creep on", wet_after * water._area == areas[1] and water.awake_tile_count() == 0, "%.1f -> %.1f m²" % [areas[1], wet_after * water._area])
+	_check("no water is lost or made in the puddle", absf(water.measure_volume() - total - 0.3) < 1e-6, "%.6f -> %.6f m³" % [total, water.measure_volume()])
+
+
+## The surface draws what the field holds: each redrawn tile's layer has its columns' floor, depth
+## and flows. Water landing in the pond rings, on dry ground it doesn't, and once the water sleeps
+## nothing is left to copy between the two drawings.
+func _test_water_surface() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	var world: World = main.world
+	var water: WaterField = world.water
+	var surface: WaterSurface = world.arena.get_node("WaterSurface")
+	var spot := _pond_point(1.0)
+	var rings_before := _rings_near(surface, spot)
+	# Compares each redrawn tile's layer with the field, just after the surface has drawn it.
+	var worst := [0.0, 0]
+	var compare := func(tile_list: PackedInt32Array) -> void:
+		for t in tile_list:
+			var texels: PackedFloat32Array = surface._layers[t].to_float32_array()
+			var rect := water.tile_columns(t)
+			for z in range(rect.position.y, rect.end.y):
+				for x in range(rect.position.x, rect.end.x):
+					var c := z * water.size.x + x
+					var k := ((z - rect.position.y) * WaterSurface.LAYER + x - rect.position.x) * 4
+					var off := maxf(absf(texels[k] - (water.ground[c] + water.obstacle[c])), absf(texels[k + 1] - water.depth[c]))
+					off = maxf(off, maxf(absf(texels[k + 2] - water.flow_x[c]), absf(texels[k + 3] - water.flow_z[c])))
+					worst[0] = maxf(worst[0], off)
+			worst[1] += 1
+	water.stepped.connect(compare)
+	world.liquids.spawn(water.take(_pond_point(-4.0), 0.8, 0.05), spot + Vector3.UP * 1.5)
+	var rang := false
+	for i in 90:
+		await physics_frame
+		if _rings_near(surface, spot) > rings_before:
+			rang = true
+			break
+	_check("water landing in the pond makes rings where it lands", rang)
+	await _frames(30)
+	water.stepped.disconnect(compare)
+	_check("each redrawn tile's layer holds its columns' floor, depth and flows", worst[1] > 0 and worst[0] < 1e-4, "%d tiles compared, off by %.6f at most" % [worst[1], worst[0]])
+	var dry := Vector3(-24.0, 0.0, -24.0)
+	var dry_rings := _rings_near(surface, dry)
+	surface.add_ring(dry, 1.0, 0.2)
+	_check("landing on dry ground makes no ring", _rings_near(surface, dry) == dry_rings and water.depth_at(dry) == 0.0)
+	var slept := false
+	for i in 60 * 20:
+		await physics_frame
+		if water.awake_tile_count() == 0:
+			slept = true
+			break
+	await _frames(WaterField.DRAW_TICKS + 2)
+	_check("once the water sleeps, the previous drawing has caught up with the latest", slept and surface._owed[0].is_empty() and surface._owed[1].is_empty(), "%d and %d tiles still to copy" % [surface._owed[0].size(), surface._owed[1].size()])
+
+
+## Water landing in the pond pushes it the way it was moving: a slug thrown along the pond sets the
+## pond's water running that way, one dropped straight down doesn't push it sideways, no water is
+## lost or made, and the pond calms down and sleeps again.
+func _test_water_push() -> void:
+	var world: World = main.world
+	var water: WaterField = world.water
+	var axis_2d := Vector2.RIGHT.rotated(Arena.POND_YAW)
+	var axis := Vector3(axis_2d.x, 0.0, axis_2d.y)
+	var across := Vector3(-axis.z, 0.0, axis.x)
+	# The pond's columns (its whole momentum is the sum of their flows).
+	var pond := water._columns_within(_pond_point(0.0), Arena.POND_RADII.x + 1.0)
+	var landed_at := [Vector3.INF]
+	var listener := func(at: Vector3, _volume: float) -> void:
+		if landed_at[0] == Vector3.INF:
+			landed_at[0] = at
+	world.liquids.landed.connect(listener)
+	var pushes := {}
+	var worst := 0.0
+	var slept := false
+	var calm_time := 0.0
+	for thrown in [true, false]:
+		world.reset_arena()
+		await _frames(5)
+		if thrown:
+			await _teleport(_pond_point(8.5), atan2(axis.x, axis.z))
+		var before := world.total_water_volume()
+		landed_at[0] = Vector3.INF
+		# Taken from the rock pool, far away, so its waves don't reach the pond.
+		var slug := water.take(Vector3(24.5, 0.0, -10.5), 0.8, 0.08)
+		# Both land in the middle of the pond, where its bowl is even all round (on its sloping sides,
+		# water heaped up runs more towards the deep side).
+		var spot := _pond_point(-1.4 if thrown else 0.0) + Vector3.UP * (Arena.POND_LEVEL + 0.8)
+		world.liquids.spawn(slug, spot, axis * 5.0 + Vector3.DOWN if thrown else Vector3.DOWN)
+		# The pond's momentum along and across the throw (as flows, m³/s), at its strongest in the
+		# first half second after the water lands (before waves come back off the shore).
+		var along := 0.0
+		var sideways := 0.0
+		var after := -1
+		for i in 90:
+			await physics_frame
+			worst = maxf(worst, absf(world.total_water_volume() - before))
+			if landed_at[0] == Vector3.INF:
+				continue
+			after += 1
+			if after > 30:
+				continue
+			var sum := Vector2.ZERO
+			for c in pond:
+				var flow := Vector3(water.flow_x[c], 0.0, water.flow_z[c])
+				sum += Vector2(flow.dot(axis), flow.dot(across))
+			if absf(sum.x) > absf(along):
+				along = sum.x
+			sideways = maxf(sideways, absf(sum.y))
+			if thrown and after == 8:
+				await _shot("water_push_thrown.png")
+		pushes[thrown] = [along, sideways, landed_at[0] != Vector3.INF, _pond_offset(landed_at[0])]
+		if thrown:
+			for i in 60 * 30:
+				await physics_frame
+				if water.awake_tile_count() == 0:
+					slept = true
+					calm_time = (i + 90) / 60.0
+					break
+			worst = maxf(worst, absf(world.total_water_volume() - before))
+	world.liquids.landed.disconnect(listener)
+	var expected := WaterField.LANDING_PUSH * 0.08 * 5.0 / water.cell_size
+	var throw: Array = pushes[true]
+	var drop: Array = pushes[false]
+	_check("a slug thrown along the pond sets its water running the way it was thrown", throw[2] and throw[0] > expected * 0.4 and throw[1] < throw[0] * 0.3, "along %.3f m³/s (pushed %.3f), across %.3f, landed %.2f m from the middle" % [throw[0], expected, throw[1], throw[3]])
+	_check("one dropped straight down doesn't push the pond sideways", drop[2] and absf(drop[0]) < throw[0] * 0.1 and drop[1] < throw[0] * 0.1, "along %.3f, across %.3f m³/s, landed %.2f m from the middle" % [drop[0], drop[1], drop[3]])
+	_check("no water is lost or made by the push", worst < 1e-5, "off by %.7f m³ at most" % worst)
+	_check("the pond calms down again and sleeps", slept, "asleep %.1f s after the throw" % calm_time if slept else "still awake after 30 s")
+
+
+## How far (m) `at` is from the middle of the pond, across the ground.
+func _pond_offset(at: Vector3) -> float:
+	return Vector2(at.x, at.z).distance_to(Arena.POND_CENTER)
+
+
+## Rings still spreading within a metre of `at`.
+func _rings_near(surface: WaterSurface, at: Vector3) -> int:
+	var count := 0
+	for impact in surface._impacts:
+		if impact.w > 0.0 and surface._clock - impact.z < WaterSurface.RING_LIFE and Vector2(impact.x, impact.y).distance_to(Vector2(at.x, at.z)) < 1.0:
+			count += 1
+	return count
 
 
 ## A rock thrown into the pond splashes, sinks slowly (the water holds it up and slows it down),

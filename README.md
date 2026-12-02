@@ -276,8 +276,8 @@ it costs per frame.
 1. **The pond**, south-west (from the start, turn left and look behind you): clear at its edges, dark
    in the middle (1.6 m deep), small ripples, the sun glinting, a broken line of foam along the shore.
    Still water costs nothing: F3 says "0 tiles moving".
-2. **Throw a rock in.** It splashes (a plume and a ring of spray, a plop or a heavy splash), sends
-   waves out that bounce off the banks, and sinks slowly to the bottom: the water holds it up and
+2. **Throw a rock in.** It splashes (a plume and a ring of spray, a plop or a heavy splash), small
+   rings spread from where it went in (water thrown or poured in makes them too), it sends waves out that bounce off the banks, and sinks slowly to the bottom: the water holds it up and
    slows it down. Lying there, it pushes the water aside: the pond rises by what it displaces. About
    8 seconds later the pond is still again.
 3. **Wade and swim.** Walk in from the shore: you slow down as the water gets deeper, and you push
@@ -291,7 +291,8 @@ it costs per frame.
    block in the middle of its south wall is a plug of soil, and a dry channel runs from it down to the
    pond. Stand in front of it and tear a chunk out of the plug about half-way up: the water pours out
    through the hole (even with the top of the wall still over it), foaming, fills the ditch, floods the
-   floor around and runs down the channel into the pond. Or hold the button on the cistern to cut the
+   floor around and runs down the channel into the pond, its ripples and foam drifting along with it.
+   Or hold the button on the cistern to cut the
    whole of it free (1.7 t, mastery 2): it takes its water with it, pours it over its rim when tipped,
    and stays open: a stone dropped in lands on its floor, and you can stand in it.
 6. **The rock pool**, north-east, past the tor: a small, shallow one.
@@ -317,7 +318,8 @@ Tab switches back to). F3 shows the water in the air and what it costs.
    off, while the core stays held.
 5. **Throw.** Click to throw it at the crosshair (hold first for a faster throw). It draws out and
    breaks up as it flies, hits the training dummy (a little damage: water is light), and splashes back
-   into the ground where it lands. Right mouse just lets it fall.
+   into the ground where it lands. Thrown across the pond, it drives a wave on ahead of it, the way
+   it was going; a pour landing in it sets the water running its way. Right mouse just lets it fall.
 6. **Take hold of water in the air.** Aim at water you threw, or at the cistern's pour (cut it free and
    tip it), and click.
 7. **Stand in the pond** and aim up, away from the water: you draw it from around you.
@@ -340,13 +342,17 @@ Most values are exported, so they can be changed in the Inspector:
 - **Finding rock that sticks out:** constants at the top of `src/terrain/voxel_terrain.gd` (`OUTCROP_...`:
   how far it may reach, how sudden a widening marks the ground, the smallest piece worth taking whole).
 - **Water:** how it moves is set by the constants at the top of `src/water/water_field.gd`: how fast
-  waves die down (`DAMPING`) and the last ripples (`SETTLE_...`), the fastest it runs, how deep a
-  puddle stays (`PUDDLE_DEPTH`), when a sheet clings to the ground (`FILM_...`), when a tile of it falls
-  asleep and wakes (`SLEEP_...`, `WAKE_HEAD`), when it is simulated at 60 or 30 steps a second
-  (`SLOW_RATE`), and its mass per cubic metre (`DENSITY`). Where the water is and how much: the
+  waves die down (`DAMPING`) and the last ripples (`SETTLE_...`), how much the bed holds back fast,
+  shallow water (`DRAG`), the fastest it runs, how deep a puddle's edge stays (`PUDDLE_DEPTH`), when a
+  tile of it falls asleep and wakes (`SLEEP_...`, `WAKE_HEAD`), when it is simulated at 60 or 30 steps a second
+  (`SLOW_RATE`), how hard water landing in it pushes it on the way it was moving (`LANDING_PUSH`),
+  and its mass per cubic metre (`DENSITY`). Where the water is and how much: the
   `POND_...`, `CISTERN_...`, `PLUG_WIDTH`, `CHANNEL_...` and `POOL_...` constants in
-  `src/arena/arena.gd`. Its look (colours, clarity, ripples, foam, sky reflection): the uniforms of
-  `assets/shaders/water.gdshader` (and `liquid_body.gdshader` for water in the air: the smooth surface,
+  `src/arena/arena.gd`. Its look (colours, clarity, ripples, foam, sky reflection, how strong the
+  rings are): the uniforms of `assets/shaders/water.gdshader`; how the ripples drift with the
+  current (`FLOW_CYCLE`) and how the rings spread (`RING_...`): its constants; which landings make
+  rings and how strong (`RING_DEPTH`, `MERGE_...`, `FULL_RING_VOLUME`): `src/water/water_surface.gd`
+  (and `liquid_body.gdshader` for water in the air: the smooth surface,
   `water_drops.gdshader` for drops; how smooth and how thick: `SURFACE_...`, `BLEND`, `SMOOTH_SIZE` in
   `liquid_body.gd`). How
   water in the air holds together, breaks up and lands: the constants at the top of
@@ -550,8 +556,8 @@ Water:
 - Only a hollow carries water: a rock lifted out of the water brings up what its hollow holds (the
   cistern, a bowl), and nothing on its outside.
 - There is no refraction: the bottom is seen through the water straight, tinted by its depth.
-- The water uses float textures (drawn by the vertex shader); it hasn't been tried in the web export
-  yet.
+- The ripples drift with the current, but the water doesn't carry things along yet, and rings only
+  bend the light (the real waves come from the water moving).
 
 Movement:
 

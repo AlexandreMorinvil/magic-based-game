@@ -679,7 +679,7 @@ func _land(k: int, at: Vector3, collider: Object) -> void:
 	var rock := collider as Rock
 	if rock != null and rock == poured_from:
 		rock = null
-	_liquids.deposit(at, _vol[k], _rad[k], _vel[k].length(), rock)
+	_liquids.deposit(at, _vol[k], _rad[k], _vel[k].length(), rock, _vel[k])
 	_vol[k] = 0.0
 
 

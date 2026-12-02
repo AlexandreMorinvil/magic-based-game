@@ -294,11 +294,15 @@ VoxelTerrain ──changed(box)──▶ WaterField ◀── bodies (World): ro
   sleeps and costs nothing. Anything that disturbs it wakes it: water added or taken, the ground
   changing under it, a body moving in it, or a neighbour whose surface differs from its own by more
   than a few millimetres (a larger difference than tiles are left with when they fall asleep, so
-  neighbours don't keep waking each other). While water runs fast somewhere it is simulated 60 times
-  a second (longer steps would make fast water tremble); otherwise 30 times a second. Small ripples
-  are damped hard once a tile is almost still, thin sheets cling to the ground, and spilt water stops
-  as a puddle about a centimetre deep instead of spreading forever: so a disturbed pond goes back to
-  sleep within seconds.
+  neighbours don't keep waking each other) and from which water would cross fast enough to count as
+  moving (so a thin film trickling down a bank, which let the tiles around it sleep, doesn't wake them
+  again). While water runs fast somewhere it is simulated 60 times a second (longer steps would make
+  fast water tremble); otherwise 30 times a second. The bed holds water back the more the faster and
+  shallower it runs (Chézy drag), so a sheet rushing down a slope is slowed while a puddle still levels
+  out. Small ripples on deep water are damped hard once a tile is almost still, and only the edge of
+  spilt water clings (it stops as a puddle about a centimetre deep instead of spreading forever, and
+  more water poured in pushes the edge further out): so a disturbed pond goes back to sleep within
+  seconds.
 - **It follows the terrain.** `VoxelTerrain` announces every change (`changed`); the water reads the
   columns there again on its next step and wakes. Removing ground under water lowers its surface (it
   flows in from around: dig beside the pond and the pond drains into the hole); adding ground under it
@@ -316,7 +320,11 @@ VoxelTerrain ──changed(box)──▶ WaterField ◀── bodies (World): ro
 - **Ready to be bent.** `take()` removes water from the columns around a point (a dip that refills,
   waves); a body of water in the air (`LiquidBody`, below) carries it, weighing what its water
   weighs, and gives it back with `add()` where each of its parcels lands: into a pond, down a slope
-  or as a puddle. `World.total_water_volume()` (the field, the bodies and drops in the air and the
+  or as a puddle. Water landing with a velocity (parcels, drops) passes on a share
+  (`LANDING_PUSH`) of its horizontal momentum: `add()` adds it to the flows of the pipes around
+  the landing (capped at `MAX_SPEED`, the tiles across them woken), so a slug thrown along the pond
+  drives a wave ahead of it and a pour sets the water running its way. Only flows change, so the
+  volume stays exact. `World.total_water_volume()` (the field, the bodies and drops in the air and the
   water held in rocks) never changes. `intersect_ray()` finds where an aim meets the water's
   surface, for water magic to target it.
 - **Bodies of water in the air (`LiquidBody`).** Water in the air is a small cloud of parcels: 4 to
@@ -372,14 +380,22 @@ VoxelTerrain ──changed(box)──▶ WaterField ◀── bodies (World): ro
   fall with one ray per frame. GPU cost measured on an RTX 4080 laptop: about 0.4 to 0.6 ms more for
   a body filling the screen, 0.2 to 0.3 ms for eight bodies in view; a weaker GPU on the web will
   take several times that.
-- **Drawn on the GPU.** `WaterSurface` keeps one texture of the whole field (surface height, ground
-  height, speed of the water) and updates it from the tiles that changed; the tiles with water are
-  flat grids of vertices that the water shader lifts to their surface, blending between two textures
-  so the water moves smoothly between steps. Next to the water, dry columns take the water's height,
-  so the surface reaches under the bank and the bank cuts it: the shoreline follows the real ground.
-  The shader turns depth into colour and clarity and the shoreline into a fade, adds ripples, a sky
-  reflection and the sun's glint, and foam where the water runs fast or pours down a slope. No screen
-  or depth texture is read, so it looks the same on the web.
+- **Drawn on the GPU.** `WaterSurface` keeps the field in a texture array, one 16×16 layer per tile
+  and one float texel per column (floor height, depth, flow to +x, flow to +z). After a step it
+  writes and uploads only the layers of the tiles that changed: the GDScript only copies raw values,
+  and the shader works out the rest. The tiles with water are flat grids of vertices that the water
+  shader lifts to their surface, blending between two texture arrays so the water moves smoothly
+  between steps (a layer written into one is copied into the other at the next redraw, or right away
+  if no redraw comes). Next to the water, dry columns take the water's height, so the surface
+  reaches under the bank and the bank cuts it: the shoreline follows the real ground. The shader
+  turns depth into colour and clarity and the shoreline into a fade, and adds ripples, a sky
+  reflection and the sun's glint, and foam where the water runs fast or pours down a slope. Where the
+  water runs, the ripples and foam drift with its velocity (from the flows), as two copies of the
+  pattern half a cycle apart (a flow map); still water draws one copy that doesn't drift. Where
+  something lands in the water (`WaterField.splashed`, `Liquids.landed`), rings spread: up to eight
+  at once, as shader uniforms, with landings close in place and time merged into one (a pour). They
+  only bend the light; the field makes the real waves. No screen or depth texture is read, so it
+  looks the same on the web.
 - **Limits.** One surface per column (no water under water; a waterfall is a steep slope). Tunnels dug
   later will need water that can lie at more than one height in a column.
 

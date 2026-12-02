@@ -55,9 +55,15 @@ const DRAW_TICKS := 2
 const GRAVITY := 9.8
 ## Share of its flow a pipe keeps after a second (the rest is lost to the water's own turbulence).
 const DAMPING := 0.6
-## The bed slows shallow water down: a pipe loses this much of its flow per second (m/s), divided by
-## the depth of the water in it. Thin sheets run slower than deep water.
-const FRICTION := 0.02
+## The bed slows running water down, the more the faster and the shallower it runs: each second, a
+## pipe loses DRAG × (the water's speed (m/s) / its depth (m)) of its flow (the Chézy formula; DRAG
+## is g/C², no unit). A thin sheet rushing down a slope is held back about as much as by a fixed
+## friction, while water levelling out slowly (a puddle spreading, a pond evening out) hardly feels
+## it, so it does level out instead of stopping in steps.
+const DRAG := 0.03
+## Water shallower than this (m) is levelled by DRAG alone: the settling rules below (SETTLE_...),
+## made for the last ripples on a pond, would stop a puddle before it has spread out.
+const SETTLE_DEPTH := 0.03
 ## The flow through a pipe grows with the depth of the water in it, up to this depth (m). With
 ## MAX_SPEED, it keeps the water from crossing more than a quarter of a column per step: beyond
 ## that the simulation would start to tremble.
@@ -66,18 +72,17 @@ const MAX_FLOW_DEPTH := 1.6
 const MAX_SPEED := 2.4
 ## Surfaces closer than this (m) count as level: the water stops instead of trembling.
 const TENSION := 0.0004
-## A sheet of water shallower than FILM_DEPTH (m) clings to the ground: it only moves where the
-## surfaces differ by more than FILM_TENSION (m). A flood spread over flat ground comes to rest
-## instead of creeping on for minutes.
-const FILM_DEPTH := 0.03
-const FILM_TENSION := 0.004
 ## A sleeping tile is only woken by a neighbour whose surface differs from its own by more than
 ## this (m) somewhere along their border (or by water arriving onto dry ground): more than the
 ## little differences tiles are left with when they fall asleep, or two neighbours would keep waking
-## each other up.
+## each other up. And only if the water would cross that border fast enough to count as moving
+## (faster than SLEEP_RATE, see _flows_faster()): a thin film trickling down a bank lets the tiles
+## around it sleep, and then doesn't wake them again: it stays where it is, a wet bank.
 const WAKE_HEAD := 0.005
 ## Water doesn't spread onto dry ground unless its surface is this much higher (m): spilt water
-## stops as a puddle about a centimetre deep instead of thinning out forever.
+## stops as a puddle about a centimetre deep instead of thinning out forever. Only the edge of the
+## water clings like this: inside it, a thin sheet levels out like deep water, so more water poured
+## into a puddle pushes its edge further out instead of heaping up in the middle.
 const PUDDLE_DEPTH := 0.012
 ## Less water than this (m) in a column counts as none.
 const WET := 0.0002
@@ -92,8 +97,9 @@ const SETTLE_KEEP := 0.002
 ## a pond stops once there is almost nothing left to run, instead of dribbling on for minutes.
 const SETTLE_TENSION := 0.002
 ## A tile goes to sleep after SLEEP_TIME seconds in which no column rose or fell faster than
-## SLEEP_RATE (m/s).
-const SLEEP_RATE := 0.01
+## SLEEP_RATE (m/s). Slow enough that a puddle about a centimetre deep has spread out and stopped
+## sloshing first.
+const SLEEP_RATE := 0.006
 const SLEEP_TIME := 0.5
 ## Gaps in a column thinner than this (m) are ignored: water can't get through.
 const MIN_GAP := 0.12
@@ -103,6 +109,10 @@ const WALL := 10000.0
 const FILL_LIMIT := 40000
 ## Rocks and characters falling into the water faster than this (m/s) splash.
 const SPLASH_SPEED := 2.0
+## Share (no unit) of its horizontal momentum that water landing on the field (a pour, a thrown
+## slug) passes on to the water it lands in, which then runs on that way. The rest is lost to the
+## splash.
+const LANDING_PUSH := 0.5
 ## Characters push water aside as a cylinder this wide (m radius) and tall (m).
 const CHARACTER_RADIUS := 0.3
 const CHARACTER_HEIGHT := 1.8
@@ -131,6 +141,8 @@ var tick_ms := 0.0
 var average_ms := 0.0
 
 var _area := 1.0 / 9.0
+## Share of its flow a pipe loses each second to damping, as a rate (1/s): -ln(DAMPING).
+static var _damping_loss := -log(DAMPING)
 ## Per column: share (0..1) of its planned outflow it can afford this step.
 var _limit := PackedFloat32Array()
 ## Columns whose terrain has gaps: their layers as [top 0, bottom 1, top 1, ...] (heights of the
@@ -505,8 +517,9 @@ func take(at: Vector3, radius: float, volume: float) -> float:
 
 ## Pours `volume` m³ of water onto the ground around (x, z) of `at`, spread over `radius` m (more
 ## in the middle). Columns whose ground is well above `at` (a wall it hit) get none. The water then
-## runs where the ground takes it: into a pond (waves), downhill, or it stays as a puddle.
-func add(at: Vector3, volume: float, radius: float) -> void:
+## runs where the ground takes it: into a pond (waves), downhill, or it stays as a puddle. Water
+## landing with a `velocity` (m/s) also pushes the water there the way it was moving (_push()).
+func add(at: Vector3, volume: float, radius: float, velocity := Vector3.ZERO) -> void:
 	if terrain == null or volume <= 0.0:
 		return
 	radius = maxf(radius, cell_size)
@@ -536,6 +549,39 @@ func add(at: Vector3, volume: float, radius: float) -> void:
 		depth[c] += volume * weights[k] / total_weight / _area
 		_wake_cell(c)
 	_total += volume
+	if velocity.x != 0.0 or velocity.z != 0.0:
+		_push(cells, weights, volume * LANDING_PUSH / total_weight, velocity)
+
+
+## Water landing in `cells` (the columns add() poured it into, in shares `weights` × `share` m³)
+## with `velocity` passes its horizontal momentum on: each column's share goes into the flows of
+## the pipes on either side of it, half each, so its water runs on that way. Only flows change, so
+## the volume stays exact (_update_limit() keeps a column from giving more than it holds).
+##
+## The water in a pipe carries momentum DENSITY × cell_size × flow (the column's mass, cell_size²
+## × depth × DENSITY, times its speed, flow / (cell_size × depth)), so `share` m³ arriving at
+## `velocity` adds share × velocity / cell_size to the flows. No pipe runs faster than MAX_SPEED
+## (what is over is lost, like the splash). Pipes into a wall get nothing; tiles across a pipe that
+## changed are woken, so the flow never runs into a sleeping tile.
+func _push(cells: PackedInt32Array, weights: PackedFloat32Array, share: float, velocity: Vector3) -> void:
+	var sx := size.x
+	var push := Vector2(velocity.x, velocity.z) * (share * 0.5 / cell_size)
+	var speed_cap := MAX_SPEED * cell_size
+	for k in cells.size():
+		var c := cells[k]
+		var qx := push.x * weights[k]
+		var qz := push.y * weights[k]
+		for pipe: Vector2i in [Vector2i(c - 1, 1), Vector2i(c, 1), Vector2i(c - sx, sx), Vector2i(c, sx)]:
+			var a := pipe.x
+			var b := a + pipe.y
+			if ground[a] >= WALL or ground[b] >= WALL:
+				continue
+			var cap := speed_cap * (depth[a] + depth[b]) * 0.5
+			if pipe.y == 1:
+				flow_x[a] = clampf(flow_x[a] + qx, -cap, cap)
+			else:
+				flow_z[a] = clampf(flow_z[a] + qz, -cap, cap)
+			_wake_cell(a if b == c else b)
 
 
 ## Volume of water (m³) lying on `matter` (a grid in world space): in the columns over it whose
@@ -698,7 +744,7 @@ func _update_flow(t: int, dt: float) -> void:
 	var settling := _motion[t] < SETTLE_RATE
 	var calm := pow(DAMPING * SETTLE_KEEP, dt) if settling else keep
 	var level := SETTLE_TENSION if settling else TENSION
-	var friction := dt * FRICTION
+	var drag := dt * DRAG / cell_size
 	var speed_cap := MAX_SPEED * cell_size
 	for z in range(z0, z1):
 		var row := z * sx
@@ -722,8 +768,9 @@ func _update_flow(t: int, dt: float) -> void:
 				fx[a] = 0.0
 				continue
 			var mean := (da + db) * 0.5
-			var q := fx[a] * (keep if drop > SETTLE_HEAD else calm) / (1.0 + friction / mean)
-			if drop > (PUDDLE_DEPTH if downwind <= WET else (level if mean > FILM_DEPTH else FILM_TENSION)):
+			var q := fx[a]
+			q *= (keep if drop > SETTLE_HEAD or mean < SETTLE_DEPTH else calm) / (1.0 + drag * absf(q) / (mean * mean))
+			if drop > (PUDDLE_DEPTH if downwind <= WET else (level if mean >= SETTLE_DEPTH else TENSION)):
 				q += accel * minf(mean, MAX_FLOW_DEPTH) * dh
 			var cap := speed_cap * mean
 			fx[a] = clampf(q, -cap, cap)
@@ -749,8 +796,9 @@ func _update_flow(t: int, dt: float) -> void:
 				fz[a] = 0.0
 				continue
 			var mean := (da + db) * 0.5
-			var q := fz[a] * (keep if drop > SETTLE_HEAD else calm) / (1.0 + friction / mean)
-			if drop > (PUDDLE_DEPTH if downwind <= WET else (level if mean > FILM_DEPTH else FILM_TENSION)):
+			var q := fz[a]
+			q *= (keep if drop > SETTLE_HEAD or mean < SETTLE_DEPTH else calm) / (1.0 + drag * absf(q) / (mean * mean))
+			if drop > (PUDDLE_DEPTH if downwind <= WET else (level if mean >= SETTLE_DEPTH else TENSION)):
 				q += accel * minf(mean, MAX_FLOW_DEPTH) * dh
 			var cap := speed_cap * mean
 			fz[a] = clampf(q, -cap, cap)
@@ -789,28 +837,46 @@ func _transfer(t: int, dt: float) -> float:
 	var fz := flow_z
 	var k := _limit
 	var scale := dt / _area
-	var moved := 0.0
+	# The most moved each way (comparing is cheaper than maxf(absf()) on every pipe).
+	var most := 0.0
+	var least := 0.0
 	for z in range(rect.position.y, rect.end.y):
 		var row := z * sx
 		for x in range(rect.position.x, rect.end.x):
 			var i := row + x
 			var q := fx[i]
 			if q != 0.0:
-				q *= k[i] if q > 0.0 else k[i + 1]
+				var amount: float
+				if q > 0.0:
+					q *= k[i]
+					amount = q * scale
+					if amount > most:
+						most = amount
+				else:
+					q *= k[i + 1]
+					amount = q * scale
+					if amount < least:
+						least = amount
 				fx[i] = q
-				var amount := q * scale
 				d[i] -= amount
 				d[i + 1] += amount
-				moved = maxf(moved, absf(amount))
 			q = fz[i]
 			if q != 0.0:
-				q *= k[i] if q > 0.0 else k[i + sx]
+				var amount: float
+				if q > 0.0:
+					q *= k[i]
+					amount = q * scale
+					if amount > most:
+						most = amount
+				else:
+					q *= k[i + sx]
+					amount = q * scale
+					if amount < least:
+						least = amount
 				fz[i] = q
-				var amount := q * scale
 				d[i] -= amount
 				d[i + sx] += amount
-				moved = maxf(moved, absf(amount))
-	return moved
+	return maxf(most, -least)
 
 
 ## Wakes the sleeping tiles next to awake ones where water would cross between them.
@@ -836,6 +902,7 @@ func _border_needs_flow(first: int, along: int, across: int) -> bool:
 	var g := ground
 	var o := obstacle
 	var d := depth
+	var fast := SLEEP_RATE * _area
 	for k in TILE:
 		var a := first + k * along
 		var b := a + across
@@ -845,20 +912,35 @@ func _border_needs_flow(first: int, along: int, across: int) -> bool:
 			continue
 		var dh := (g[a] + o[a] + da) - (g[b] + o[b] + db)
 		var mean := (da + db) * 0.5
-		if dh > 0.0 and da > WET and dh > maxf(_hold(mean, db), WAKE_HEAD):
+		if dh > 0.0 and da > WET and dh > maxf(_hold(db), WAKE_HEAD) and _flows_faster(dh, mean, da, fast):
 			return true
-		if dh < 0.0 and db > WET and -dh > maxf(_hold(mean, da), WAKE_HEAD):
+		if dh < 0.0 and db > WET and -dh > maxf(_hold(da), WAKE_HEAD) and _flows_faster(-dh, mean, db, fast):
 			return true
 	return false
 
 
-## How much higher (m) the water must stand on one side of a pipe to start flowing through it, for
-## water `mean` m deep in the pipe running into a column holding `downwind` m. (_update_flow() has
-## the same rule written out, for speed.)
-static func _hold(mean: float, downwind: float) -> float:
-	if downwind <= WET:
-		return PUDDLE_DEPTH # Onto dry ground.
-	return TENSION if mean > FILM_DEPTH else FILM_TENSION
+## How much higher (m) the water must stand on one side of a pipe to start flowing through it into
+## a column holding `downwind` m. (_update_flow() has the same rule written out, for speed.)
+static func _hold(downwind: float) -> float:
+	return PUDDLE_DEPTH if downwind <= WET else TENSION
+
+
+## True if a pipe between surfaces `head` m apart, with `mean` m of water in it, running out of a
+## column holding `source` m, would settle at a flow faster than `rate` (m³/s), starting from rest:
+## the flow where its pull (pass 1) is balanced by damping and drag, and no faster than MAX_SPEED
+## through the water the source holds. A thin film running off a ledge settles at a trickle however
+## high the ledge is.
+func _flows_faster(head: float, mean: float, source: float, rate: float) -> bool:
+	# Two cheap bounds first (most films fail one): the speed cap, and damping alone (drag only
+	# slows it further).
+	if MAX_SPEED * cell_size * minf(mean, source) <= rate:
+		return false
+	var pull := GRAVITY * minf(mean, MAX_FLOW_DEPTH) * head
+	if pull <= rate * _damping_loss:
+		return false
+	# pull = loss: g·m·head = flow·(-ln DAMPING) + flow²·DRAG / (cell_size·mean²)
+	var drag := DRAG / (cell_size * mean * mean)
+	return 2.0 * pull / (_damping_loss + sqrt(_damping_loss * _damping_loss + 4.0 * drag * pull)) > rate
 
 
 func _wake_cell(c: int) -> void:

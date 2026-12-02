@@ -2,24 +2,31 @@ shader_type spatial;
 render_mode blend_mix, cull_back, depth_draw_opaque, specular_schlick_ggx;
 
 // The water's surface (see WaterSurface). Each vertex sits on one water column: the vertex shader
-// lifts it to the column's surface height, read from the field texture (red: surface height,
-// green: ground height, blue: how fast the water runs), blending from the previous simulation step
-// to the latest one so the water moves smoothly between steps.
+// lifts it to the column's surface height, worked out from the field textures, blending from the
+// previous simulation step to the latest one so the water moves smoothly between steps.
+//
+// The field textures are arrays with one layer per tile of the field (16 x 16 columns) and one
+// texel per column: red the height of the floor the water rests on (ground plus anything standing
+// in it), green the depth, blue the flow (m3/s) to the next column in +x, alpha to the next in +z.
+// Next to the water, a dry column takes the height of the water beside it, so the surface reaches
+// under the bank and the bank cuts it.
 //
 // Depth (surface minus ground) drives the look: clear and greenish where shallow, dark blue and
 // opaque where deep, fading to nothing at the shoreline, where the depth reaches zero. Small
-// ripples move over it, it reflects the sky at grazing angles and the sun as a glint, and it foams
-// where it runs fast (a broken wall pouring out, a stream) and along the very edge.
+// ripples move over it, carried along by the current where the water runs, and rings spread from
+// where things land in it. It reflects the sky at grazing angles and the sun as a glint, and it
+// foams where it runs fast (a broken wall pouring out, a stream) and along the very edge.
 // No screen or depth texture is read: the same look on desktop and on the web.
 
-uniform sampler2D field_previous : filter_nearest, repeat_disable;
-uniform sampler2D field_latest : filter_nearest, repeat_disable;
+uniform sampler2DArray field_previous : filter_nearest, repeat_disable;
+uniform sampler2DArray field_latest : filter_nearest, repeat_disable;
 // 0 shows the previous step, 1 the latest.
 uniform float blend = 1.0;
-// World x and z of column (0, 0), the width of a column, and the number of columns.
+// World x and z of column (0, 0), the width of a column, and the number of tiles along x and z.
+// Column (0, 0) is in the ring of wall columns around the tiles.
 uniform vec2 field_origin = vec2(0.0);
 uniform float cell_size = 0.3333333;
-uniform ivec2 field_size = ivec2(1);
+uniform ivec2 tile_count = ivec2(1);
 
 uniform vec3 shallow_color : source_color = vec3(0.16, 0.40, 0.38);
 uniform vec3 deep_color : source_color = vec3(0.02, 0.10, 0.15);
@@ -34,39 +41,120 @@ uniform float ripple_strength = 1.0;
 // How much of the sky it reflects at grazing angles.
 uniform float reflection = 0.6;
 
+// Columns along each side of a tile (WaterField.TILE).
+const int TILE = 16;
+// Water shallower than this (m) is not drawn (WaterSurface.DRAWN_DEPTH).
+const float DRAWN_DEPTH = 0.002;
+// Where a dry column has no water next to it, the surface is put this far below its ground (m, out
+// of sight).
+const float HIDDEN_DROP = 0.6;
+// Floors are drawn no higher than this (m): the walls around the field are far higher.
+const float FLOOR_CAP = 60.0;
+// The water is never drawn running faster than this (m/s).
+const float MAX_DRAWN_SPEED = 10.0;
+// The ripples and foam drift with the current: each of the two copies of the pattern drifts for
+// this long (s), then jumps back while the other one shows.
+const float FLOW_CYCLE = 1.0;
+// Below this speed (m/s), water counts as still: one copy of the pattern, which doesn't drift.
+const float STILL_SPEED = 0.005;
+// At this speed (m/s) and above, the second copy of the pattern is shifted fully away from the
+// first (below it, less, so still water looks just as it would without the drift).
+const float SHIFT_SPEED = 0.05;
+
+// Where things landed in the water, newest written over the oldest (WaterSurface): world x, world
+// z, the impact_clock time it landed (s), and how strong it was (0..1; 0: none).
+uniform vec4 impacts[8];
+// How wide each landing was (m): its ring starts at this radius.
+uniform float impact_radii[8];
+// Time (s) on the game's clock, for the rings (WaterSurface keeps it: it stops when the game pauses).
+uniform float impact_clock = 0.0;
+// How much the rings bend the surface.
+uniform float ring_strength = 1.0;
+// How fast the rings spread (m/s), and how long they last (s; WaterSurface.RING_LIFE).
+const float RING_SPEED = 0.9;
+const float RING_LIFE = 1.6;
+// Wavelength of the rings (m) as they start, and how much it grows each second.
+const float RING_WAVELENGTH = 0.16;
+const float RING_STRETCH = 0.12;
+// Slope (rise per metre) of the rings of a full-strength landing as they start.
+const float RING_SLOPE = 0.35;
+
 varying float water_depth;
-varying float water_speed;
+// How fast the water runs along x and z (m/s).
+varying vec2 water_velocity;
 // How steep the surface is (rise per metre): water pouring over an edge, churning.
 varying float water_steepness;
 varying vec3 world_position;
 
+// Column c as stored (floor height, depth, flow to +x, flow to +z), blended between the two steps.
+// Outside the tiles is dry wall.
 vec4 column_at(ivec2 c) {
-	c = clamp(c, ivec2(0), field_size - ivec2(1));
-	return mix(texelFetch(field_previous, c, 0), texelFetch(field_latest, c, 0), blend);
+	ivec2 inner = c - ivec2(1);
+	if (inner.x < 0 || inner.y < 0 || inner.x >= tile_count.x * TILE || inner.y >= tile_count.y * TILE) {
+		return vec4(FLOOR_CAP, 0.0, 0.0, 0.0);
+	}
+	ivec2 tile = inner / TILE;
+	ivec3 at = ivec3(inner - tile * TILE, tile.y * tile_count.x + tile.x);
+	vec4 v = mix(texelFetch(field_previous, at, 0), texelFetch(field_latest, at, 0), blend);
+	v.r = min(v.r, FLOOR_CAP);
+	return v;
+}
+
+// The height the surface is drawn at over a column, from the column and its four neighbours: its
+// own surface if it is wet; if it is dry, the highest wet neighbour's surface, but no higher than
+// its own floor (so the bank cuts it), or out of sight below its floor if no neighbour is wet.
+float drawn_level(vec4 here, vec4 a, vec4 b, vec4 c, vec4 d) {
+	if (here.g > DRAWN_DEPTH) {
+		return here.r + here.g;
+	}
+	float beside = -1.0e9;
+	if (a.g > DRAWN_DEPTH) {
+		beside = max(beside, a.r + a.g);
+	}
+	if (b.g > DRAWN_DEPTH) {
+		beside = max(beside, b.r + b.g);
+	}
+	if (c.g > DRAWN_DEPTH) {
+		beside = max(beside, c.r + c.g);
+	}
+	if (d.g > DRAWN_DEPTH) {
+		beside = max(beside, d.r + d.g);
+	}
+	return beside > -1.0e8 ? min(beside, here.r) : here.r - HIDDEN_DROP;
 }
 
 void vertex() {
 	vec3 world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	ivec2 c = ivec2(round((world.xz - field_origin) / cell_size));
-	// The column and the eight around it (index: (dz + 1) * 3 + dx + 1).
-	vec4 around[9];
-	for (int dz = -1; dz <= 1; dz++) {
-		for (int dx = -1; dx <= 1; dx++) {
-			around[(dz + 1) * 3 + dx + 1] = column_at(c + ivec2(dx, dz));
+	// The columns up to two away (index: (dz + 2) * 5 + dx + 2), but for the four corners, which
+	// are not needed: the column, the eight around it, and their neighbours.
+	vec4 raw[25];
+	for (int dz = -2; dz <= 2; dz++) {
+		for (int dx = -2; dx <= 2; dx++) {
+			bool corner = abs(dx) == 2 && abs(dz) == 2;
+			raw[(dz + 2) * 5 + dx + 2] = corner ? vec4(0.0) : column_at(c + ivec2(dx, dz));
 		}
 	}
-	vec4 here = around[4];
-	float raw = here.r;
-	float level = raw;
+	// The column and the eight around it (index: (dz + 1) * 3 + dx + 1): drawn surface height, floor.
+	vec2 around[9];
+	for (int dz = -1; dz <= 1; dz++) {
+		for (int dx = -1; dx <= 1; dx++) {
+			int i = (dz + 2) * 5 + dx + 2;
+			around[(dz + 1) * 3 + dx + 1] = vec2(drawn_level(raw[i], raw[i - 1], raw[i + 1], raw[i - 5], raw[i + 5]), raw[i].r);
+		}
+	}
+	vec2 here = around[4];
+	float raw_level = here.x;
+	float level = raw_level;
 	// Where the water churns, neighbouring columns can differ by a few centimetres: smooth the drawn
 	// surface over the wet columns around (a still pond is unchanged).
-	if (raw - here.g > 0.002) {
+	if (raw_level - here.y > DRAWN_DEPTH) {
 		float sum = 0.0;
 		float weight = 0.0;
 		for (int k = 0; k < 9; k++) {
-			if (around[k].r - around[k].g > 0.002) {
+			if (around[k].x - around[k].y > DRAWN_DEPTH) {
 				float w = k == 4 ? 4.0 : (k % 2 == 1 ? 2.0 : 1.0);
-				sum += around[k].r * w;
+				sum += around[k].x * w;
 				weight += w;
 			}
 		}
@@ -77,18 +165,29 @@ void vertex() {
 	float slope_z = 0.0;
 	for (int k = 0; k < 3; k++) {
 		float w = k == 1 ? 2.0 : 1.0;
-		slope_x += w * (clamp(around[k * 3 + 2].r - raw, -0.4, 0.4) - clamp(around[k * 3].r - raw, -0.4, 0.4));
-		slope_z += w * (clamp(around[6 + k].r - raw, -0.4, 0.4) - clamp(around[k].r - raw, -0.4, 0.4));
+		slope_x += w * (clamp(around[k * 3 + 2].x - raw_level, -0.4, 0.4) - clamp(around[k * 3].x - raw_level, -0.4, 0.4));
+		slope_z += w * (clamp(around[6 + k].x - raw_level, -0.4, 0.4) - clamp(around[k].x - raw_level, -0.4, 0.4));
 	}
 	slope_x *= 0.25;
 	slope_z *= 0.25;
-	water_depth = level - here.g;
+	water_depth = level - here.y;
 	water_steepness = length(vec2(slope_x, slope_z)) / (2.0 * cell_size);
 	// A thin sheet of water lies flat on the ground: only water with some depth shows its waves.
 	vec3 waved = normalize(vec3(-slope_x, 2.0 * cell_size, -slope_z));
 	NORMAL = normalize(mix(vec3(0.0, 1.0, 0.0), waved, smoothstep(0.02, 0.2, water_depth)));
 	VERTEX.y = level - MODEL_MATRIX[3].y;
-	water_speed = here.b;
+	// The water's velocity: the mean of the flows through the pipes on either side, over the
+	// column's cross-section (as deep as at least 4 cm, so films don't count as rushing).
+	vec4 centre = raw[12];
+	water_velocity = vec2(0.0);
+	if (centre.g > DRAWN_DEPTH) {
+		vec2 through = vec2(centre.b + raw[11].b, centre.a + raw[7].a) * 0.5;
+		water_velocity = through / (cell_size * max(centre.g, 0.04));
+		float speed = length(water_velocity);
+		if (speed > MAX_DRAWN_SPEED) {
+			water_velocity *= MAX_DRAWN_SPEED / speed;
+		}
+	}
 	world_position = vec3(world.x, level, world.z);
 }
 
@@ -128,15 +227,103 @@ vec2 ripples(vec2 p, float t) {
 	return s;
 }
 
+// The slope of value_noise() at p, worked out rather than measured (one noise lookup instead of
+// three; within a few percent of the measured slope ripples() uses).
+vec2 value_noise_slope(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	vec2 u = f * f * (3.0 - 2.0 * f);
+	vec2 du = 6.0 * f * (1.0 - f);
+	float a = hash12(i);
+	float b = hash12(i + vec2(1.0, 0.0));
+	float c = hash12(i + vec2(0.0, 1.0));
+	float d = hash12(i + vec2(1.0, 1.0));
+	float twist = a - b - c + d;
+	return du * vec2(b - a + twist * u.y, c - a + twist * u.x);
+}
+
+// ripples(), a little cheaper, for running water (two copies of it are drawn there).
+vec2 running_ripples(vec2 p, float t) {
+	vec2 s = wave(p, normalize(vec2(1.0, 0.35)), 1.7, 1.1, 0.02, t);
+	s += wave(p, normalize(vec2(-0.6, 1.0)), 2.3, 1.4, 0.014, t);
+	s += wave(p, normalize(vec2(0.2, -1.0)), 3.7, 1.9, 0.008, t);
+	s += wave(p, normalize(vec2(-1.0, -0.4)), 5.3, 2.4, 0.005, t);
+	return s + value_noise_slope(p * 2.3 + vec2(t * 0.35, -t * 0.28)) * 0.05;
+}
+
+// The grain of the foam at p (0..1).
+float foam_grain(vec2 p, float t) {
+	return value_noise(p * 3.0 + vec2(0.0, t * 0.7)) * 0.6 + value_noise(p * 7.0 - vec2(t * 0.9)) * 0.4;
+}
+
+// Slope of the rings spreading from where things landed, at p. Each landing sends out a few
+// crests behind a leading one; they spread, grow longer and fade.
+vec2 rings(vec2 p) {
+	vec2 s = vec2(0.0);
+	for (int i = 0; i < 8; i++) {
+		vec4 impact = impacts[i];
+		float age = impact_clock - impact.z;
+		if (impact.w <= 0.0 || age < 0.0 || age > RING_LIFE) {
+			continue;
+		}
+		vec2 to = p - impact.xy;
+		float r = length(to);
+		// How far outside the leading crest p is: the crests trail behind it, in a band that
+		// widens as they spread.
+		float front = r - impact_radii[i] - RING_SPEED * age;
+		float width = 0.1 + 0.3 * age;
+		float x = front / width + 1.0;
+		if (abs(x) > 3.0) {
+			continue;
+		}
+		float k = 6.2831853 / (RING_WAVELENGTH + RING_STRETCH * age);
+		float fade = 1.0 - age / RING_LIFE;
+		// The crests' height is sin(k * front) times the band; their slope along the radius (the
+		// band's own slope is small next to the crests').
+		float along = impact.w * fade * fade * exp(-x * x) * cos(k * front) * RING_SLOPE;
+		s += to / max(r, 0.001) * along;
+	}
+	return s;
+}
+
 void fragment() {
 	float d = water_depth;
 	if (d <= 0.0) {
 		discard;
 	}
 	vec3 base_normal = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	vec2 p = world_position.xz;
+	vec2 velocity = water_velocity;
+	float speed = length(velocity);
 	// Running water streaks rather than ripples.
-	float rush = smoothstep(0.6, 2.4, water_speed);
-	vec2 slope = ripples(world_position.xz, TIME) * ripple_strength * mix(1.0, 0.5, rush);
+	float rush = smoothstep(0.6, 2.4, speed);
+	vec2 slope;
+	float grain;
+	if (speed < STILL_SPEED) {
+		slope = ripples(p, TIME);
+		grain = foam_grain(p, TIME);
+	} else {
+		// The ripples and the foam drift with the current (a flow map): two copies of the pattern
+		// drift half a cycle apart, and each jumps back to where it started while it is faded out,
+		// so the pattern never stretches far. Shown in equal parts, the two copies would look
+		// fainter than one, so the mix is scaled back up.
+		float phase_a = fract(TIME / FLOW_CYCLE);
+		float phase_b = fract(phase_a + 0.5);
+		float weight_a = 1.0 - abs(2.0 * phase_a - 1.0);
+		float weight_b = 1.0 - weight_a;
+		float boost = inversesqrt(weight_a * weight_a + weight_b * weight_b);
+		vec2 shift = vec2(3.7, 1.9) * smoothstep(STILL_SPEED, SHIFT_SPEED, speed);
+		vec2 at_a = p - velocity * ((phase_a - 0.5) * FLOW_CYCLE);
+		vec2 at_b = p - velocity * ((phase_b - 0.5) * FLOW_CYCLE) + shift;
+		slope = (running_ripples(at_a, TIME) * weight_a + running_ripples(at_b, TIME) * weight_b) * boost;
+		// The foam's grain only where there may be foam (white water, the shore).
+		grain = 0.5;
+		if (rush > 0.0 || water_steepness > 0.3 || d < 0.045) {
+			grain += (foam_grain(at_a, TIME) * weight_a + foam_grain(at_b, TIME) * weight_b - 0.5) * boost;
+		}
+	}
+	slope *= ripple_strength * mix(1.0, 0.5, rush);
+	slope += rings(p) * ring_strength;
 	vec3 n = normalize(base_normal + vec3(-slope.x, 0.0, -slope.y));
 	NORMAL = normalize((VIEW_MATRIX * vec4(n, 0.0)).xyz);
 
@@ -153,8 +340,6 @@ void fragment() {
 	// Foam where the water runs fast or pours down a slope (white water), and a broken line of it
 	// along the shore. A film of a few millimetres (drops landed on dry ground) has no foam: it is
 	// just wet ground.
-	vec2 p = world_position.xz;
-	float grain = value_noise(p * 3.0 + vec2(0.0, TIME * 0.7)) * 0.6 + value_noise(p * 7.0 - vec2(TIME * 0.9)) * 0.4;
 	float churn = smoothstep(0.3, 1.1, water_steepness) * smoothstep(0.02, 0.08, d);
 	float white = max(rush, churn);
 	float shore = (1.0 - smoothstep(0.0, 0.045, d)) * smoothstep(0.003, 0.012, d);

@@ -162,8 +162,9 @@ func cast(from: Vector3, to: Vector3, exclude: Array[RID]) -> Dictionary:
 
 ## A parcel carrying `water_volume` m³ (of `radius` m, moving at `speed` m/s) landed at `at`: into
 ## the hollow of `rock` as much as fits (if it landed on one), the rest into the water lying on
-## the terrain there.
-func deposit(at: Vector3, water_volume: float, radius: float, speed: float, rock: Rock = null) -> void:
+## the terrain there, pushing that water the way the parcel was moving (`velocity`, m/s: see
+## WaterField.add()).
+func deposit(at: Vector3, water_volume: float, radius: float, speed: float, rock: Rock = null, velocity := Vector3.ZERO) -> void:
 	var amount := water_volume
 	if rock != null:
 		var pocket := WaterPocket.attach(rock)
@@ -171,7 +172,7 @@ func deposit(at: Vector3, water_volume: float, radius: float, speed: float, rock
 			amount -= pocket.catch_water(at, amount, radius)
 	var water := _world.water if _world != null else null
 	if amount > 0.0 and water != null:
-		water.add(at, amount, maxf(radius * LANDING_SPREAD, water.cell_size))
+		water.add(at, amount, maxf(radius * LANDING_SPREAD, water.cell_size), velocity)
 	landed.emit(at, water_volume)
 	if _world == null:
 		return
