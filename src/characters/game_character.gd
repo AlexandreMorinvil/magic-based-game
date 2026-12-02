@@ -1,7 +1,7 @@
 class_name GameCharacter
 extends CharacterBody3D
 ## A physical fighter: health, damage, knockback, and a body that a CharacterMotor moves (run,
-## sprint, dash, walls, ledges, glide, slam: see CharacterMotor). In water it wades (slower the
+## sprint, dash, ledges, glide, slam: see CharacterMotor). In water it wades (slower the
 ## deeper it is) and, where it is too deep to stand, swims with its head out.
 ##
 ## Game logic only. It never reads input devices: a CharacterController child fills `intent`
@@ -16,13 +16,13 @@ signal damaged(hit: Hit)
 signal dodged(hit: Hit)
 signal died
 signal respawned
-## Emitted for every jump: from the ground, in the air, off a wall, out of the water.
+## Emitted for every jump: from the ground, in the air, out of the water.
 signal jumped
 ## Emitted when touching the ground after being airborne, with the downward speed (m/s).
 signal landed(impact_speed: float)
 ## Something the motor did that presentation may want to show: &"dash", &"air_jump",
-## &"wall_run_started", &"wall_jump", &"mantle", &"glide_started", &"glide_ended",
-## &"slam_started", &"slam_landed", &"hard_landing", &"dodged", &"stamina_refused", &"pinned".
+## &"mantle", &"glide_started", &"glide_ended", &"slam_started", &"slam_landed", &"hard_landing",
+## &"dodged", &"stamina_refused", &"pinned".
 ## The same events go out on the World's effect channel, tagged with who moved ("source").
 signal movement_event(kind: StringName, details: Dictionary)
 
@@ -249,7 +249,7 @@ func receive_hit(hit: Hit) -> void:
 
 ## Changes velocity by impulse / mass (kg·m/s) and staggers the character for a moment,
 ## during which momentum dominates and the controller only nudges it. Whatever move was in
-## progress (a dash, a wall run, a glide) ends.
+## progress (a dash, a climb, a glide) ends.
 func apply_knockback(impulse: Vector3) -> void:
 	var velocity_change := impulse / maxf(mass, 0.001)
 	velocity += velocity_change
@@ -439,7 +439,7 @@ func _push_physical_objects(delta: float) -> void:
 		body.apply_central_impulse(push.normalized() * PUSH_FORCE * delta)
 
 
-## The body turns to where the move in progress takes it (a dash, a wall, a sprint), or else to
+## The body turns to where the move in progress takes it (a dash, a ledge, a sprint), or else to
 ## where it aims (combat stance), or else to where it walks.
 func _update_facing(delta: float) -> void:
 	var staggered := is_staggered()

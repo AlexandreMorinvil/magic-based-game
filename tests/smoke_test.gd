@@ -1,8 +1,8 @@
 extends SceneTree
 ## Automated smoke test. It loads the real main scene, drives it with simulated Input Map
 ## actions and mouse motion, and checks movement (running, sprinting, jumping, the dash and its
-## dodge, jumps and glides in the air, the slam and its shockwave, running up walls, hanging on
-## them and jumping off, climbing over ledges and out of pits, stamina), camera, damage, respawn,
+## dodge, jumps and glides in the air, the slam and its shockwave, no running up walls, climbing
+## over ledges and out of pits, stamina), camera, damage, respawn,
 ## the arena reset, the terrain (real holes, matter that adds up, digging down to bedrock,
 ## pulling from walls and cliffs, collapse, rocks settling back), rock extraction (instant, a
 ## burst out of the hole that is slower for heavier chunks, block-shaped chunks by default
@@ -33,7 +33,7 @@ extends SceneTree
 ## Run from the project folder (exit code 0 = all checks passed):
 ##   godot --headless --path . --script tests/smoke_test.gd
 ## Only some of the tests (those whose name contains one of the words; much quicker):
-##   godot --headless --path . --script tests/smoke_test.gd -- --only=dash,wall,slam
+##   godot --headless --path . --script tests/smoke_test.gd -- --only=dash,ledges,slam
 ## A few tests carry on from the one before (rock manipulation from rock extraction, the water
 ## reset from the water at rest): name both.
 ## Optional screenshots (needs a real display, not --headless):
@@ -80,11 +80,14 @@ func _run() -> void:
 	rock_ability = magic.abilities[0] as RockManipulationAbility
 	terrain = main.world.terrain
 	home = player.spawn_position
+	# Movement keys pressed twice in a row mustn't start sprints by accident (whatever the saved
+	# setting): double tapping is switched on only to check it.
+	(player.controller as PlayerInput).sprint_mode = PlayerInput.SprintMode.HOLD
 	var tests: Array[Callable] = [
 		_test_flow, _test_walk_and_run, _test_jumps, _test_mouse_look, _test_damage_and_respawn,
 		_test_reset, _test_terrain, _test_camera_collision,
-		_test_dash, _test_dodge, _test_air_moves, _test_slam, _test_ledges, _test_wall_run,
-		_test_wall_hang_and_jump, _test_stamina,
+		_test_dash, _test_dodge, _test_air_moves, _test_slam, _test_ledges, _test_no_wall_run,
+		_test_stamina,
 		_test_rock_extraction, _test_rock_manipulation, _test_rise_weight, _test_rock_throw_accuracy,
 		_test_rock_hits_dummy, _test_grab_drop_energy, _test_bending_on_the_move,
 		_test_digging, _test_chunk_shapes, _test_pit_shape, _test_walls_and_cliffs, _test_collapse,
@@ -156,6 +159,47 @@ func _test_walk_and_run() -> void:
 	_release_all()
 	await _frames(30)
 	_check("letting go, it comes to a stop", player.get_horizontal_speed() < 0.05, "speed %.2f" % player.get_horizontal_speed())
+
+	# The double-tap setting (chosen as in the pause menu): a direction key tapped twice sprints
+	# without the dash button, through a quick change of keys, until the player stops.
+	var controls := player.controller as PlayerInput
+	var mode_before := hud.get_sprint_mode() # Put back after, so the saved setting is kept.
+	hud.choose_sprint_mode(PlayerInput.SprintMode.DOUBLE_TAP)
+	await _teleport(home, 0.0)
+	await _press(&"move_forward")
+	await _frames(4)
+	Input.action_press(&"move_forward")
+	await _frames(40)
+	_check("double tap: a direction tapped twice sprints", controls.sprint_mode == PlayerInput.SprintMode.DOUBLE_TAP and absf(player.get_horizontal_speed() - moves.sprint_speed) < 0.1 and player.motor.is_sprinting(), "speed %.2f (%s)" % [player.get_horizontal_speed(), player.get_state_name()])
+	Input.action_release(&"move_forward")
+	await _frames(2)
+	Input.action_press(&"move_right")
+	await _frames(30)
+	_check("double tap: the sprint goes on through a quick change of keys", player.motor.is_sprinting() and player.get_horizontal_speed() > moves.sprint_speed - 0.5, "speed %.2f" % player.get_horizontal_speed())
+	_release_all()
+	await _frames(30)
+	Input.action_press(&"move_forward")
+	await _frames(40)
+	_check("double tap: after stopping, moving again runs (no sprint)", not controls.is_sprint_latched() and not player.motor.is_sprinting() and absf(player.get_horizontal_speed() - moves.run_speed) < 0.1, "speed %.2f" % player.get_horizontal_speed())
+	_release_all()
+	await _frames(30)
+	# Two taps too far apart, or of two different keys, are not a double tap.
+	await _press(&"move_forward")
+	await _frames(30)
+	Input.action_press(&"move_forward")
+	await _frames(5)
+	var slow_taps := controls.is_sprint_latched()
+	_release_all()
+	await _frames(30)
+	await _press(&"move_forward")
+	await _frames(4)
+	Input.action_press(&"move_left")
+	await _frames(5)
+	_check("double tap: taps too slow or of different keys don't sprint", not slow_taps and not controls.is_sprint_latched())
+	_release_all()
+	hud.choose_sprint_mode(mode_before)
+	controls.sprint_mode = PlayerInput.SprintMode.HOLD
+	await _frames(30)
 
 
 func _test_jumps() -> void:
@@ -564,11 +608,10 @@ func _test_ledges() -> void:
 	player.movement_event.disconnect(watch[1])
 
 
-## Sprinting into a wall runs up it; at the top the character climbs over the edge.
-func _test_wall_run() -> void:
+## There is no wall running: sprinting into a wall too tall to climb over stops at its foot.
+func _test_no_wall_run() -> void:
 	main.world.reset_arena()
 	await _frames(5)
-	var moves := player.movement
 	var motor := player.motor
 	var watch := _watch_moves()
 	var seen: Array[StringName] = watch[0]
@@ -576,100 +619,16 @@ func _test_wall_run() -> void:
 	await _teleport(Vector3(16.0, 0.0, 11.0), -PI / 2.0)
 	Input.action_press(&"move_forward")
 	Input.action_press(&"dash")
-	var on_wall := 0
-	var fastest := 0.0
-	var frames := 0
-	var shot := false
-	while motor.mode != CharacterMotor.Mode.MANTLE and frames < 240:
+	var highest := 0.0
+	var other_mode := false
+	for i in 90:
 		await physics_frame
-		frames += 1
-		if motor.mode == CharacterMotor.Mode.WALL:
-			on_wall += 1
-			fastest = maxf(fastest, player.velocity.y)
-			if on_wall == 18 and not shot:
-				shot = true
-				await _shot("33_wall_run.png")
-	var spent := moves.max_stamina - motor.stamina
-	_release_all()
-	await _frames(40)
-	var top := player.global_position
-	_check("sprinting into a column runs straight up it", seen.has(&"wall_run_started") and on_wall > 20 and absf(fastest - moves.wall_run_speed) < 0.6, "%d frames on it, up to %.2f m/s" % [on_wall, fastest])
-	_check("at the top, it climbs over the edge and stands on the column", seen.has(&"mantle") and absf(top.y - 6.0) < 0.15 and player.is_on_floor() and Vector2(top.x - 21.0, top.z - 11.0).length() < 1.0, "at %s" % top)
-	_check("running up a wall costs stamina", spent > 28.0 and spent < 50.0, "%.1f spent" % spent)
-	player.movement_event.disconnect(watch[1])
-
-
-## On a wall the character stays on it: it hangs when the keys are let go, moves along it, and
-## a jump kicks off it. Out of stamina, it lets go. A cliff is run up to its top.
-func _test_wall_hang_and_jump() -> void:
-	main.world.reset_arena()
-	await _frames(5)
-	var moves := player.movement
-	var motor := player.motor
-	var watch := _watch_moves()
-	var seen: Array[StringName] = watch[0]
-	# The north cliffs, about 5 m ahead.
-	await _teleport(Vector3(2.0, 0.0, -25.0), 0.0)
-	Input.action_press(&"move_forward")
-	Input.action_press(&"dash")
-	var frames := 0
-	while motor.mode != CharacterMotor.Mode.WALL and frames < 120:
-		await physics_frame
-		frames += 1
-	await _frames(12)
+		highest = maxf(highest, player.global_position.y)
+		other_mode = other_mode or motor.mode == CharacterMotor.Mode.MANTLE
 	_release_all()
 	await _frames(20)
-	var held := player.global_position
-	var stamina_before := motor.stamina
-	await _frames(30)
-	var hanging := motor.mode == CharacterMotor.Mode.WALL and player.global_position.distance_to(held) < 0.15
-	_check("letting go of the keys on a wall, the character hangs there", hanging and held.y > 1.0 and motor.stamina < stamina_before and motor.stamina > stamina_before - 4.0, "at %s after %s (%s), stamina %.1f -> %.1f" % [player.global_position, held, player.get_state_name(), stamina_before, motor.stamina])
-	await _shot("34_hanging.png")
-	Input.action_press(&"move_left")
-	await _frames(25)
-	Input.action_release(&"move_left")
-	var along := held.x - player.global_position.x
-	_check("it moves sideways along the wall", motor.mode == CharacterMotor.Mode.WALL and along > 0.8 and absf(player.global_position.y - held.y) < 0.4, "%.2f m to the left, %.2f m up or down" % [along, player.global_position.y - held.y])
-	# To the right, the next block of the cliff juts out 0.85 m: in along its side, round its
-	# corner and on along its face.
-	Input.action_press(&"move_right")
-	await _frames(130)
-	Input.action_release(&"move_right")
-	var past := player.global_position
-	_check("it follows the wall round corners, in and out", motor.mode == CharacterMotor.Mode.WALL and past.x > held.x + 2.0 and past.z > held.z + 0.5 and absf(past.y - held.y) < 0.5, "from %s to %s" % [held, past])
-	await _frames(5)
-	await _press(&"jump")
-	await _frames(2)
-	_check("a jump kicks off the wall", seen.has(&"wall_jump") and motor.mode == CharacterMotor.Mode.NORMAL and player.velocity.z > 4.0 and player.velocity.y > 4.0, "velocity %s" % player.velocity)
-	await _frames(90)
-
-	# Out of stamina on the wall: it lets go.
-	await _teleport(Vector3(2.0, 0.0, -25.0), 0.0)
-	seen.clear()
-	Input.action_press(&"move_forward")
-	Input.action_press(&"dash")
-	frames = 0
-	while motor.mode != CharacterMotor.Mode.WALL and frames < 120:
-		await physics_frame
-		frames += 1
-	var was_on_wall := motor.mode == CharacterMotor.Mode.WALL
-	motor.stamina = 3.0
-	await _frames(12)
-	_check("out of stamina on a wall, the character lets go", was_on_wall and motor.mode == CharacterMotor.Mode.NORMAL and not player.is_on_floor() and motor.stamina <= 0.0 and seen.has(&"stamina_refused"), "on the wall %s, now %s, stamina %.1f, %s" % [was_on_wall, player.get_state_name(), motor.stamina, seen])
-	_release_all()
-	await _frames(90)
-
-	# All the way up: over the edge, onto the cliff top.
-	await _teleport(Vector3(2.0, 0.0, -25.0), 0.0)
-	seen.clear()
-	Input.action_press(&"move_forward")
-	Input.action_press(&"dash")
-	await _until_over_ledge(240)
-	_release_all()
-	await _frames(40)
-	var top := player.global_position
-	_check("a cliff is run up to its top, and stood on", seen.has(&"mantle") and top.y > 4.5 and top.z < -30.0 and player.is_on_floor(), "at %s, %s" % [top, seen])
-	await _shot("35_cliff_top.png")
+	var at := player.global_position
+	_check("sprinting into a tall column doesn't run up it", highest < 0.6 and not other_mode and not seen.has(&"mantle") and player.is_on_floor() and at.x > 18.5, "highest %.2f m, now at %s, %s" % [highest, at, seen])
 	player.movement_event.disconnect(watch[1])
 	await _teleport(home, 0.0)
 

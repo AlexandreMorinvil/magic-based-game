@@ -20,8 +20,7 @@ you can pick up again, a softer one only dents and cracks it, heavy rocks crater
 big enough blow snaps a column. Soil, stone, dressed stone and cliff rock each break their own way.
 
 Getting around is fast and chains without pauses: a dash that is also a dodge and carries on into a
-sprint, running up walls and round their corners, climbing over ledges, a second jump in the air, a
-glide, and a slam down from the air whose shockwave knocks things away. Bending is done on the move.
+sprint, climbing over ledges, a second jump in the air, a glide, and a slam down from the air whose shockwave knocks things away. Bending is done on the move.
 
 - Long-term vision: [`docs/game_design.md`](docs/game_design.md)
 - Current milestone brief: [`docs/milestone_1.md`](docs/milestone_1.md)
@@ -39,7 +38,7 @@ glide, and a slam down from the air whose shockwave knocks things away. Bending 
 | Big rocks | Cut rock that sticks out of the ground free and lift it whole; charge time, weight limit and energy drain set by mastery | Done |
 | Water | Water lying on the terrain (pond, cistern, rock pool) that flows, makes waves and splashes, follows the terrain as it is dug, lets you wade and swim, and never gains or loses a drop | Done |
 | Water bending | Switch between earth and water (Tab); draw water out of a pond (or from around you), hold it in a control field that sags and drips when weak and sheds its edge when shaken, take hold of water in the air, throw it | Done (to tune) |
-| Movement | Dash and dodge, sprint, walls (run, climb, hang, corners, jump off), ledges, air jump, glide, slam, stamina; bending on the move | Done |
+| Movement | Dash and dodge, sprint, ledges, air jump, glide, slam, stamina; bending on the move | Done |
 | Breaking | Rocks crack, dent, split and shatter under blows depending on their matter, size, shape and earlier cracks; craters in the ground; columns and outcrops snap; nothing lost; reusable by any magic | Done |
 | 3. Complete milestone | Earth wall, pillar, turret mode, HUD and feedback polish, sound hooks, web export | Next |
 
@@ -61,13 +60,13 @@ use physical key positions, so they stay in the same place on AZERTY and other l
 
 | Action | Default |
 | --- | --- |
-| Move (on a wall: W up, S down, A and D along it) | W A S D (or arrow keys) |
+| Move | W A S D (or arrow keys) |
 | **Dash**, which is also a dodge (with no direction held: a step back) | Shift |
 | **Sprint** (keep holding after the dash) | Shift (hold) |
-| **Run up a wall, climb over a ledge** (sprint or dash into it; on a wall, hold to run rather than climb) | Shift |
-| Jump (hold for a higher jump, tap for a hop); **again in the air**; **off a wall** | Space |
+| **Climb over a ledge** (sprint or dash into it) | Shift |
+| Jump (hold for a higher jump, tap for a hop); **again in the air** | Space |
 | **Glide** (hold a jump pressed in the air) | Space (hold) |
-| **Slam** down from the air; let go of a wall | C |
+| **Slam** down from the air | C |
 | Look and aim | Mouse |
 | **Switch element** (earth ↔ water; the HUD shows which, and what Tab switches to) | Tab |
 | **Rock: tear a chunk of earth out** of the floor, a wall, a cliff, a column... (click: it comes out at once) | Left mouse |
@@ -97,7 +96,7 @@ use physical key positions, so they stay in the same place on AZERTY and other l
 ### Movement
 
 The moves chain into each other and each keeps the momentum of the last. The green bar under the
-health is **stamina**: it pays for dashes, walls and gliding, and comes back on the ground after a
+health is **stamina**: it pays for dashes and gliding, and comes back on the ground after a
 short pause (it flashes red when a move is refused for lack of it). Running and sprinting are free.
 F3 shows the current move, the speed and the stamina.
 
@@ -117,34 +116,26 @@ F3 shows the current move, the speed and the stamina.
 4. **Glide.** Hold a jump that you pressed in the air (the second jump, or a third press): the fall
    becomes a slow descent that carries you forward at 9 m/s, for as long as the stamina lasts. Let go
    to drop. Try it from the top of a column or a cliff.
-5. **Walls.** Sprint or dash into any wall (a cliff, a column, the platform's side): you run straight
-   up it at 9.5 m/s. Once on a wall you stay on it, and the keys are read against the wall, whatever
-   the camera does: W up, S down, A and D along it, and round its corners, in and out. Hold Shift to
-   run, let go of it to climb slowly, let go of everything to hang there (look around, bend: you can
-   tear chunks out and throw them from a wall). Space jumps off it (with A or D: off to that side),
-   C lets go. Running drains stamina fast, hanging slowly; when it runs out you drop.
-6. **Ledges.** At the top of a wall you climb over the edge and keep going. A jump at a ledge too high
-   to jump onto (the 2 m platform) grabs it and pulls you up. Sprinting at a ledge up to 1.9 m climbs
-   it without a jump (the steps, the cover walls, the rim of a pit you dug), and small ledges (under
-   0.45 m) are stepped onto without breaking stride. The cliff tops can be stood on and walked along;
+5. **Ledges.** A jump at a ledge too high to jump onto (the 2 m platform) grabs it and pulls you up.
+   Sprinting at a ledge up to 1.9 m climbs it without a jump (the steps, the cover walls, the rim of a
+   pit you dug), and small ledges (under 0.45 m) are stepped onto without breaking stride. The cliff tops can be stood on and walked along;
    the invisible boundary is a few metres behind their edge.
-7. **Slam.** In the air, at least 1.5 m up, press C: a beat hanging, then a dive straight down. The
+6. **Slam.** In the air, at least 1.5 m up, press C: a beat hanging, then a dive straight down. The
    landing sends out a shockwave that hurts and knocks back the dummy and throws loose rocks, stronger
    and wider the higher you fell from (jump off a cliff next to the dummy). A dash cuts the short
    recovery.
-8. **Chains worth trying.** Dash → jump → jump again → glide. Sprint at a cliff → up → over the top →
-   off the far edge → glide → slam. Up a column → jump off → air dash back to it. Wall jump → hold
-   Space to glide away.
-9. **Bending on the move.** Tearing a chunk out and charging a throw no longer slow you; only the
+7. **Chains worth trying.** Dash → jump → jump again → glide. Jump at the platform → over its edge →
+   off the far side → glide → slam.
+8. **Bending on the move.** Tearing a chunk out and charging a throw no longer slow you; only the
    weight of what you carry does. Keep the click held on plain earth and the chunk is torn out and the
-   throw wound up at once: let go to throw it where you aim, without stopping. While sprinting, on a
-   wall or in a dash your body faces where it goes; otherwise, holding a rock, it faces where you aim.
-10. **Terrain:** walk up the ramp onto the 2 m platform (north-west); jump up the steps of 0.6, 1.2,
+   throw wound up at once: let go to throw it where you aim, without stopping. While sprinting or in a
+   dash your body faces where it goes; otherwise, holding a rock, it faces where you aim.
+9. **Terrain:** walk up the ramp onto the 2 m platform (north-west); jump up the steps of 0.6, 1.2,
     1.8 and 2.4 m (north-east).
-11. **Camera:** orbit with the mouse; back into the cliffs or the platform and the camera pulls in
+10. **Camera:** orbit with the mouse; back into the cliffs or the platform and the camera pulls in
     instead of going through them. The view widens and the camera drops back a little in a sprint,
     kicks wider for a dash, keeps up with climbs and dives, and dips on a landing.
-12. **Damage:** press K to hit yourself (health bar, flash, knockback, camera shake). Ten hits defeat
+11. **Damage:** press K to hit yourself (health bar, flash, knockback, camera shake). Ten hits defeat
     you and you respawn after 2 seconds. A long fall is a hard landing (dust, a thud) but costs nothing.
 
 ### Rock extraction and manipulation (Stage 2)
@@ -410,8 +401,7 @@ Most values are exported, so they can be changed in the Inspector:
 sprint carving a turn, jumps, the dash: its length, cost, the step back, the long jump and the dodge; a second
 jump in the air, the glide, the single dash in the air, a hard landing; the slam: too low, the dive, the
 shockwave on the dummy and on a rock, stronger from higher; ledges: one that stops a run, climbed at a sprint,
-grabbed from a jump, a pit climbed out of; walls: up a column and over its top, hanging, sideways, round
-corners, the jump off, letting go when out of stamina, a cliff run up and stood on; stamina spent, shown and
+grabbed from a jump, a pit climbed out of; no running up a tall column; stamina spent, shown and
 regained), bending on the move (tear and throw in one motion, a chunk torn out in the air, a rock carried at
 a sprint), mouse look,
 damage, respawn, reset, terrain features, camera collision, the rock ability against the dummy (instant
@@ -571,8 +561,8 @@ Water:
 Movement:
 
 - The body is a placeholder made of capsules, posed by code: the moves read clearly but there is no real
-  animation, and on a wall the camera mostly shows the top of the head.
-- Walls are the terrain only: loose rocks, however big, can't be run up or climbed onto (jump on them).
+  animation.
+- Ledges are the terrain only: loose rocks, however big, can't be climbed onto (jump on them).
 - Rock that overhangs by more than about 35 degrees can't be climbed, and a ledge is only climbed over where
   its top is level enough to stand on and has room for the body.
 - Round a sharp outside corner the character swings wide for a moment before finding the next face.

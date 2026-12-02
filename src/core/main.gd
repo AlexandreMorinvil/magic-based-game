@@ -15,6 +15,8 @@ enum Flow { PAUSED, CAPTURING, PLAYING }
 
 var player: GameCharacter
 
+## The player's controller, when it is driven by local input.
+var _player_input: PlayerInput
 var _flow := Flow.PAUSED
 var _capture_timeout := 0.0
 ## The player straining to cut free or lift a heavy rock: how heavy it is (0..1), for how long
@@ -39,9 +41,9 @@ func _ready() -> void:
 	sounds.process_mode = Node.PROCESS_MODE_PAUSABLE
 	target_marker.process_mode = Node.PROCESS_MODE_PAUSABLE
 	player = world.player
-	var player_input := player.controller as PlayerInput
-	if player_input != null:
-		player_input.camera_rig = camera_rig
+	_player_input = player.controller as PlayerInput
+	if _player_input != null:
+		_player_input.camera_rig = camera_rig
 	for child in world.characters.get_children():
 		var character := child as GameCharacter
 		if character != null and character.controller is TrainingDummyController:
@@ -55,6 +57,7 @@ func _ready() -> void:
 	hud.setup(world, player)
 	hud.resume_requested.connect(resume)
 	hud.settings_changed.connect(_on_settings_changed)
+	hud.sprint_mode_changed.connect(_on_sprint_mode_changed)
 	player.damaged.connect(_on_player_damaged)
 	player.landed.connect(_on_player_landed)
 	world.reset_performed.connect(_on_world_reset)
@@ -229,16 +232,27 @@ func _on_settings_changed(sensitivity: float, invert_y: bool) -> void:
 	camera_rig.invert_y = invert_y
 
 
+func _on_sprint_mode_changed(mode: int) -> void:
+	if _player_input != null:
+		_player_input.sprint_mode = mode as PlayerInput.SprintMode
+
+
 func _load_settings() -> void:
 	var config := ConfigFile.new()
+	var sprint_mode := PlayerInput.SprintMode.DOUBLE_TAP
 	if config.load(SETTINGS_PATH) == OK:
 		camera_rig.sensitivity_scale = clampf(float(config.get_value("controls", "mouse_sensitivity", 1.0)), 0.1, 4.0)
 		camera_rig.invert_y = bool(config.get_value("controls", "invert_y", false))
+		if not bool(config.get_value("controls", "sprint_double_tap", true)):
+			sprint_mode = PlayerInput.SprintMode.HOLD
 	hud.show_settings(camera_rig.sensitivity_scale, camera_rig.invert_y)
+	hud.show_sprint_mode(sprint_mode)
+	_on_sprint_mode_changed(sprint_mode)
 
 
 func _save_settings() -> void:
 	var config := ConfigFile.new()
 	config.set_value("controls", "mouse_sensitivity", camera_rig.sensitivity_scale)
 	config.set_value("controls", "invert_y", camera_rig.invert_y)
+	config.set_value("controls", "sprint_double_tap", hud.get_sprint_mode() == PlayerInput.SprintMode.DOUBLE_TAP)
 	config.save(SETTINGS_PATH)

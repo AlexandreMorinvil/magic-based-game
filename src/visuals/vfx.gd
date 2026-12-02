@@ -4,8 +4,8 @@ extends Node3D
 ## rock is cut free, dust trickling from the cut while it is being cut (or from under a heavy rock
 ## being lifted), a burst when matter breaks off, dust and chips on impacts (bigger for harder
 ## hits; a ring of dust where a heavy rock knocks the ground), splashes of water (rocks and characters falling in or bursting out, masses of water
-## landing), the dust of a character's moves (a dash, a jump in the air, a kick off a wall, a
-## hard landing, the ring thrown out by a slam), drops of water landing, rock breaking (a burst of chips and dust, more
+## landing), the dust of a character's moves (a dash, a jump in the air, a hard
+## landing, the ring thrown out by a slam), drops of water landing, rock breaking (a burst of chips and dust, more
 ## dust and fewer chips for soil; a ring of dust along the ground for a big shatter), dents and
 ## craters (dust and chips thrown out of them) and floating texts (damage numbers, a dodge).
 ## Under water there is no dust.
@@ -95,9 +95,7 @@ func _on_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
 				_puff(at, (back + Vector3.UP * 0.5).normalized(), 9, 0.5, 5.0, 0.45)
 		&"air_jump":
 			_puff(at, Vector3.DOWN, 7, 0.35, 2.5, 0.35)
-		&"wall_jump":
-			_puff(at + Vector3.UP * 0.6, -(details.get("normal", Vector3.BACK) as Vector3), 6, 0.35, 2.0, 0.4)
-		&"wall_run_started", &"mantle":
+		&"mantle":
 			_dust_burst(at, 4, 0.3, 1.0, 0.4)
 		&"hard_landing":
 			var weight := clampf(float(details.get("speed", 15.0)) / 40.0, 0.2, 1.0)
@@ -323,7 +321,7 @@ func _dust_burst(at: Vector3, amount: int, size: float, speed: float, lifetime: 
 	dust.emitting = true
 
 
-## A short puff of dust thrown along `direction` (a dash, a jump in the air, a kick off a wall).
+## A short puff of dust thrown along `direction` (a dash, a jump in the air).
 func _puff(at: Vector3, direction: Vector3, amount: int, size: float, speed: float, lifetime: float) -> void:
 	if get_child_count() >= MAX_LIVE_EFFECTS:
 		return

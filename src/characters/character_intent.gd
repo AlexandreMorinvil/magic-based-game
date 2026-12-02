@@ -16,13 +16,14 @@ var move := Vector2.ZERO
 var view_yaw := 0.0
 ## True only on the tick the dash button went down: a dash (a dodge) along `move`.
 var dash_pressed := false
-## The dash button is held: sprint on the ground, run rather than climb on a wall.
+## Sprint on the ground. For the player: the dash button is
+## held, or a direction key was tapped twice (PlayerInput's DOUBLE_TAP mode).
 var sprint := false
 ## True only on the tick the jump button went down.
 var jump_pressed := false
 ## Held: a higher jump; held after a press in the air: a glide.
 var jump_held := false
-## True only on the tick the slam button went down: dive from the air, let go of a wall.
+## True only on the tick the slam button went down: dive from the air.
 var slam_pressed := false
 ## True only on the tick the switch button went down: the magic changes element (ElementalMagic).
 var switch_element_pressed := false

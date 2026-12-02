@@ -42,7 +42,7 @@ const MAX_MOUSE_DELTA := 400.0
 @export var sprint_distance := 0.5
 @export var follow_sharpness := 30.0
 ## Vertical following is softer, so jumps don't shake the view. It tightens with vertical speed
-## (by this much per m/s), so a wall run or a dive doesn't leave the camera behind.
+## (by this much per m/s), so a climb or a dive doesn't leave the camera behind.
 @export var vertical_follow_sharpness := 14.0
 @export var vertical_speed_tightening := 0.9
 ## How far the view dips on a landing, per m/s of impact (m), and the most it dips.
@@ -237,7 +237,7 @@ func _target_fov() -> float:
 
 
 ## How fast the target moves, from 0 at its running speed to 1 at its sprinting speed (speed up a
-## wall or down a dive counts too).
+## ledge or down a dive counts too).
 func _speed_amount() -> float:
 	var character := target as GameCharacter
 	if character == null or character.movement == null:

@@ -5,7 +5,6 @@
 [resource]
 script = ExtResource("1_move")
 can_dash = false
-can_wall_run = false
 can_glide = false
 can_slam = false
 air_jumps = 0

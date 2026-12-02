@@ -4,18 +4,17 @@ extends Resource
 ## moves it has. The values in use live in data/movement/ (edit them in the Inspector).
 ## A character without one gets the defaults below.
 ##
-## The set: run, sprint, jump and air jump, a dash that is also a dodge, running up and along
-## walls, climbing over ledges, gliding, and a slam down from the air. Stamina pays for the
+## The set: run, sprint, jump and air jump, a dash that is also a dodge, climbing over ledges,
+## gliding, and a slam down from the air. Stamina pays for the
 ## moves that defy gravity or dodge; running and sprinting on the ground are free.
 
 @export_group("Moves")
 @export var can_dash := true
-@export var can_wall_run := true
 ## Stepping up small ledges and pulling up over taller ones.
 @export var can_mantle := true
 @export var can_glide := true
 @export var can_slam := true
-## Jumps allowed in the air before landing (or touching a wall) again.
+## Jumps allowed in the air before landing (or climbing over a ledge) again.
 @export_range(0, 3) var air_jumps := 1
 
 @export_group("Ground")
@@ -79,35 +78,11 @@ extends Resource
 @export var dash_jump_speed := 14.5
 @export var dash_cost := 18.0
 
-@export_group("Walls")
-## Speed up a wall while holding the dash button (m/s), and without it.
-@export var wall_run_speed := 9.5
-@export var wall_climb_speed := 4.0
-## Share of those speeds when moving sideways along the wall.
-@export_range(0.3, 1.0) var wall_side_share := 0.75
-## Speed down a wall (m/s).
-@export var wall_descend_speed := 7.0
-## How quickly speed changes on a wall (m/s²).
-@export var wall_acceleration := 70.0
-## Stamina to get onto a wall, the least needed to try, and what staying on it drains per
-## second: running, climbing, and hanging still.
-@export var wall_start_cost := 4.0
-@export var wall_min_stamina := 10.0
-@export var wall_run_drain := 20.0
-@export var wall_climb_drain := 10.0
-@export var wall_hang_drain := 4.0
-## A jump off a wall: speed away from it (m/s). It rises like a normal jump.
-@export var wall_jump_push := 7.5
-## Seconds after leaving a wall before another can be taken.
-@export var wall_cooldown := 0.28
-## Upward speed kept when the wall ends under the hands with nothing to stand on (m/s).
-@export var wall_top_hop := 6.0
-
 @export_group("Ledges")
 ## Ledges up to this high are stepped onto without breaking stride (m).
 @export var step_height := 0.45
-## Highest ledge above the feet that can be pulled up onto: from the air, from a wall, or from
-## the ground while holding the dash button (m).
+## Highest ledge above the feet that can be pulled up onto: from the air, or from the ground
+## while holding the dash button (m).
 @export var mantle_reach := 1.9
 ## Time to get over a ledge: a base time plus this much per metre of height (s).
 @export var mantle_base_time := 0.09

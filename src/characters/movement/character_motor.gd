@@ -12,40 +12,32 @@ extends RefCounted
 ## - Dash: a short burst along the wished direction (a step back without one), on the ground or
 ##   once per stay in the air. It is a dodge for its first moments, it ends at sprint speed, so
 ##   holding the button carries on into a sprint, and a jump out of it keeps its speed.
-## - Walls: sprinting or dashing into one runs up it. Once on it, the character stays on it:
-##   up, down and sideways (faster with the dash button held), round its corners, hanging
-##   still, jumping off. There the keys are read against the wall: forward is up.
 ## - Ledges: small ones are stepped onto without breaking stride; taller ones are pulled up
-##   onto from the air, from a wall, or from the ground while sprinting.
+##   onto from the air, or from the ground while sprinting.
 ## - Glide: holding a jump pressed in the air turns the fall into a slow descent that carries
 ##   forward.
 ## - Slam: from high enough, a dive straight down that ends in a shockwave, stronger from
 ##   higher: it knocks back and hurts characters and throws loose objects.
-## Stamina pays for dashing, walls and gliding, and comes back on the ground.
+## Stamina pays for dashing and gliding, and comes back on the ground.
 ##
 ## In water the character wades (slower the deeper it is) and swims where it is too deep to
 ## stand; while staggered, momentum dominates; pinned under a heavy weight, it can only crawl.
 ## All three end whatever move was in progress.
 
-enum Mode { NORMAL, DASH, WALL, MANTLE, SLAM }
+enum Mode { NORMAL, DASH, MANTLE, SLAM }
 
-## Surfaces whose normal points up less than this are walls (can be run on); steeper than the
+## Surfaces whose normal points up less than this are walls (a ledge's face); steeper than the
 ## character's floor angle but walkable ones are floors.
 const WALL_MAX_NORMAL_Y := 0.6
 ## A ledge must be at least this level to stand on.
 const LEDGE_MIN_NORMAL_Y := 0.7
-## What can be run on and climbed: the terrain and structures (not loose objects, and not the
-## invisible boundary).
+## What can be climbed: the terrain and structures (not loose objects, and not the invisible
+## boundary).
 const CLIMB_MASK := PhysicsLayers.WORLD | PhysicsLayers.STRUCTURES
-## Heights above the feet (m) at which a wall is looked for.
+## Heights above the feet (m) at which a ledge's face is looked for.
 const WALL_PROBE_HEIGHTS: Array[float] = [0.15, 0.6, 1.05, 1.5]
-## How far in front of the body a wall is looked for (m): to get onto it, and to stay on it.
+## How far in front of the body a ledge's face is looked for (m).
 const WALL_REACH := 0.3
-const WALL_HOLD_REACH := 0.7
-## How far a wall the body is on may step back and still be followed (m), and how far round a
-## corner its other face is looked for (m).
-const WALL_FAR_REACH := 1.6
-const WALL_CORNER_REACH := 0.9
 
 var body: GameCharacter
 var data: MovementDefinition
@@ -77,14 +69,6 @@ var _dash_direction := Vector3.FORWARD
 var _dash_backstep := false
 var _dash_scale := 1.0
 var _dodge_timer := 0.0
-
-var _wall_normal := Vector3.BACK
-var _wall_cooldown := 0.0
-## How much the character wishes to go up the wall it is on (-1..1).
-var _wall_wish_up := 0.0
-## Which way the "right" key goes along the wall while a sideways key is held (1 or -1; 0 when
-## none is).
-var _wall_side := 0.0
 
 var _mantle_from := Vector3.ZERO
 var _mantle_rise := 0.0
@@ -145,7 +129,6 @@ func reset() -> void:
 	_dash_buffer = 0.0
 	_dash_cooldown = 0.0
 	_dodge_timer = 0.0
-	_wall_cooldown = 0.0
 	_slam_recovery = 0.0
 
 
@@ -202,11 +185,6 @@ func is_recovering() -> bool:
 	return _slam_recovery > 0.0
 
 
-## The normal of the wall the character is on (WALL mode).
-func get_wall_normal() -> Vector3:
-	return _wall_normal
-
-
 ## How far through climbing over a ledge the character is (0..1, MANTLE mode).
 func get_mantle_progress() -> float:
 	return clampf(_mantle_time / _mantle_duration, 0.0, 1.0)
@@ -225,8 +203,6 @@ func get_stamina_share() -> float:
 ## zero when the move leaves that to the character.
 func get_facing_override() -> Vector3:
 	match mode:
-		Mode.WALL:
-			return -Vector3(_wall_normal.x, 0.0, _wall_normal.z)
 		Mode.MANTLE:
 			return _mantle_forward
 		Mode.DASH:
@@ -241,8 +217,6 @@ func get_state_name() -> String:
 	match mode:
 		Mode.DASH:
 			return "stepping back" if _dash_backstep else "dashing"
-		Mode.WALL:
-			return "on a wall"
 		Mode.MANTLE:
 			return "climbing over"
 		Mode.SLAM:
@@ -278,12 +252,11 @@ func _update_timers(delta: float) -> void:
 	if _intent.jump_pressed:
 		_jump_buffer_timer = data.jump_buffer_time
 	_dash_buffer = maxf(_dash_buffer - delta, 0.0)
-	# On a wall or over a ledge the dash button means "keep climbing fast", not "dash next".
-	if _intent.dash_pressed and mode != Mode.WALL and mode != Mode.MANTLE:
+	# Over a ledge the dash button means "keep climbing fast", not "dash next".
+	if _intent.dash_pressed and mode != Mode.MANTLE:
 		_dash_buffer = data.dash_buffer_time
 	_dash_cooldown = maxf(_dash_cooldown - delta, 0.0)
 	_dodge_timer = maxf(_dodge_timer - delta, 0.0)
-	_wall_cooldown = maxf(_wall_cooldown - delta, 0.0)
 	_slam_recovery = maxf(_slam_recovery - delta, 0.0)
 	# Only a jump pressed in the air opens the glide: holding the jump that left the ground
 	# just jumps higher.
@@ -303,8 +276,6 @@ func _tick_mode(delta: float) -> void:
 			_tick_normal(delta)
 		Mode.DASH:
 			_tick_dash(delta)
-		Mode.WALL:
-			_tick_wall(delta)
 		Mode.MANTLE:
 			_tick_mantle(delta)
 		Mode.SLAM:
@@ -328,9 +299,6 @@ func _after_move() -> void:
 				_land_slam()
 			elif _slam_time > 4.0:
 				_enter_normal()
-		Mode.WALL:
-			if _wall_wish_up < 0.0 and _is_ground_under(0.12):
-				_enter_normal() # Came down the wall to the ground.
 
 
 ## Able to start or keep up a move: not defeated, staggered, pinned or swimming.
@@ -347,20 +315,10 @@ func _enter_normal() -> void:
 	_jump_rising = false
 
 
-## On a wall or over a ledge the body moves freely: its own rules for floors and walls are made
-## for walking, and stop it dead where a wall bends (it then no longer knows a floor from a
-## wall: see _is_ground_under()).
+## Over a ledge the body moves freely: its own rules for floors and walls are made for walking,
+## and stop it dead where the ledge's face meets its top.
 func _set_climbing(climbing: bool) -> void:
 	body.motion_mode = CharacterBody3D.MOTION_MODE_FLOATING if climbing else CharacterBody3D.MOTION_MODE_GROUNDED
-
-
-## True if there is ground to stand on within `reach` under the feet.
-func _is_ground_under(reach: float) -> bool:
-	_ray.collision_mask = CLIMB_MASK | PhysicsLayers.OBJECTS
-	_ray.from = body.global_position + Vector3.UP * 0.3
-	_ray.to = body.global_position + Vector3.DOWN * reach
-	var hit := body.get_world_3d().direct_space_state.intersect_ray(_ray)
-	return not hit.is_empty() and (hit["normal"] as Vector3).y >= cos(body.floor_max_angle)
 
 
 ## Spends stamina. Returns false (spending nothing, and saying so) if there isn't enough.
@@ -630,12 +588,12 @@ func _tick_dash(delta: float) -> void:
 
 #endregion
 
-#region Walls and ledges
+#region Ledges
 
-## Looks for something to climb in `wish`'s direction: a ledge to step or pull up onto, or a
-## wall to run on. Starts the move and returns true if there is one.
+## Looks for a ledge to step or pull up onto in `wish`'s direction. Starts the move and returns
+## true if there is one.
 func _try_climb(wish: Vector3) -> bool:
-	if not (data.can_mantle or data.can_wall_run) or wish.length_squared() < 0.09 or _jump_buffer_timer > 0.0:
+	if not data.can_mantle or wish.length_squared() < 0.09 or _jump_buffer_timer > 0.0:
 		return false
 	var on_floor := body.is_on_floor()
 	if on_floor and not body.is_on_wall():
@@ -647,26 +605,22 @@ func _try_climb(wish: Vector3) -> bool:
 	var into: Vector3 = -(wall["flat_normal"] as Vector3)
 	if direction.dot(into) < 0.5:
 		return false
-	var sprint := _intent.sprint
-	if data.can_mantle and (on_floor or body.velocity.y <= data.mantle_max_rise_speed):
-		var reach := data.mantle_reach if (sprint or not on_floor) else data.step_height
-		var ledge := _find_ledge(into, wall["distance"], reach)
-		if not ledge.is_empty():
-			_start_mantle(ledge)
-			return true
-	if data.can_wall_run and sprint and _wall_cooldown <= 0.0 and stamina >= data.wall_min_stamina:
-		_start_wall(wall["normal"])
-		return true
-	return false
+	if not on_floor and body.velocity.y > data.mantle_max_rise_speed:
+		return false
+	var reach := data.mantle_reach if (_intent.sprint or not on_floor) else data.step_height
+	var ledge := _find_ledge(into, wall["distance"], reach)
+	if ledge.is_empty():
+		return false
+	_start_mantle(ledge)
+	return true
 
 
 ## The wall in front of the body along `direction`, within `reach` of its surface: its normal
 ## (the average of what the probes hit), that normal laid flat, and its distance from the
-## body's axis. Empty if there is none. With `offset`, the probes start that far from the body
-## (to look round a corner).
-func _find_wall(direction: Vector3, reach: float, offset := Vector3.ZERO) -> Dictionary:
+## body's axis. Empty if there is none.
+func _find_wall(direction: Vector3, reach: float) -> Dictionary:
 	var space := body.get_world_3d().direct_space_state
-	var feet := body.global_position + offset
+	var feet := body.global_position
 	var normal_sum := Vector3.ZERO
 	var nearest := INF
 	_ray.collision_mask = CLIMB_MASK
@@ -764,143 +718,6 @@ func _finish_mantle() -> void:
 	# Keeps going at the pace it arrived with, if that is still wished.
 	var keep := _mantle_exit_speed if body.get_wish_direction().dot(forward) > 0.3 else 0.0
 	body.velocity = forward * keep
-
-
-func _start_wall(normal: Vector3) -> void:
-	if _gliding:
-		body.announce(&"glide_ended")
-	_gliding = false
-	_jump_rising = false
-	mode = Mode.WALL
-	_set_climbing(true)
-	_dash_buffer = 0.0
-	_wall_normal = normal
-	_wall_wish_up = 1.0
-	_wall_side = 0.0
-	_air_jumps_left = data.air_jumps
-	_air_dash_left = true
-	_spend(data.wall_start_cost)
-	body.announce(&"wall_run_started", {"normal": normal})
-
-
-## On a wall the keys are read against the wall, not the camera: forward is up, back is down,
-## left and right go along it, whichever way it bends. Corners are followed: an inside one (a
-## wall met sideways) by turning onto that wall, an outside one by going round it.
-func _tick_wall(delta: float) -> void:
-	if _jump_buffer_timer > 0.0:
-		_wall_jump()
-		return
-	var flat_normal := Vector3(_wall_normal.x, 0.0, _wall_normal.z).normalized()
-	var into := -flat_normal
-	if _intent.slam_pressed:
-		_leave_wall(flat_normal * 1.5)
-		return
-	var move := _intent.move.limit_length(1.0)
-	_wall_wish_up = _past_deadzone(move.y, 0.3)
-	# Which way "right" is, is settled when the key goes down and kept while it is held: going
-	# round a column must not turn back half-way because the view now looks at it from behind.
-	var side_key := _past_deadzone(move.x, 0.3)
-	if side_key == 0.0:
-		_wall_side = 0.0
-	elif _wall_side == 0.0:
-		_wall_side = _wall_side_sign(into)
-	var wish_side := side_key * _wall_side
-	var travel := Vector3.UP.cross(flat_normal) * signf(wish_side) # Zero when not going sideways.
-
-	var wall := _find_wall(into, WALL_HOLD_REACH)
-	if wall.is_empty():
-		# The wall steps back: carry on towards it.
-		wall = _find_wall(into, WALL_FAR_REACH)
-	if wall.is_empty() and wish_side != 0.0:
-		# The wall turns a corner away from the body: its other face is round that corner.
-		wall = _find_wall(-travel, WALL_CORNER_REACH, into * (_radius + 0.45))
-	if wall.is_empty():
-		if _wall_wish_up > 0.0:
-			# It ended with nothing to stand on (a spire's tip, a broken edge): hop over it.
-			_leave_wall(into * 3.0 + Vector3.UP * data.wall_top_hop)
-		else:
-			_leave_wall(body.velocity * 0.5)
-		return
-	# The wall as the probes see it ahead and as the body touches it: a bump met sideways turns
-	# the travel around it instead of stopping it.
-	var seen: Vector3 = wall["normal"]
-	if body.is_on_wall():
-		var touched := body.get_wall_normal()
-		if absf(touched.y) < WALL_MAX_NORMAL_Y and touched.dot(seen) > 0.2:
-			seen = (seen + touched).normalized()
-	if wish_side != 0.0:
-		# A wall in the way of going sideways (an inside corner): turn onto it.
-		var blocking := _find_wall(travel, 0.12)
-		if not blocking.is_empty() and (blocking["flat_normal"] as Vector3).dot(travel) < -0.5:
-			seen = blocking["normal"]
-	var blended := _wall_normal.lerp(seen, 0.4)
-	if blended.length_squared() > 0.01:
-		_wall_normal = blended.normalized()
-	flat_normal = Vector3(_wall_normal.x, 0.0, _wall_normal.z).normalized()
-	into = -flat_normal
-	var right := Vector3.UP.cross(flat_normal) # To the right when facing the wall.
-
-	if data.can_mantle and _wall_wish_up > 0.3:
-		var ledge := _find_ledge(into, wall["distance"], data.mantle_reach)
-		if not ledge.is_empty():
-			_start_mantle(ledge)
-			_tick_mantle(delta)
-			return
-	var fast := _intent.sprint
-	var drain := data.wall_hang_drain
-	if _wall_wish_up != 0.0 or wish_side != 0.0:
-		drain = data.wall_run_drain if fast else data.wall_climb_drain
-	if not _drain(drain * delta):
-		body.announce(&"stamina_refused")
-		_leave_wall(flat_normal)
-		return
-	var speed := (data.wall_run_speed if fast else data.wall_climb_speed) * maxf(_speed_scale(), 0.4)
-	var normal := _wall_normal
-	var up := (Vector3.UP - normal * Vector3.UP.dot(normal)).normalized()
-	var climb := _wall_wish_up * speed if _wall_wish_up > 0.0 else _wall_wish_up * data.wall_descend_speed
-	var target := up * climb + right * absf(wish_side) * signf(wish_side) * speed * data.wall_side_share
-	# Pulled in when the wall curves or steps away, kept against it while moving, and left
-	# alone while hanging (pushing on a leaning or bumpy wall would make the body creep).
-	var gap: float = wall["distance"] - _radius
-	if gap > 0.15:
-		target += into * 3.0
-	elif _wall_wish_up != 0.0 or wish_side != 0.0:
-		target += into * 0.6
-	body.velocity = body.velocity.move_toward(target, data.wall_acceleration * delta)
-
-
-## 1 when "right" on the keys is to the right of someone facing the wall (the view looks at the
-## wall, as it nearly always does), -1 when the view looks back from the wall.
-func _wall_side_sign(into: Vector3) -> float:
-	var view_forward := Basis(Vector3.UP, _intent.view_yaw) * Vector3.FORWARD
-	return -1.0 if view_forward.dot(into) < -0.25 else 1.0
-
-
-## `value` (-1..1) with everything within `deadzone` of zero taken as zero, and the rest
-## stretched to still reach 1.
-static func _past_deadzone(value: float, deadzone: float) -> float:
-	if absf(value) <= deadzone:
-		return 0.0
-	return signf(value) * (absf(value) - deadzone) / (1.0 - deadzone)
-
-
-func _wall_jump() -> void:
-	var flat_normal := Vector3(_wall_normal.x, 0.0, _wall_normal.z).normalized()
-	var right := Vector3.UP.cross(flat_normal)
-	var side := _past_deadzone(_intent.move.limit_length(1.0).x, 0.3) * (_wall_side if _wall_side != 0.0 else _wall_side_sign(-flat_normal))
-	var away := (flat_normal + right * side * 0.7).normalized()
-	_leave_wall(away * data.wall_jump_push + Vector3.UP * data.get_jump_velocity())
-	_jump_buffer_timer = 0.0
-	_coyote_timer = 0.0
-	_jump_rising = true
-	body.jumped.emit()
-	body.announce(&"wall_jump", {"normal": flat_normal})
-
-
-func _leave_wall(velocity: Vector3) -> void:
-	_enter_normal()
-	_wall_cooldown = data.wall_cooldown
-	body.velocity = velocity
 
 #endregion
 

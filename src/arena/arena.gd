@@ -20,7 +20,7 @@ extends Node3D
 ## The arena floor is a square of 2 x HALF_SIZE metres, ringed by cliffs.
 const HALF_SIZE := 30.0
 ## The invisible boundary stands this far from the centre: behind the cliff faces, on top of the
-## cliffs, so they can be run up and stood on, short of their outer edge.
+## cliffs, so they can be stood on, short of their outer edge.
 const BOUNDARY_DISTANCE := 33.5
 ## Height of the invisible boundary walls. Taller than the cliffs so nothing escapes.
 const BOUNDARY_HEIGHT := 18.0

@@ -68,10 +68,7 @@ CharacterIntent ──▶ CharacterMotor ──velocity, move_and_slide──▶
 - **Walls and ledges are found, not marked.** Nothing in the arena says "climbable": the motor
   casts a few rays at the terrain (which changes all the time). A wall is a surface too steep to
   stand on in front of the body; a ledge is where that wall ends within reach, level enough to stand
-  on, with room for the body. On a wall the motor follows the surface: it blends what its probes
-  see ahead with what the body touches, turns onto a wall met sideways (an inside corner), and
-  looks round the end of a wall for its other face (an outside corner). The keys are then read
-  against the wall, not the camera, so the camera is free to look around and aim.
+  on, with room for the body.
 - **Free movement while climbing.** `CharacterBody3D`'s own rules for floors and walls are made
   for walking, and stop the body dead where a wall bends. In `WALL` and `MANTLE` the body is
   switched to its floating motion mode (plain sliding), and back when the move ends; the motor then
@@ -83,15 +80,14 @@ CharacterIntent ──▶ CharacterMotor ──velocity, move_and_slide──▶
   Later, a kind of magic could bring its own set (an air bender that glides for free, an earth
   bender that doesn't).
 - **Telling presentation.** The motor calls `GameCharacter.announce(kind, details)` for what is
-  worth showing (`&"dash"`, `&"air_jump"`, `&"wall_run_started"`, `&"wall_jump"`, `&"mantle"`,
-  `&"glide_started"`, `&"slam_landed"`, `&"hard_landing"`, `&"dodged"`, `&"stamina_refused"`...). It
+  worth showing (`&"dash"`, `&"air_jump"`, `&"mantle"`, `&"glide_started"`, `&"slam_landed"`, `&"hard_landing"`, `&"dodged"`, `&"stamina_refused"`...). It
   goes out twice: as the character's `movement_event` signal (the body's poses, the HUD's stamina
   flash) and on the World's effect channel tagged with who moved (dust, sounds, camera shake).
   `CharacterVisual` and `CameraRig` otherwise just read the motor's state (its mode, whether it
   glides or sprints, how far through a climb it is).
 - **Bending on the move.** Magic is ticked after the motor in every mode, so abilities work in the
-  air, in a dash and on a wall. The body faces where the move takes it (`get_facing_override()`:
-  a dash, a wall, a sprint) and otherwise where it aims.
+  air, in a dash and over a ledge. The body faces where the move takes it (`get_facing_override()`:
+  a dash, a ledge, a sprint) and otherwise where it aims.
 
 ### Room for fighting hand to hand and with weapons
 

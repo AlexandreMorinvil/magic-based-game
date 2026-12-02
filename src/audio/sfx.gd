@@ -16,7 +16,7 @@ extends Node3D
 ##   grains giving way), deeper and louder for heavier rock, with the rattle of the pieces when it
 ##   shatters; earth crumbling for soil (a dull, gritty burst); a crunch where a blow dents a rock
 ##   or craters the ground;
-## - a character's moves: a whoosh for a dash (higher for a jump in the air or off a wall, lower
+## - a character's moves: a whoosh for a dash (higher for a jump in the air, lower
 ##   for the start of a slam), a boom where a slam lands, a thud for a hard landing.
 ## Like Vfx, it only listens to the World's presentation events: removing this node changes
 ## nothing in the game.
@@ -96,7 +96,7 @@ func _on_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
 	match kind:
 		&"dash":
 			_play(_whoosh, at, -7.0, 0.85 if details.get("backstep", false) else 1.0)
-		&"air_jump", &"wall_jump":
+		&"air_jump":
 			_play(_whoosh, at, -11.0, 1.45)
 		&"slam_started":
 			_play(_whoosh, at, -5.0, 0.6)

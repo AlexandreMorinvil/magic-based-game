@@ -3,7 +3,7 @@ class_name CharacterVisual
 extends Node3D
 ## Placeholder body made of primitive shapes, with simple procedural animation: a run cycle
 ## that lengthens into a sprint, leaning into speed and banking into turns, a pose for every
-## move of the motor (dash and step back, running on a wall, climbing over a ledge, gliding,
+## move of the motor (dash and step back, climbing over a ledge, gliding,
 ## the somersault of a jump in the air, the dive and the landing of a slam), jump pose, landing
 ## squash, hit flash and recoil, bent double and crawling under a heavy weight, a fall when
 ## defeated, and flattened when crushed.
@@ -34,11 +34,10 @@ var _materials: Array[StandardMaterial3D] = []
 
 var _walk_phase := 0.0
 ## The pose of the whole body, eased towards what the current move asks for: how far it
-## pitches forward (rad), the height that pitch turns around (m), how far it is moved forward
-## and lowered (m), and how far it banks into a turn (rad).
+## pitches forward (rad), the height that pitch turns around (m), how far it is lowered (m),
+## and how far it banks into a turn (rad).
 var _pitch := 0.0
 var _pivot := 0.0
-var _push := 0.0
 var _drop := 0.0
 var _bank := 0.0
 var _last_flat := Vector3.ZERO
@@ -85,10 +84,6 @@ func _physics_process(delta: float) -> void:
 	if moving:
 		cycle_speed = speed
 		swing = lerpf(0.5, 0.95, run_amount) * clampf(speed / maxf(moves.run_speed, 0.1), 0.0, 1.0)
-	elif mode == CharacterMotor.Mode.WALL:
-		cycle_speed = _character.velocity.length()
-		swing = 0.85 * clampf(cycle_speed / 3.0, 0.0, 1.0)
-		stride_length = 2.2
 	_walk_phase = fmod(_walk_phase + cycle_speed * delta * TAU / stride_length, TAU)
 	var stride := sin(_walk_phase) * swing
 
@@ -99,7 +94,6 @@ func _physics_process(delta: float) -> void:
 	var arm_spread := 0.1
 	var pitch := (0.06 + run_amount * 0.3) if moving else 0.0
 	var pivot := 0.0
-	var push := 0.0
 	var drop := 0.0
 	match mode:
 		CharacterMotor.Mode.DASH:
@@ -117,12 +111,6 @@ func _physics_process(delta: float) -> void:
 				left_arm = -1.15
 				right_arm = -1.15
 				arm_spread = 0.35
-		CharacterMotor.Mode.WALL:
-			# Leaning back off the wall, feet on it, hands reaching up it.
-			pitch = -0.75
-			push = 0.26
-			left_arm = 1.3 - stride
-			right_arm = 1.3 + stride
 		CharacterMotor.Mode.MANTLE:
 			var over := motor.get_mantle_progress()
 			pitch = 0.35
@@ -207,7 +195,6 @@ func _physics_process(delta: float) -> void:
 	var pose_blend := 1.0 - exp(-16.0 * delta)
 	_pitch = lerpf(_pitch, pitch, pose_blend)
 	_pivot = lerpf(_pivot, pivot, pose_blend)
-	_push = lerpf(_push, push, pose_blend)
 	_drop = lerpf(_drop, drop, pose_blend)
 	_bank = lerpf(_bank, bank, 1.0 - exp(-8.0 * delta))
 	_squash_velocity += (-_squash * 320.0 - _squash_velocity * 18.0) * delta
@@ -228,7 +215,7 @@ func _physics_process(delta: float) -> void:
 	_body.rotation = Vector3(lean + _recoil.x - _defeat * 1.45, _character.facing_yaw, _recoil.z + _bank)
 	# Turning around a point above the feet: move the body so that point stays where it is.
 	var offset := Vector3(0.0, turn_height * (1.0 - cos(lean)), -turn_height * sin(lean))
-	offset += Vector3(0.0, absf(sin(_walk_phase)) * 0.06 * swing - _drop, -_push)
+	offset += Vector3(0.0, absf(sin(_walk_phase)) * 0.06 * swing - _drop, 0.0)
 	_body.position = Basis(Vector3.UP, _character.facing_yaw) * offset
 	var squash := clampf(_squash, -0.35, 0.35)
 	# As tall as the body a weight presses down (see GameCharacter), and flatter still once crushed.
@@ -283,7 +270,7 @@ func _on_movement_event(kind: StringName, _details: Dictionary) -> void:
 			_flip = FLIP_TIME
 		&"dash":
 			_squash_velocity += 1.8
-		&"wall_jump", &"mantle":
+		&"mantle":
 			_squash_velocity += 1.2
 
 
@@ -296,7 +283,6 @@ func _on_respawned() -> void:
 	_flat = 0.0
 	_pitch = 0.0
 	_pivot = 0.0
-	_push = 0.0
 	_drop = 0.0
 	_bank = 0.0
 	_flip = 0.0

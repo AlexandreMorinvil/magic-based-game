@@ -2,12 +2,14 @@ class_name Hud
 extends CanvasLayer
 ## Heads-up display and menus, built from code: crosshair (with charge arc), health, stamina
 ## and magic resource bars, abilities with their keys, a context hint, controls panel, debug info,
-## messages, and the pause overlay (click to play, mouse settings).
+## messages, and the pause overlay (click to play, mouse and sprint settings).
 ## Presentation only: it reads the world and the player and reports clicks to Main. Magic is
 ## shown through MagicSystem's generic queries, so other kinds of magic need no HUD changes.
 
 signal resume_requested
 signal settings_changed(sensitivity: float, invert_y: bool)
+## The sprint setting was changed: a PlayerInput.SprintMode.
+signal sprint_mode_changed(mode: int)
 
 const ACCENT := Color(0.96, 0.63, 0.26)
 const TEXT_COLOR := Color(0.95, 0.94, 0.91)
@@ -49,6 +51,9 @@ var _overlay: ColorRect
 var _sensitivity_slider: HSlider
 var _sensitivity_value: Label
 var _invert_check: CheckBox
+## One toggle button per PlayerInput.SprintMode, in its order.
+var _sprint_buttons: Array[Button] = []
+var _controls_scroll: ScrollContainer
 
 
 func _ready() -> void:
@@ -115,6 +120,29 @@ func show_settings(sensitivity: float, invert_y: bool) -> void:
 	_sensitivity_slider.set_value_no_signal(sensitivity)
 	_sensitivity_value.text = "%.2fx" % sensitivity
 	_invert_check.set_pressed_no_signal(invert_y)
+
+
+## Displays the sprint setting in the pause overlay (without emitting sprint_mode_changed).
+func show_sprint_mode(mode: int) -> void:
+	for i in _sprint_buttons.size():
+		_sprint_buttons[i].set_pressed_no_signal(i == mode)
+
+
+## The sprint setting as chosen in the pause overlay.
+func get_sprint_mode() -> int:
+	for i in _sprint_buttons.size():
+		if _sprint_buttons[i].button_pressed:
+			return i
+	return PlayerInput.SprintMode.HOLD
+
+
+## Chooses a sprint setting as a click on its button would (for checks). It is applied even when
+## that button is already chosen.
+func choose_sprint_mode(mode: int) -> void:
+	if _sprint_buttons[mode].button_pressed:
+		sprint_mode_changed.emit(mode)
+	else:
+		_sprint_buttons[mode].button_pressed = true
 
 
 #region Building
@@ -254,9 +282,6 @@ func _build_overlay() -> void:
 	play.add_theme_color_override("font_color", ACCENT)
 	play.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	column.add_child(play)
-
-	column.add_child(HSeparator.new())
-	column.add_child(_make_controls_grid())
 	column.add_child(HSeparator.new())
 
 	var sensitivity_row := HBoxContainer.new()
@@ -285,6 +310,50 @@ func _build_overlay() -> void:
 	_invert_check.focus_mode = Control.FOCUS_NONE
 	_invert_check.toggled.connect(_on_invert_toggled)
 	column.add_child(_invert_check)
+
+	column.add_child(_make_sprint_row())
+	column.add_child(HSeparator.new())
+
+	# The controls list is longer than a small window: it scrolls (with the wheel), and its height
+	# follows the window so the settings above always stay on screen.
+	_controls_scroll = ScrollContainer.new()
+	_controls_scroll.mouse_filter = Control.MOUSE_FILTER_PASS
+	_controls_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_controls_scroll.add_child(_make_controls_grid())
+	column.add_child(_controls_scroll)
+	get_viewport().size_changed.connect(_fit_controls_scroll)
+	_fit_controls_scroll()
+
+
+func _fit_controls_scroll() -> void:
+	var height := get_viewport().get_visible_rect().size.y
+	_controls_scroll.custom_minimum_size.y = clampf(height - 400.0, 160.0, 900.0)
+
+
+## The sprint setting: only by holding the dash key, or also by double-tapping a direction.
+func _make_sprint_row() -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.mouse_filter = Control.MOUSE_FILTER_PASS
+	row.add_theme_constant_override("separation", 12)
+	var label := Label.new()
+	label.text = "Sprint"
+	row.add_child(label)
+	var group := ButtonGroup.new()
+	var dash_key := GameActions.first_key_name(GameActions.DASH)
+	var texts := ["Hold %s only" % dash_key, "Also double-tap a direction (until you stop)"]
+	for mode in texts.size():
+		var button := Button.new()
+		button.text = texts[mode]
+		button.toggle_mode = true
+		button.button_group = group
+		button.focus_mode = Control.FOCUS_NONE
+		button.button_pressed = mode == PlayerInput.SprintMode.DOUBLE_TAP
+		button.toggled.connect(func(on: bool) -> void:
+			if on:
+				sprint_mode_changed.emit(mode))
+		row.add_child(button)
+		_sprint_buttons.append(button)
+	return row
 
 
 ## Bottom centre: the context hint above the list of abilities and their keys.
