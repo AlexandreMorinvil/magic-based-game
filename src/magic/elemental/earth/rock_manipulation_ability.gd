@@ -25,6 +25,9 @@ extends Ability
 ##   pushes it away or pulls it closer. The caster's force is limited, so heavy rocks lag, and
 ##   big ones are held to the side so they don't hide the crosshair. Holding heavy rock drains
 ##   energy; when it runs out, the rock is dropped.
+## - Turn: while `turning` (the player holds the turn key), the mouse turns the held rock around
+##   any axis and the wheel rolls it (CharacterIntent.turn); a quick tap squares it up. Once turned,
+##   it is kept turned that way while held. The same grip turns it, so heavy rock turns slowly.
 ## - Accumulate and release: press the trigger to throw it at the crosshair; hold first to
 ##   charge a faster throw. The launch solves the arc so the rock lands where you aim; after
 ##   that, gravity and collisions are in charge. Heavy rock is hurled more slowly.
@@ -73,6 +76,8 @@ var _rise_axis := Vector3.RIGHT
 var _rise_tilt := 0.0
 var _charging := false
 var _charge_time := 0.0
+## The caster is turning the held rock (for the hint).
+var _turning := false
 var _follow_through := 0.0
 var _follow_through_point := Vector3.ZERO
 ## Trigger still down from a cut or a heavy lift: nothing new starts until it is let go.
@@ -212,7 +217,9 @@ func get_hint() -> String:
 		State.HOLDING:
 			if _charging:
 				return "Release {primary} to throw"
-			var hint := "{primary} throw (hold to charge) · {secondary} drop · {adjust} push / pull"
+			if _turning:
+				return "Move the mouse to turn it · {adjust} roll it · let go of {turn} to look around (tap it to square the rock up)"
+			var hint := "{primary} throw (hold to charge) · {secondary} drop · {adjust} push / pull · hold {turn} turn it"
 			if is_instance_valid(rock) and data.load_at(rock.mass, magic.mastery) > 0.0:
 				hint += " · holding it drains energy"
 			return hint
@@ -288,6 +295,10 @@ func get_held_object() -> PhysicalObject:
 	if (state == State.RISING or state == State.HOLDING) and is_instance_valid(rock):
 		return rock
 	return null
+
+
+func can_turn_held() -> bool:
+	return state == State.HOLDING and is_instance_valid(rock) and rock.holder == caster
 
 
 func get_status_text() -> String:
@@ -615,6 +626,11 @@ func _tick_holding(intent: CharacterIntent, trigger: IntentButton, secondary: In
 		return
 	if intent.adjust != 0:
 		hold_distance = clampf(hold_distance + intent.adjust * data.hold_distance_step, data.min_hold_distance, data.max_hold_distance)
+	_turning = intent.turning
+	if intent.turn != Vector3.ZERO:
+		rock.turn_held(_turn_rotation(intent))
+	if intent.square_up_pressed:
+		rock.square_up_held()
 	if trigger.pressed and not _charging and not _await_release:
 		_charging = true
 		_charge_time = 0.0
@@ -672,6 +688,17 @@ func _hold_point(intent: CharacterIntent) -> Vector3:
 ## `big_hold_mass`, so heavier chunks lag more; growing more slowly than the mass beyond it.
 func _hold_force() -> float:
 	return data.hold_force * pow(maxf(rock.mass / data.big_hold_mass, 1.0), data.big_hold_exponent)
+
+
+## The world-space rotation asked for by `intent.turn`: tipped around the aim's horizontal right
+## axis, turned around the vertical, rolled around the aim.
+func _turn_rotation(intent: CharacterIntent) -> Basis:
+	var aim := intent.aim_direction.normalized()
+	var right := aim.cross(Vector3.UP)
+	if right.length_squared() < 0.0001:
+		right = Basis(Vector3.UP, intent.view_yaw) * Vector3.RIGHT # Aiming straight up or down.
+	right = right.normalized()
+	return Basis(Vector3.UP, intent.turn.y) * Basis(right, intent.turn.x) * Basis(aim, intent.turn.z)
 
 
 ## Small chunks turn slowly as they float; heavy rock stays as it was.
@@ -913,6 +940,7 @@ func _clear_state() -> void:
 	rock = null
 	_charging = false
 	_charge_time = 0.0
+	_turning = false
 	_press_time = 0.0
 	_strain_time = 0.0
 	_primed = {}

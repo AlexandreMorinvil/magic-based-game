@@ -6,7 +6,8 @@ extends SceneTree
 ## the arena reset, the terrain (real holes, matter that adds up, digging down to bedrock,
 ## pulling from walls and cliffs, collapse, rocks settling back), rock extraction (instant, a
 ## burst out of the hole that is slower for heavier chunks, block-shaped chunks by default
-## leaving square-cornered pits, rounded lumps when chosen), manipulation against the training
+## leaving square-cornered pits, rounded lumps when chosen), turning a held rock (mouse, wheel
+## roll, tap to square up, heavy rock slower), manipulation against the training
 ## dummy, and rock sticking out of the ground cut free and lifted whole (found where it meets
 ## the ground, a charge that grows with its weight, the cut raised with the wheel, the limits of
 ## each mastery level, heavy rock draining energy while held), rocks knocking the ground, heavy
@@ -88,7 +89,7 @@ func _run() -> void:
 		_test_reset, _test_terrain, _test_camera_collision,
 		_test_dash, _test_dodge, _test_air_moves, _test_slam, _test_ledges, _test_no_wall_run,
 		_test_stamina,
-		_test_rock_extraction, _test_rock_manipulation, _test_rise_weight, _test_rock_throw_accuracy,
+		_test_rock_extraction, _test_rock_manipulation, _test_turn_held, _test_rise_weight, _test_rock_throw_accuracy,
 		_test_rock_hits_dummy, _test_grab_drop_energy, _test_bending_on_the_move,
 		_test_digging, _test_chunk_shapes, _test_pit_shape, _test_walls_and_cliffs, _test_collapse,
 		_test_outcrops_found, _test_sever_column, _test_sever_cancel_and_tap, _test_sever_raised_cut,
@@ -738,6 +739,121 @@ func _test_rock_manipulation() -> void:
 	await _shot("12_holding_big_rock.png")
 	await _tap(&"ability_secondary")
 	await _frames(20)
+
+
+## Holding the turn key, the mouse turns the held rock instead of the view (sideways: around the
+## vertical; up and down: tipped around the aim's right axis), the wheel rolls it around the aim
+## instead of pushing it away; let go, the view follows the mouse again and the rock stays turned
+## while carried; a tap squares it up; a heavy rock turns more slowly than a light one.
+func _test_turn_held() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	await _pull_rock(home + Vector3(0.0, 0.0, -5.0), rock_ability.data.chunk_size)
+	var rock := rock_ability.rock
+	_check("a rock is held to turn", rock != null and rock_ability.state == RockManipulationAbility.State.HOLDING)
+	if rock == null:
+		return
+	var input := player.controller as PlayerInput
+	_send_action(&"turn_held", true)
+	await process_frame
+	await process_frame
+	await _frames(2)
+	_check("holding the turn key with a rock held, the view stops following the mouse", rig.look_paused and magic.can_turn_held() and String(magic.get_hint()).begins_with("Move the mouse"), "paused %s, hint '%s'" % [rig.look_paused, magic.get_hint()])
+	var per_pixel := rig.get_mouse_sensitivity() * input.turn_sensitivity
+	var aim := rig.get_aim_direction()
+	var right := aim.cross(Vector3.UP).normalized()
+	# Sideways: turned around the vertical, the view stays put.
+	var yaw_before := rig.yaw
+	var before := rock.global_basis
+	await _send_mouse(Vector2(200.0, 0.0))
+	await _frames(40)
+	var turn := _rotation_between(before, rock.global_basis)
+	_check("moving the mouse sideways turns the rock around the vertical, not the view", is_equal_approx(rig.yaw, yaw_before) and absf(turn["angle"] - 200.0 * per_pixel) < 0.1 and absf((turn["axis"] as Vector3).dot(Vector3.UP)) > 0.95, "yaw %.3f -> %.3f, turned %.2f rad (expected %.2f) around %s" % [yaw_before, rig.yaw, turn["angle"], 200.0 * per_pixel, turn["axis"]])
+	# Up and down: tipped around the aim's right axis.
+	before = rock.global_basis
+	await _send_mouse(Vector2(0.0, 150.0))
+	await _frames(40)
+	turn = _rotation_between(before, rock.global_basis)
+	_check("moving the mouse up or down tips the rock towards or away from you", absf(turn["angle"] - 150.0 * per_pixel) < 0.1 and absf((turn["axis"] as Vector3).dot(right)) > 0.95, "turned %.2f rad around %s (right %s)" % [turn["angle"], turn["axis"], right])
+	# The wheel rolls it around the aim.
+	before = rock.global_basis
+	var distance := rock_ability.hold_distance
+	await _wheel(&"manipulate_push", 2)
+	await _frames(40)
+	turn = _rotation_between(before, rock.global_basis)
+	_check("while turning, the wheel rolls the rock instead of pushing it away", is_equal_approx(rock_ability.hold_distance, distance) and absf(turn["angle"] - 2.0 * PlayerInput.ROLL_STEP) < 0.1 and absf((turn["axis"] as Vector3).dot(aim)) > 0.9, "distance %.2f -> %.2f, rolled %.2f rad around %s (aim %s)" % [distance, rock_ability.hold_distance, turn["angle"], turn["axis"], aim])
+	_send_action(&"turn_held", false)
+	await process_frame
+	await _frames(2)
+	_check("let go, the view follows the mouse again", not rig.look_paused)
+	# Carried around, it keeps the orientation it was given.
+	var kept := rock.global_basis
+	await _aim_at(home + Vector3(4.0, 1.0, -6.0))
+	await _frames(40)
+	var drift: float = _rotation_between(kept, rock.global_basis)["angle"]
+	_check("it stays turned while carried around", drift < 0.06, "drifted %.3f rad" % drift)
+	# A tap squares it up.
+	await _tap(&"turn_held")
+	await _frames(40)
+	var squared := true
+	for column in 3:
+		var axis := rock.global_basis[column].normalized()
+		squared = squared and maxf(absf(axis.x), maxf(absf(axis.y), absf(axis.z))) > 0.995
+	_check("a tap of the turn key squares it up", squared, str(rock.global_basis))
+	await _tap(&"ability_secondary")
+	_check("dropped, it no longer holds an orientation", not rock.is_orientation_held())
+	# Heavy rock turns more slowly: the same grip turns it.
+	var data := rock_ability.data
+	var seconds: Array[float] = []
+	var masses: Array[float] = [50.0, 1500.0]
+	for i in masses.size():
+		var held := Rock.new()
+		held.build(Vector3(0.6, 0.6, 0.6) if i == 0 else Vector3(1.4, 0.7, 1.4), 4 + i, masses[i])
+		main.world.spawn(held, held.kind)
+		var spot := home + Vector3(-4.0 + 8.0 * i, 3.0, -9.0)
+		held.global_position = spot
+		held.reset_physics_interpolation()
+		held.grab(player)
+		var force := data.hold_force * pow(maxf(masses[i] / data.big_hold_mass, 1.0), data.big_hold_exponent)
+		held.set_hold_target(spot, Vector3.ZERO, force, Vector3.ZERO)
+		await _frames(10)
+		held.turn_held(Basis(Vector3.UP, 1.2))
+		var frames := 0
+		while frames < 300 and Quaternion(held.global_basis.orthonormalized()).angle_to(Quaternion(held.get_held_orientation())) > 0.05:
+			await physics_frame
+			frames += 1
+		seconds.append(frames / float(Engine.physics_ticks_per_second))
+		held.release(Vector3.ZERO, 0.0)
+		held.queue_free()
+	_check("a light rock turns briskly, a heavy one more slowly", seconds[0] < 0.5 and seconds[1] > seconds[0] * 1.4 and seconds[1] < 2.0, "%.2f s for 50 kg, %.2f s for 1.5 t" % [seconds[0], seconds[1]])
+
+
+## The rotation (angle in radians, world axis) that takes orientation `from` to `to`.
+func _rotation_between(from: Basis, to: Basis) -> Dictionary:
+	var q := Quaternion(to.orthonormalized()) * Quaternion(from.orthonormalized()).inverse()
+	if q.w < 0.0:
+		q = -q
+	var axis := Vector3(q.x, q.y, q.z)
+	return {"angle": q.get_angle(), "axis": axis.normalized() if axis.length_squared() > 1e-12 else Vector3.ZERO}
+
+
+## Sends a real press or release of an action.
+func _send_action(action: StringName, pressed: bool) -> void:
+	var event := InputEventAction.new()
+	event.action = action
+	event.pressed = pressed
+	Input.parse_input_event(event)
+
+
+## Sends a real mouse movement (pixels) and waits until the game has read it.
+func _send_mouse(pixels: Vector2) -> void:
+	var motion := InputEventMouseMotion.new()
+	motion.relative = pixels
+	motion.screen_relative = pixels
+	Input.parse_input_event(motion)
+	await process_frame # Input events are delivered on rendered frames.
+	await process_frame
+	await _frames(1)
 
 
 ## Light chunks snap out of their hole, heavier ones heave out with a little more inertia, and

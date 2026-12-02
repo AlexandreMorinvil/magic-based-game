@@ -137,6 +137,14 @@ func get_held_object() -> PhysicalObject:
 	return null
 
 
+## True if an ability holds something the caster can turn.
+func can_turn_held() -> bool:
+	for ability in abilities:
+		if ability.can_turn_held():
+			return true
+	return false
+
+
 ## One line for the HUD: the mastery level and what the abilities can do at it.
 func get_status_text() -> String:
 	var parts := PackedStringArray(["%s mastery %d" % [get_display_name(), mastery]])

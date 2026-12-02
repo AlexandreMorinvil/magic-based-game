@@ -23,6 +23,8 @@ const ABILITY_SECONDARY := &"ability_secondary"
 const MANIPULATE_PUSH := &"manipulate_push"
 const MANIPULATE_PULL := &"manipulate_pull"
 const SWITCH_ELEMENT := &"switch_element"
+## Held: the mouse turns the held object instead of the view, and the wheel rolls it.
+const TURN_HELD := &"turn_held"
 
 ## Which Input Map action drives each logical intent button (see CharacterIntent).
 ## Magic systems only know the logical names; this is the only place they meet real keys.
@@ -51,6 +53,7 @@ const CONTROL_ROWS := [
 	["Rock: grab a loose rock you aim at (hold for heavy ones)", [ABILITY_PRIMARY]],
 	["Rock: drop it", [ABILITY_SECONDARY]],
 	["Rock: push away / pull closer (while holding)", [MANIPULATE_PUSH, MANIPULATE_PULL]],
+	["Rock: hold and move the mouse to turn it, wheel to roll it · tap to square it up", [TURN_HELD]],
 	["Water: click on water (or standing in it) to draw it out", [ABILITY_PRIMARY]],
 	["Water: how much to draw (while aiming at water)", [MANIPULATE_PUSH, MANIPULATE_PULL]],
 	["Water: click on water in the air to take hold of it", [ABILITY_PRIMARY]],
@@ -66,13 +69,15 @@ const CONTROL_ROWS := [
 
 
 ## Replaces {primary}, {secondary}... in a hint written by game logic with the keys currently
-## bound to those logical buttons, {adjust} with the push/pull keys and {switch} with the element
-## switch key.
+## bound to those logical buttons, {adjust} with the push/pull keys, {switch} with the element
+## switch key and {turn} with the key that turns a held object.
 static func fill_key_names(text: String) -> String:
 	for button_name: StringName in INTENT_BUTTON_ACTIONS:
 		text = text.replace("{%s}" % button_name, first_key_name(INTENT_BUTTON_ACTIONS[button_name]))
 	if text.contains("{switch}"):
 		text = text.replace("{switch}", first_key_name(SWITCH_ELEMENT))
+	if text.contains("{turn}"):
+		text = text.replace("{turn}", first_key_name(TURN_HELD))
 	var push := first_key_name(MANIPULATE_PUSH)
 	var pull := first_key_name(MANIPULATE_PULL)
 	var adjust := "Wheel" if push.begins_with("Wheel") and pull.begins_with("Wheel") else push + "/" + pull

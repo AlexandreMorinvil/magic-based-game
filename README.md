@@ -78,6 +78,7 @@ use physical key positions, so they stay in the same place on AZERTY and other l
 | **Rock: grab a loose rock** (aim at it and click, even mid-air; hold for a heavy one) | Left mouse |
 | **Rock: drop it** | Right mouse |
 | **Rock: push it away / pull it closer** (while holding it) | Mouse wheel |
+| **Rock: turn it** around any axis (hold, then move the mouse; the view stays still) · **roll it** with the wheel · tap to **square it up** | X (hold) |
 | **Water: draw water out** of a pond, the cistern, a puddle (aim at it and click; standing in water, it comes from around you) | Left mouse |
 | **Water: how much to draw** (while aiming at water) | Mouse wheel |
 | **Water: take hold of water in the air** (aim at it and click) | Left mouse |
@@ -151,6 +152,10 @@ F3 shows the current move, the speed and the stamina.
    a little after it clears the pit). The chunk is the floor itself: its top still carries the painted
    grid.
 2. **Move it.** Look around: the rock follows your aim. The mouse wheel pushes it away or pulls it closer.
+   **Turn it:** hold X and the mouse turns the rock instead of the view (sideways: around the vertical; up and
+   down: tipped towards or away from you) and the wheel rolls it; let go of X to look around again. It stays
+   turned the way you left it while you carry it. A quick tap of X squares it up (the nearest quarter turn of
+   how it lay in the ground). The same grip turns it as moves it, so a heavy rock turns slowly.
    You can run, sprint, dash, jump, glide and climb while holding it. It is a physical object: it bumps into walls and the dummy
    (swing it into the dummy for a light hit).
 3. **Throw it.** Click to throw it where the crosshair points; it flies in an arc and then gravity and
@@ -406,7 +411,8 @@ regained), bending on the move (tear and throw in one motion, a chunk torn out i
 a sprint), mouse look,
 damage, respawn, reset, terrain features, camera collision, the rock ability against the dummy (instant
 extraction, the burst out of the hole and how heavier chunks rise more slowly, chunk sizes with the wheel,
-pushing and pulling with the wheel, throw accuracy, knockback versus mass and speed, grabbing, dropping,
+pushing and pulling with the wheel, turning a held rock (mouse, wheel roll, tap to square up, heavy rock turning
+slower), throw accuracy, knockback versus mass and speed, grabbing, dropping,
 energy, object limits, the dummy's respawn) and the terrain itself: a real hole whose volume and mass match the chunk,
 digging deeper into stone, bedrock, block-shaped chunks by default and rounded lumps when chosen, pits that keep
 the block's square corners, chunks from a column and a cliff face, a column collapsing, a rock settling back into

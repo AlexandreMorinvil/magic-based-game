@@ -3,8 +3,9 @@ extends RigidBody3D
 ## A dynamic object that magic can create, move and throw: rocks (including matter broken off
 ## the terrain) now; ice and more later. It is shared by every magic system:
 ## - Manipulation: a holder gives it a target point and the object pushes itself towards it
-##   with a limited force, so heavier objects respond more slowly. Anyone can grab a free
-##   object, which is also how a thrown object can be caught.
+##   with a limited force, so heavier objects respond more slowly. The holder can also turn it
+##   (turn_held()): the same grip turns it, so heavier objects turn more slowly too. Anyone can
+##   grab a free object, which is also how a thrown object can be caught.
 ## - Impacts: when it strikes something that can take a Hit (characters now, structures later),
 ##   it deals damage and knockback computed from its momentum (mass x closing speed). What it
 ##   does when it hits anything else is up to the kind of object (a rock knocks, see Rock).
@@ -21,6 +22,17 @@ signal impacted(target: Node, hit: Hit)
 const HOLD_STIFFNESS := 7.0
 const HOLD_MAX_SPEED := 16.0
 const HOLD_RESPONSE := 10.0
+## Turning a held object to the orientation its holder gives it: how strongly it closes the gap
+## (1/s), the fastest it turns (rad/s) and how quickly its spin reacts (1/s). The grip that turns
+## it comes from the same force as the hold: TURN_GRIP x (the hold's acceleration / its radius)
+## is the most its spin can change (rad/s²), so a heavy rock turns slowly, as it moves slowly.
+const TURN_STIFFNESS := 10.0
+const TURN_MAX_SPEED := 9.0
+const TURN_RESPONSE := 20.0
+const TURN_GRIP := 2.5
+## Furthest the orientation it is given may run ahead of the one it has (rad): a heavy rock lags
+## behind the mouse, and turning the mouse on doesn't wind up turns it would keep making after.
+const TURN_MAX_LEAD := 1.6
 ## Seconds before this object can hurt the same target again.
 const HIT_COOLDOWN := 0.5
 const DISSOLVE_TIME := 0.8
@@ -75,6 +87,10 @@ var _hold_force := 0.0
 ## The force (N) the hold drove it with in the last step (zero while free).
 var _hold_push := Vector3.ZERO
 var _hold_spin := Vector3.ZERO
+## Once its holder has turned it: the orientation the hold keeps it in (world space), instead of
+## letting it settle into `_hold_spin`.
+var _hold_orientation := Basis.IDENTITY
+var _orientation_held := false
 var _velocity_history := PackedVector3Array([Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO])
 var _history_index := 0
 var _hit_cooldowns: Dictionary[int, float] = {}
@@ -132,7 +148,27 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	var acceleration := ((desired - state.linear_velocity) * HOLD_RESPONSE).limit_length(max_acceleration)
 	state.linear_velocity += acceleration * state.step
 	_hold_push = acceleration * mass
-	state.angular_velocity = state.angular_velocity.lerp(_hold_spin, 1.0 - exp(-3.0 * state.step))
+	if _orientation_held:
+		_turn_to_orientation(state, max_acceleration)
+	else:
+		state.angular_velocity = state.angular_velocity.lerp(_hold_spin, 1.0 - exp(-3.0 * state.step))
+
+
+## Spins it towards `_hold_orientation`, no faster than the grip allows and slowing down in time
+## to stop there.
+func _turn_to_orientation(state: PhysicsDirectBodyState3D, max_acceleration: float) -> void:
+	var error := Quaternion(_hold_orientation) * Quaternion(state.transform.basis.orthonormalized()).inverse()
+	if error.w < 0.0:
+		error = -error # The short way round.
+	var max_spin_change := TURN_GRIP * max_acceleration / maxf(get_radius(), 0.25)
+	var desired := Vector3.ZERO
+	var axis := Vector3(error.x, error.y, error.z)
+	if axis.length_squared() > 1e-10:
+		var angle := error.get_angle()
+		var speed := minf(minf(angle * TURN_STIFFNESS, 0.9 * sqrt(2.0 * max_spin_change * angle)), TURN_MAX_SPEED)
+		desired = axis.normalized() * speed
+	var change := ((desired - state.angular_velocity) * TURN_RESPONSE).limit_length(max_spin_change)
+	state.angular_velocity += change * state.step
 
 
 func _physics_process(delta: float) -> void:
@@ -172,6 +208,7 @@ func grab(character: GameCharacter) -> void:
 	sleeping = false
 	_hold_target = global_position
 	_hold_velocity = Vector3.ZERO
+	_orientation_held = false
 	_ignore(character, INF)
 
 
@@ -182,6 +219,59 @@ func set_hold_target(target: Vector3, target_velocity: Vector3, max_force: float
 	_hold_velocity = target_velocity
 	_hold_force = max_force
 	_hold_spin = spin
+
+
+## While held: turns the orientation the hold keeps it in by `rotation` (world space). The first
+## turn starts from the orientation it has; from then on the hold keeps it turned that way (until
+## it is let go) and no longer lets it spin. The orientation never runs more than TURN_MAX_LEAD
+## ahead of the one it has.
+func turn_held(rotation: Basis) -> void:
+	var current := global_basis.orthonormalized()
+	if not _orientation_held:
+		_hold_orientation = current
+		_orientation_held = true
+	_hold_orientation = (rotation * _hold_orientation).orthonormalized()
+	var have := Quaternion(current)
+	var want := Quaternion(_hold_orientation)
+	var lead := have.angle_to(want)
+	if lead > TURN_MAX_LEAD:
+		_hold_orientation = Basis(have.slerp(want, TURN_MAX_LEAD / lead))
+	sleeping = false
+
+
+## While held: squares it up, to the nearest orientation at right angles to the one it had when it
+## was made (for a chunk of terrain: as it lay in the ground, or turned by quarter turns).
+func square_up_held() -> void:
+	var from := _hold_orientation if _orientation_held else global_basis.orthonormalized()
+	var x := _nearest_axis(from.x, Vector3.ZERO)
+	var y := _nearest_axis(from.y, x)
+	_hold_orientation = Basis(x, y, x.cross(y))
+	_orientation_held = true
+	sleeping = false
+
+
+## True once its holder has turned it: the hold keeps the orientation it was given.
+func is_orientation_held() -> bool:
+	return _orientation_held
+
+
+## The orientation the hold turns it to (only meaningful while is_orientation_held()).
+func get_held_orientation() -> Basis:
+	return _hold_orientation
+
+
+## The world axis (signed) closest to `direction`, leaving out the one along `taken`.
+static func _nearest_axis(direction: Vector3, taken: Vector3) -> Vector3:
+	var best := Vector3.ZERO
+	var best_dot := -1.0
+	for axis: Vector3 in [Vector3.RIGHT, Vector3.UP, Vector3.BACK]:
+		if absf(axis.dot(taken)) > 0.5:
+			continue
+		var along := direction.dot(axis)
+		if absf(along) > best_dot:
+			best_dot = absf(along)
+			best = axis if along >= 0.0 else -axis
+	return best
 
 
 ## Gives it a blow (kg·m/s) meant to move it, such as a slam's shockwave. Unlike a character
@@ -197,6 +287,7 @@ func shove(impulse: Vector3) -> void:
 func release(launch_velocity: Vector3, ignore_holder_for: float) -> void:
 	var former := holder
 	holder = null
+	_orientation_held = false
 	gravity_scale = free_gravity_scale
 	linear_velocity = launch_velocity
 	sleeping = false

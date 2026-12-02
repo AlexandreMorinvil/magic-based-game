@@ -79,6 +79,12 @@ func get_held_object() -> PhysicalObject:
 	return null
 
 
+## True while it holds something the caster can turn (CharacterIntent.turn): the player's mouse
+## then turns that instead of the view while the turn button is held.
+func can_turn_held() -> bool:
+	return false
+
+
 ## A short line about what the ability can do at the caster's level, for the HUD (e.g. "lifts
 ## up to 2.5 t"), or "".
 func get_status_text() -> String:

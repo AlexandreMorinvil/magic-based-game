@@ -25,7 +25,9 @@ craters in the ground, columns snapping). The long-term design is in
 
 - **Input → intent.** A `CharacterController` fills a `CharacterIntent` each physics tick: move
   direction, dash (pressed) and sprint (held), jump, slam, the aim ray, and logical magic buttons
-  (`primary`, `secondary`) plus an `adjust` axis (the mouse wheel). `PlayerInput` is the only code that reads the keyboard and
+  (`primary`, `secondary`) plus an `adjust` axis (the mouse wheel), and `turning`/`turn` (holding the turn
+  key, the mouse and wheel turn the held object instead of the view: `Ability.can_turn_held()` says when
+  there is one, and `PhysicalObject.turn_held()` keeps it in the orientation it is given). `PlayerInput` is the only code that reads the keyboard and
   mouse, and `GameActions.INTENT_BUTTON_ACTIONS` is the one place where logical buttons meet real
   Input Map actions. The training dummy, future AI or a network peer are just other controllers.
 - **Game logic** never reads input devices or depends on visuals. `GameCharacter` has its

@@ -41,6 +41,15 @@ var face_aim := false
 var buttons: Dictionary[StringName, IntentButton] = {}
 ## Fine adjustment steps this tick (mouse wheel): positive = push away, negative = pull closer.
 var adjust := 0
+## Held: the caster is turning what it holds (the wheel rolls it rather than pushing it).
+var turning := false
+## How far to turn what it holds this tick (radians), around axes of the aim: x tips it around
+## the aim's horizontal right axis (positive: the side facing the caster goes down), y turns it
+## around the vertical (positive: that side goes right), z rolls it around the aim (positive:
+## clockwise as the caster sees it).
+var turn := Vector3.ZERO
+## True only on the tick a quick tap of the turn button asks to square what it holds up.
+var square_up_pressed := false
 
 
 func _init() -> void:
@@ -65,5 +74,8 @@ func clear() -> void:
 	switch_element_pressed = false
 	face_aim = false
 	adjust = 0
+	turning = false
+	turn = Vector3.ZERO
+	square_up_pressed = false
 	for state in buttons.values():
 		(state as IntentButton).clear()

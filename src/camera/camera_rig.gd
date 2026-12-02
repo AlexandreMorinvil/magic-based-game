@@ -53,6 +53,9 @@ const MAX_MOUSE_DELTA := 400.0
 
 ## Mouse look only works while the game is being played. Set by Main.
 var look_enabled := false
+## While true the mouse doesn't move the view: the player is turning what they hold with it.
+## Set by PlayerInput.
+var look_paused := false
 var yaw := 0.0
 var pitch := deg_to_rad(-15.0)
 var camera: Camera3D
@@ -89,7 +92,7 @@ func _ready() -> void:
 
 
 func _input(event: InputEvent) -> void:
-	if not look_enabled:
+	if not look_enabled or look_paused:
 		return
 	var motion := event as InputEventMouseMotion
 	if motion == null:
@@ -97,7 +100,7 @@ func _input(event: InputEvent) -> void:
 	var mouse_delta := motion.screen_relative
 	if absf(mouse_delta.x) > MAX_MOUSE_DELTA or absf(mouse_delta.y) > MAX_MOUSE_DELTA:
 		return
-	var sensitivity := base_mouse_sensitivity * sensitivity_scale
+	var sensitivity := get_mouse_sensitivity()
 	var vertical_sign := -1.0 if invert_y else 1.0
 	yaw = wrapf(yaw - mouse_delta.x * sensitivity, -PI, PI)
 	pitch = clampf(pitch - mouse_delta.y * sensitivity * vertical_sign, deg_to_rad(min_pitch_degrees), deg_to_rad(max_pitch_degrees))
@@ -148,6 +151,11 @@ func _process(delta: float) -> void:
 	var wanted_fov := _target_fov()
 	# Widens fast (the kick of a dash) and settles back more slowly.
 	camera.fov = lerpf(camera.fov, wanted_fov, 1.0 - exp(-(14.0 if wanted_fov > camera.fov else 5.0) * delta))
+
+
+## Radians of view rotation per pixel of mouse movement, with the player's sensitivity setting.
+func get_mouse_sensitivity() -> float:
+	return base_mouse_sensitivity * sensitivity_scale
 
 
 ## Start of the aim ray (the camera position).

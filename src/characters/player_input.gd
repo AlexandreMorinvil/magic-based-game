@@ -9,6 +9,13 @@ extends CharacterController
 enum SprintMode { HOLD, DOUBLE_TAP }
 
 const MOVE_ACTIONS: Array[StringName] = [GameActions.MOVE_FORWARD, GameActions.MOVE_BACK, GameActions.MOVE_LEFT, GameActions.MOVE_RIGHT]
+## How far one wheel notch rolls a held object (radians: 15°).
+const ROLL_STEP := PI / 12.0
+## A press of the turn button let go within this time (s), without the mouse or wheel turning
+## anything, is a tap: it squares the held object up.
+const TURN_TAP_TIME := 0.3
+## Mouse movement (pixels) during a press of the turn button after which it is no longer a tap.
+const TURN_TAP_SLOP := 6.0
 
 ## Max length of the aim ray (m).
 @export var aim_distance := 150.0
@@ -17,6 +24,9 @@ const MOVE_ACTIONS: Array[StringName] = [GameActions.MOVE_FORWARD, GameActions.M
 ## DOUBLE_TAP: how long every movement key can be up before the sprint ends (s), so a quick
 ## change of keys (W to D) keeps it going.
 @export var sprint_stop_grace := 0.15
+## Holding the turn button, the mouse turns a held object this many times faster than the same
+## movement turns the view (the look sensitivity setting applies to both).
+@export var turn_sensitivity := 1.5
 
 ## Provides the movement frame (camera yaw) and the aim ray. Set by Main.
 var camera_rig: CameraRig
@@ -30,14 +40,53 @@ var _sprint_latched := false
 var _still_time := 0.0
 var _last_tap_action := &""
 var _since_last_tap := INF
+## The turn button is held while the character holds something it can turn: the mouse and wheel
+## turn that instead of the view and the hold distance. What they asked for since the last tick
+## (mouse pixels, wheel notches).
+var _turning := false
+var _turn_pixels := Vector2.ZERO
+var _roll_steps := 0
+## When the turn button went down (ms), and whether anything was turned since: if not, letting
+## it go quickly is a tap, which squares the held object up on the next tick.
+var _turn_down_at := -1
+var _turn_moved := 0.0
+var _square_up := false
+var _character: GameCharacter
+
+
+func _input(event: InputEvent) -> void:
+	# Handled here, before the camera sees the mouse (see CameraRig.look_paused).
+	if event.is_action_pressed(GameActions.TURN_HELD):
+		_turn_down_at = Time.get_ticks_msec()
+		_turn_moved = 0.0
+		_set_turning(_can_turn())
+	elif event.is_action_released(GameActions.TURN_HELD):
+		if _turning and _turn_down_at >= 0 and _turn_moved < TURN_TAP_SLOP and Time.get_ticks_msec() - _turn_down_at <= TURN_TAP_TIME * 1000.0:
+			_square_up = true
+		_turn_down_at = -1
+		_set_turning(false)
+	elif _turning:
+		var motion := event as InputEventMouseMotion
+		if motion != null and absf(motion.screen_relative.x) <= CameraRig.MAX_MOUSE_DELTA and absf(motion.screen_relative.y) <= CameraRig.MAX_MOUSE_DELTA:
+			_turn_pixels += motion.screen_relative
+			_turn_moved += motion.screen_relative.length()
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	# Wheel notches arrive as separate events between ticks: count them all.
+	# Wheel notches arrive as separate events between ticks: count them all. While turning, the
+	# wheel rolls the held object instead.
 	if event.is_action_pressed(GameActions.MANIPULATE_PUSH):
-		_adjust_steps += 1
+		if _turning:
+			_roll_steps += 1
+			_turn_moved += TURN_TAP_SLOP
+		else:
+			_adjust_steps += 1
 	elif event.is_action_pressed(GameActions.MANIPULATE_PULL):
-		_adjust_steps -= 1
+		if _turning:
+			_roll_steps -= 1
+			_turn_moved += TURN_TAP_SLOP
+		else:
+			_adjust_steps -= 1
 
 
 func update_intent(intent: CharacterIntent, character: GameCharacter, delta: float) -> void:
@@ -55,6 +104,8 @@ func update_intent(intent: CharacterIntent, character: GameCharacter, delta: flo
 			state.set_state(Input.is_action_pressed(action), Input.is_action_just_pressed(action), Input.is_action_just_released(action))
 	intent.adjust = _adjust_steps
 	_adjust_steps = 0
+	_character = character
+	_update_turn(intent)
 	if camera_rig != null:
 		intent.view_yaw = camera_rig.yaw
 		_update_aim(intent, character)
@@ -62,6 +113,36 @@ func update_intent(intent: CharacterIntent, character: GameCharacter, delta: flo
 
 func is_sprint_latched() -> bool:
 	return _sprint_latched
+
+
+## Turning stops when there is nothing left to turn (thrown, dropped) or the button was let go
+## unseen (while paused), and starts if something is taken with the button already held. Passes
+## what the mouse and wheel asked for since the last tick on to the intent.
+func _update_turn(intent: CharacterIntent) -> void:
+	var held := Input.is_action_pressed(GameActions.TURN_HELD)
+	if _turning != (held and _can_turn()):
+		_set_turning(not _turning)
+	intent.turning = _turning
+	if _turn_pixels != Vector2.ZERO or _roll_steps != 0: # Gathered only while turning.
+		var sensitivity := turn_sensitivity * (camera_rig.get_mouse_sensitivity() if camera_rig != null else 0.0025)
+		intent.turn = Vector3(_turn_pixels.y * sensitivity, _turn_pixels.x * sensitivity, _roll_steps * ROLL_STEP)
+	intent.square_up_pressed = _square_up
+	_turn_pixels = Vector2.ZERO
+	_roll_steps = 0
+	_square_up = false
+
+
+func _can_turn() -> bool:
+	return _character != null and _character.magic != null and _character.magic.can_turn_held()
+
+
+func _set_turning(turning: bool) -> void:
+	if turning and not _turning:
+		_turn_pixels = Vector2.ZERO
+		_roll_steps = 0
+	_turning = turning
+	if camera_rig != null:
+		camera_rig.look_paused = turning
 
 
 ## DOUBLE_TAP: the same direction key pressed twice within `double_tap_window` starts a sprint;
