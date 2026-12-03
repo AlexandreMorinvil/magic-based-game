@@ -12,13 +12,16 @@ extends Node3D
 ## and moves between cells, never more than a cell holds. For DRIVE_TIME it is driven (the bender
 ## pushes it): its water is brought to SPEED, faster behind its crest and slower ahead of it
 ## (GATHER), so it heaps up into a running wave, and kept from spreading sideways. Then it runs on
-## freely, slows, spreads and, after FREE_TIME, lies down into the water on the terrain.
+## freely, slows, spreads and, after FREE_TIME, lies down into the water on the terrain (a few
+## blocks of cells a step, the shallowest first).
 ## The ground it runs over is the top of what lies on the terrain (WaterField.top_at(): the water's
 ## surface, or the ground): over the pond it runs on the pond; ground higher than its water stops it
 ## (it heaps against it and sprays up).
 ##
-## Drawn as a mesh of its columns' tops (liquid_mesh.gdshader with depth from the vertices): leaning
-## forward where its front is steep, white there, thrown off as drops (WaterDrops) at its crest.
+## Drawn as a grid mesh with a vertex per cell (liquid_mesh.gdshader, height_field on): after each
+## physics step its cells are uploaded as float textures (depth, ground, velocity), and the shader
+## lifts each vertex to its cell's surface, leaning it forward where its front is steep, white there.
+## Drops (WaterDrops) are thrown off at its crest.
 ##
 ## Not in the prototype: hitting characters and rocks, breaking over (a height field can't fold:
 ## the lean only suggests it).
@@ -41,8 +44,16 @@ const DRIVE_TIME := 2.6
 const DRIVE_RATE := 2.5
 const GATHER := 2.5
 const SIDE_HOLD := 0.6
-## Free for this long (s), it lies down into the water on the terrain.
+## Free for this long (s), it lies down into the water on the terrain: standing still, it gives
+## LIE_DOWN_BLOCKS blocks of 3 × 3 cells a step to it, the shallowest first (all at once, the
+## water on the terrain took 20 to 30 ms to take them; 12 a step cost about 0.7 ms, and a 59 m³
+## flood lies down in a quarter of a second).
 const FREE_TIME := 3.0
+const LIE_DOWN_BLOCKS := 12
+## The ground is read only round its water: this many cells beyond its wet cells (the drawing of a
+## cell looks up to 5 cells away). Reading it all at once, a flood's 44 × 44 cells, took 3 to 50 ms
+## (the water on the terrain reads its own ground from the terrain the first time it is asked).
+const GROUND_REACH := 5
 ## Drag of the ground on the water: speed lost per second, FRICTION × speed² / depth.
 const FRICTION := 0.015
 ## The window moves on when water is this many cells from its front.
@@ -64,6 +75,10 @@ const WALL := 999.0
 ## Time (ms) its last physics step took, and its last redraw.
 var last_step_ms := 0.0
 var last_draw_ms := 0.0
+
+## The grid meshes waves are drawn with, one per window size (length, width): a vertex per cell, at
+## (i, 0, j) in cells.
+static var _grids: Dictionary[Vector2i, ArrayMesh] = {}
 
 ## Where the centre of cell (0, 0) is (y unused), the way it runs, and across (both level).
 var _origin := Vector3.ZERO
@@ -95,27 +110,48 @@ var _wall_speeds := PackedFloat32Array()
 ## Water leaving it this step for the water on the terrain.
 var _out_points := PackedVector3Array()
 var _out_volumes := PackedFloat32Array()
-## The wet cells (corners, inclusive; empty when hi < lo).
+## The wet cells (corners, inclusive; empty when hi < lo; it may hold a few dry ones too), and the
+## deepest water in them (m).
 var _wet_lo := Vector2i.ZERO
 var _wet_hi := Vector2i(-1, -1)
+var _deepest := 0.0
+## The wet cells and those next to them, as the last step found them (see step()).
+var _near_lo := Vector2i.ZERO
+var _near_hi := Vector2i(-1, -1)
+## The lowest and highest ground (m) it has sampled (walls aside), for its drawing's bounds.
+var _floor_low := INF
+var _floor_high := -INF
+## The cells whose ground has been read (corners, inclusive; none when hi < lo). The others' are
+## WALL until read.
+var _read_lo := Vector2i.ZERO
+var _read_hi := Vector2i(-1, -1)
+## Lying down: the blocks (of 3 × 3 cells, by index: row of blocks × blocks per row + block) still
+## to give to the water on the terrain, the next first.
+var _lying := false
+var _blocks := PackedInt32Array()
 var _view: MeshInstance3D
-var _mesh: ArrayMesh
 var _material: ShaderMaterial
-var _indices: Dictionary[Vector2i, PackedInt32Array] = {}
-## A physics step changed it since it was last drawn.
+## Its cells for the shader, one float per texel: depth (_h), ground (_floor), velocity along (_u).
+var _depth_image: Image
+var _floor_image: Image
+var _flow_image: Image
+var _depth_texture: ImageTexture
+var _floor_texture: ImageTexture
+var _flow_texture: ImageTexture
+## A physics step changed it since it was last drawn; the ground changed too (the window moved).
 var _dirty := true
+var _floor_dirty := true
 
 
 func _init() -> void:
 	name = "WaterWave"
-	_mesh = ArrayMesh.new()
 	_view = MeshInstance3D.new()
 	_view.top_level = true
 	_view.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	_view.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_view.mesh = _mesh
+	_view.visible = false
 	_material = GameMaterials.liquid_mesh()
-	_material.set_shader_parameter(&"depth_from_vertex", true)
+	_material.set_shader_parameter(&"height_field", true)
 	_view.material_override = _material
 	add_child(_view)
 
@@ -145,12 +181,11 @@ static func create(water: WaterField, at: Vector3, direction: Vector3, placement
 	wave._origin = Vector3(at.x, 0.0, at.z) - wave._dir * (length * placement * cell) - wave._side * ((width - 1) * 0.5 * cell)
 	wave._h.resize(length * width)
 	wave._floor.resize(length * width)
+	wave._floor.fill(WALL)
 	wave._scale.resize(length * width)
 	wave._u.resize((length + 1) * width)
 	wave._w.resize(length * (width + 1))
-	for j in width:
-		for i in length:
-			wave._floor[j * length + i] = wave._sample_floor(i, j)
+	wave._setup_drawing()
 	return wave
 
 #region Reading it
@@ -202,6 +237,9 @@ func discard() -> void:
 func add_water(at: Vector3, volume: float, radius: float, velocity: Vector3) -> void:
 	if volume <= 0.0:
 		return
+	if _lying and _water != null:
+		_water.add(at, volume, radius, velocity) # (It is giving its own water to it already.)
+		return
 	var rel := at - _origin
 	var fi := rel.dot(_dir) / _cell
 	var fj := rel.dot(_side) / _cell
@@ -210,15 +248,21 @@ func add_water(at: Vector3, volume: float, radius: float, velocity: Vector3) -> 
 	var i1 := clampi(ceili(fi + r), 1, _length - 2)
 	var j0 := clampi(floori(fj - r), 1, _width - 2)
 	var j1 := clampi(ceili(fj + r), 1, _width - 2)
+	_read_ground(Vector2i(i0, j0) - Vector2i.ONE * GROUND_REACH, Vector2i(i1, j1) + Vector2i.ONE * GROUND_REACH)
 	var cells := PackedInt32Array()
 	var weights := PackedFloat32Array()
 	var total := 0.0
+	var inverse_r2 := 1.0 / (r * r)
+	var highest := at.y + 0.5
 	for j in range(j0, j1 + 1):
+		var dj := j - fj
 		for i in range(i0, i1 + 1):
 			var c := j * _length + i
-			if _floor[c] >= WALL or _floor[c] > at.y + 0.5:
+			var ground := _floor[c]
+			if ground >= WALL or ground > highest:
 				continue
-			var d2 := (Vector2(i, j) - Vector2(fi, fj)).length_squared() / (r * r)
+			var di := i - fi
+			var d2 := (di * di + dj * dj) * inverse_r2
 			if d2 > 1.0:
 				continue
 			var weight := 1.0 - minf(d2, 0.9)
@@ -246,7 +290,14 @@ func add_water(at: Vector3, volume: float, radius: float, velocity: Vector3) -> 
 		_u[f + 1] = lerpf(_u[f + 1], along, share)
 		_w[c] = lerpf(_w[c], across, share)
 		_w[c + _length] = lerpf(_w[c + _length], across, share)
-	_measure()
+		_deepest = maxf(_deepest, before + added)
+	# The cells it went into join the wet ones (no need to look through them all).
+	if _wet_hi.x < _wet_lo.x:
+		_wet_lo = Vector2i(i0, j0)
+		_wet_hi = Vector2i(i1, j1)
+	else:
+		_wet_lo = _wet_lo.min(Vector2i(i0, j0))
+		_wet_hi = _wet_hi.max(Vector2i(i1, j1))
 
 
 ## Puts the water of cell c into the water lying on the terrain (at the end of this step).
@@ -272,30 +323,60 @@ func _flush_out() -> void:
 	_out_volumes.clear()
 
 
-## All of it lies down into the water on the terrain, pushing it on the way it runs (in blocks of
-## 3 × 3 cells).
-func _lie_down() -> void:
-	if _water != null:
-		for bj in range(0, _width, 3):
-			for bi in range(0, _length, 3):
-				var volume := 0.0
-				var at := Vector3.ZERO
-				var velocity := Vector3.ZERO
-				for j in range(bj, mini(bj + 3, _width)):
-					for i in range(bi, mini(bi + 3, _length)):
-						var c := j * _length + i
-						var h := _h[c]
-						if h <= 0.0 or _floor[c] >= WALL:
-							continue
-						var v := h * _cell * _cell
-						volume += v
-						var p := _cell_position(i, j)
-						p.y = _floor[c]
-						at += p * v
-						velocity += (_dir * (_u[j * (_length + 1) + i] + _u[j * (_length + 1) + i + 1]) + _side * (_w[c] + _w[c + _length])) * 0.5 * v
-						_h[c] = 0.0
-				if volume > 0.0:
-					_water.add(at / volume, volume, _cell * 1.6, velocity / volume)
+## It starts lying down into the water on the terrain: its blocks of 3 × 3 cells with water, the
+## shallowest first (its thin edges go first, its deepest water last).
+func _start_lying_down() -> void:
+	_lying = true
+	var blocks_across := ceili(_length / 3.0)
+	var order: Array[Vector2] = [] # (Its water, block.)
+	for bj in range(floori(maxi(_wet_lo.y, 0) / 3.0) * 3, _wet_hi.y + 1, 3):
+		for bi in range(floori(maxi(_wet_lo.x, 0) / 3.0) * 3, _wet_hi.x + 1, 3):
+			var sum := 0.0
+			for j in range(bj, mini(bj + 3, _width)):
+				for i in range(bi, mini(bi + 3, _length)):
+					sum += _h[j * _length + i]
+			if sum > 0.0:
+				order.append(Vector2(sum, (bj / 3) * blocks_across + bi / 3))
+	order.sort()
+	_blocks.clear()
+	for k in range(order.size() - 1, -1, -1):
+		_blocks.append(int(order[k].y)) # (The last is given first.)
+
+
+## Gives up to `count` of its blocks to the water on the terrain, pushing it on the way they run.
+## With none left, it lets out what is left (thin water outside the blocks) and goes.
+func _lie_down_some(count: int) -> void:
+	var blocks_across := ceili(_length / 3.0)
+	while count > 0 and not _blocks.is_empty():
+		count -= 1
+		var block := _blocks[_blocks.size() - 1]
+		_blocks.resize(_blocks.size() - 1)
+		var bi := (block % blocks_across) * 3
+		var bj := (block / blocks_across) * 3
+		var volume := 0.0
+		var at := Vector3.ZERO
+		var velocity := Vector3.ZERO
+		for j in range(bj, mini(bj + 3, _width)):
+			for i in range(bi, mini(bi + 3, _length)):
+				var c := j * _length + i
+				var h := _h[c]
+				if h <= 0.0 or _floor[c] >= WALL:
+					continue
+				var v := h * _cell * _cell
+				volume += v
+				var p := _cell_position(i, j)
+				p.y = _floor[c]
+				at += p * v
+				velocity += (_dir * (_u[j * (_length + 1) + i] + _u[j * (_length + 1) + i + 1]) + _side * (_w[c] + _w[c + _length])) * 0.5 * v
+				_h[c] = 0.0
+		if volume > 0.0 and _water != null:
+			_water.add(at / volume, volume, _cell * 1.6, velocity / volume)
+		elif volume > 0.0:
+			for j in range(bj, mini(bj + 3, _width)):
+				for i in range(bi, mini(bi + 3, _length)):
+					_let_out(j * _length + i)
+	if not _blocks.is_empty():
+		return
 	for c in _h.size():
 		if _h[c] > 0.0:
 			_let_out(c)
@@ -312,6 +393,12 @@ func step(dt: float) -> void:
 		return
 	var started := Time.get_ticks_usec()
 	_age += dt
+	if _lying:
+		# It stands still while it lies down.
+		_lie_down_some(LIE_DOWN_BLOCKS)
+		_dirty = true
+		last_step_ms = (Time.get_ticks_usec() - started) / 1000.0
+		return
 	var length := _length
 	var row_faces := _length + 1
 	var driven := _age < _drive_time
@@ -334,11 +421,27 @@ func step(dt: float) -> void:
 	_spray_cells.clear()
 	_wall_cells.clear()
 	_wall_speeds.clear()
+	# The cells looked at: water moves at most a cell a step, so only the wet cells and those next to
+	# them can change; and those the last step looked at, so a face it left moving between cells
+	# that have since dried is stopped (as it would be if every cell were looked at).
+	var near_lo := Vector2i(maxi(_wet_lo.x - 1, 0), maxi(_wet_lo.y - 1, 0))
+	var near_hi := Vector2i(mini(_wet_hi.x + 1, length - 1), mini(_wet_hi.y + 1, _width - 1))
+	var lo := near_lo
+	var hi := near_hi
+	if _near_hi.x >= _near_lo.x:
+		if near_hi.x >= near_lo.x:
+			lo = near_lo.min(_near_lo)
+			hi = near_hi.max(_near_hi)
+		else:
+			lo = _near_lo
+			hi = _near_hi
+	_near_lo = near_lo
+	_near_hi = near_hi
 	# Along the way it runs.
-	for j in _width:
+	for j in range(lo.y, hi.y + 1):
 		var row := j * length
 		var faces := j * row_faces
-		for i in range(1, length):
+		for i in range(maxi(lo.x, 0) + 1, hi.x + 1):
 			var a := row + i - 1
 			var b := a + 1
 			var ha := _h[a]
@@ -365,9 +468,9 @@ func step(dt: float) -> void:
 			if u > SPRAY_SPEED and ea - eb > STEEP and ha > 0.3:
 				_spray_cells.append(a)
 	# Across.
-	for j in range(1, _width):
+	for j in range(maxi(lo.y, 0) + 1, hi.y + 1):
 		var row := j * length
-		for i in length:
+		for i in range(lo.x, hi.x + 1):
 			var b := row + i
 			var a := b - length
 			var ha := _h[a]
@@ -386,10 +489,10 @@ func step(dt: float) -> void:
 			_w[b] = clampf(w, -MAX_SPEED, MAX_SPEED)
 	# What each cell can give: never more than it holds.
 	var k := dt / _cell
-	for j in _width:
+	for j in range(lo.y, hi.y + 1):
 		var row := j * length
 		var faces := j * row_faces
-		for i in length:
+		for i in range(lo.x, hi.x + 1):
 			var c := row + i
 			var h := _h[c]
 			if h <= DRY:
@@ -398,10 +501,10 @@ func step(dt: float) -> void:
 			var out := (maxf(_u[faces + i + 1], 0.0) - minf(_u[faces + i], 0.0) + maxf(_w[c + length], 0.0) - minf(_w[c], 0.0)) * h * k
 			_scale[c] = h / out if out > h else 1.0
 	var old := _h.duplicate()
-	for j in _width:
+	for j in range(lo.y, hi.y + 1):
 		var row := j * length
 		var faces := j * row_faces
-		for i in range(1, length):
+		for i in range(maxi(lo.x, 0) + 1, hi.x + 1):
 			var u := _u[faces + i]
 			if u == 0.0:
 				continue
@@ -409,9 +512,9 @@ func step(dt: float) -> void:
 			var moved := u * k * (old[a] * _scale[a] if u > 0.0 else old[a + 1] * _scale[a + 1])
 			_h[a] -= moved
 			_h[a + 1] += moved
-	for j in range(1, _width):
+	for j in range(maxi(lo.y, 0) + 1, hi.y + 1):
 		var row := j * length
-		for i in length:
+		for i in range(lo.x, hi.x + 1):
 			var b := row + i
 			var w := _w[b]
 			if w == 0.0:
@@ -431,15 +534,20 @@ func step(dt: float) -> void:
 		if _h[top] > 0.0:
 			_let_out(top)
 	# The window moves on when the water nears its front.
+	var moves := 0
 	for s in 2:
 		if not _near_front():
 			break
 		_move_on()
-	_measure()
+		moves += 1
+	# All its water is among the cells looked at (moved back with the window).
+	_measure(Vector2i(maxi(lo.x - moves, 0), lo.y), Vector2i(hi.x - moves, hi.y))
+	_read_ground(_wet_lo - Vector2i.ONE * GROUND_REACH, _wet_hi + Vector2i.ONE * GROUND_REACH)
 	_throw_spray(dt)
 	_flush_out()
 	if not driven and (_age > _drive_time + FREE_TIME or _wet_hi.x < _wet_lo.x):
-		_lie_down()
+		_start_lying_down()
+		_lie_down_some(0)
 	_dirty = true
 	last_step_ms = (Time.get_ticks_usec() - started) / 1000.0
 
@@ -459,42 +567,61 @@ func _move_on() -> void:
 	var row_faces := _length + 1
 	for j in _width:
 		_let_out(j * length)
+	# Each row moves back a cell. The rows lie one after another, so each array moves back by one
+	# (a copy made by the engine, not by a loop here), and then each row's last cell or face, which
+	# took the next row's first, is cleared.
+	_h = _h.slice(1)
+	_h.append(0.0)
+	_floor = _floor.slice(1)
+	_floor.append(0.0)
+	_u = _u.slice(1)
+	_u.append(0.0)
+	_w = _w.slice(1)
+	_w.append(0.0)
 	for j in _width:
-		var row := j * length
-		for i in length - 1:
-			_h[row + i] = _h[row + i + 1]
-			_floor[row + i] = _floor[row + i + 1]
-		_h[row + length - 1] = 0.0
-		var faces := j * row_faces
-		for i in length:
-			_u[faces + i] = _u[faces + i + 1]
-		_u[faces + length] = 0.0
+		_h[j * length + length - 1] = 0.0
+		_u[j * row_faces + length] = 0.0
 	for j in _width + 1:
-		var row := j * length
-		for i in length - 1:
-			_w[row + i] = _w[row + i + 1]
-		_w[row + length - 1] = 0.0
+		_w[j * length + length - 1] = 0.0
 	_origin += _dir * _cell
+	# The new front column's ground is read when its water comes near.
 	for j in _width:
-		_floor[j * length + length - 1] = _sample_floor(length - 1, j)
+		_floor[j * length + length - 1] = WALL
+	_read_lo.x = maxi(_read_lo.x - 1, 0)
+	_read_hi.x = mini(_read_hi.x - 1, length - 2)
+	_floor_dirty = true
 	_wet_lo.x = maxi(_wet_lo.x - 1, 0)
 	_wet_hi.x -= 1
+	_near_lo.x = maxi(_near_lo.x - 1, 0)
+	_near_hi.x -= 1
 
 
-func _measure() -> void:
-	var lo := Vector2i(_length, _width)
-	var hi := Vector2i(-1, -1)
-	for j in _width:
+## Finds the wet cells (and the deepest water) among the cells from `from` to `to` (corners,
+## inclusive), where all its water must be; clears the tiny negative depths left by rounding.
+func _measure(from: Vector2i, to: Vector2i) -> void:
+	var lo_i := _length
+	var lo_j := _width
+	var hi_i := -1
+	var hi_j := -1
+	var deepest := 0.0
+	for j in range(maxi(from.y, 0), mini(to.y, _width - 1) + 1):
 		var row := j * _length
-		for i in _length:
+		var wet_row := false
+		for i in range(maxi(from.x, 0), mini(to.x, _length - 1) + 1):
 			var h := _h[row + i]
 			if h < 0.0:
 				_h[row + i] = 0.0
 			elif h > DRY:
-				lo = Vector2i(mini(lo.x, i), mini(lo.y, j))
-				hi = Vector2i(maxi(hi.x, i), maxi(hi.y, j))
-	_wet_lo = lo
-	_wet_hi = hi
+				wet_row = true
+				lo_i = mini(lo_i, i)
+				hi_i = maxi(hi_i, i)
+				deepest = maxf(deepest, h)
+		if wet_row:
+			lo_j = mini(lo_j, j)
+			hi_j = j
+	_wet_lo = Vector2i(lo_i, lo_j)
+	_wet_hi = Vector2i(hi_i, hi_j)
+	_deepest = deepest
 
 
 ## Drops off a steep front and up off ground it runs into.
@@ -546,164 +673,131 @@ func _cell_position(i: int, j: int) -> Vector3:
 	return _origin + _dir * (i * _cell) + _side * (j * _cell)
 
 
+## Reads the ground of the cells from `from` to `to` (corners, inclusive) that haven't been read yet.
+## The cells read stay a rectangle: it grows to take these in.
+func _read_ground(from: Vector2i, to: Vector2i) -> void:
+	from = from.max(Vector2i.ZERO)
+	to = to.min(Vector2i(_length - 1, _width - 1))
+	if to.x < from.x or to.y < from.y:
+		return
+	var old_lo := _read_lo
+	var old_hi := _read_hi
+	var none := old_hi.x < old_lo.x or old_hi.y < old_lo.y
+	var lo := from if none else from.min(old_lo)
+	var hi := to if none else to.max(old_hi)
+	if not none and lo == old_lo and hi == old_hi:
+		return
+	for j in range(lo.y, hi.y + 1):
+		var row := j * _length
+		var known := not none and j >= old_lo.y and j <= old_hi.y
+		for i in range(lo.x, hi.x + 1):
+			if known and i >= old_lo.x and i <= old_hi.x:
+				continue
+			_floor[row + i] = _sample_floor(i, j)
+	_read_lo = lo
+	_read_hi = hi
+	_floor_dirty = true
+
+
 func _sample_floor(i: int, j: int) -> float:
 	if _water == null:
 		return 0.0
 	var top := _water.top_at(_cell_position(i, j))
-	return WALL if top >= WALL else top
+	if top >= WALL:
+		return WALL
+	_floor_low = minf(_floor_low, top)
+	_floor_high = maxf(_floor_high, top)
+	return top
 
 #endregion
 
 #region Drawing
 
+## Its drawing, once its window's size is known: the grid mesh and the textures its cells go into.
+func _setup_drawing() -> void:
+	_view.mesh = _grid_mesh(_length, _width)
+	_depth_image = Image.create_from_data(_length, _width, false, Image.FORMAT_RF, _h.to_byte_array())
+	_floor_image = Image.create_from_data(_length, _width, false, Image.FORMAT_RF, _floor.to_byte_array())
+	_flow_image = Image.create_from_data(_length + 1, _width, false, Image.FORMAT_RF, _u.to_byte_array())
+	_depth_texture = ImageTexture.create_from_image(_depth_image)
+	_floor_texture = ImageTexture.create_from_image(_floor_image)
+	_flow_texture = ImageTexture.create_from_image(_flow_image)
+	_floor_dirty = false
+	_material.set_shader_parameter(&"wave_depth", _depth_texture)
+	_material.set_shader_parameter(&"wave_floor", _floor_texture)
+	_material.set_shader_parameter(&"wave_flow", _flow_texture)
+	_material.set_shader_parameter(&"wave_cells", Vector2i(_length, _width))
+	_material.set_shader_parameter(&"wave_cell", _cell)
+	_material.set_shader_parameter(&"wave_speed", SPEED)
+	_material.set_shader_parameter(&"wave_lean", LEAN)
+	_material.set_shader_parameter(&"wave_max_lean", MAX_LEAN)
+
+
+## After a physics step: its cells go to the shader (plain copies, no loop over them here), and the
+## mesh is placed at its window.
 func _process(_delta: float) -> void:
-	if _discarded or _wet_hi.x < _wet_lo.x:
+	if _discarded or _wet_hi.x < _wet_lo.x or _depth_image == null:
 		_view.visible = false
 		return
-	_view.visible = true
 	if not _dirty:
-		return # (It moves on physics steps: no new mesh between them.)
+		return # (It moves on physics steps: nothing new to draw between them.)
 	_dirty = false
 	var started := Time.get_ticks_usec()
-	# The wet cells and two around (the blur below reaches one beyond the water, and the ring past
-	# that is drawn dry, under the ground).
+	# The wet cells and two around (the blur reaches one beyond the water, and the ring past that is
+	# drawn dry, under the ground).
 	var i0 := maxi(_wet_lo.x - 2, 0)
 	var i1 := mini(_wet_hi.x + 2, _length - 1)
 	var j0 := maxi(_wet_lo.y - 2, 0)
 	var j1 := mini(_wet_hi.y + 2, _width - 1)
-	var ni := i1 - i0 + 1
-	var nj := j1 - j0 + 1
-	if ni < 2 or nj < 2:
+	if i1 - i0 < 1 or j1 - j0 < 1:
 		_view.visible = false
 		return
-	var count := ni * nj
-	# The depth drawn: each cell's blurred with its neighbours' (3 × 3), so that the edge of the
-	# water is a ramp over a cell, not a cliff following the cells' steps.
-	var drawn := PackedFloat32Array()
-	drawn.resize(count)
-	for j in nj:
-		var y := j0 + j
-		for i in ni:
-			var x := i0 + i
-			var sum := 0.0
-			for dy in range(-1, 2):
-				var yy := y + dy
-				if yy < 0 or yy >= _width:
-					continue
-				var row := yy * _length
-				for dx in range(-1, 2):
-					var xx := x + dx
-					if xx < 0 or xx >= _length:
-						continue
-					sum += _h[row + xx] * (4.0 if dx == 0 and dy == 0 else 2.0 if dx == 0 or dy == 0 else 1.0)
-			drawn[j * ni + i] = sum / 16.0
-	# The tops: the water's surface, or, dry, just under the ground (under the water next to it
-	# where the ground is higher: a wall it lies against).
-	var tops := PackedFloat32Array()
-	tops.resize(count)
-	for j in nj:
-		for i in ni:
-			var c := (j0 + j) * _length + i0 + i
-			var h := drawn[j * ni + i]
-			if h > DRY:
-				tops[j * ni + i] = _floor[c] + h
-				continue
-			var near := -INF
-			for o: Vector2i in [Vector2i(-1, 0), Vector2i(1, 0), Vector2i(0, -1), Vector2i(0, 1)]:
-				var x := i0 + i + o.x
-				var y := j0 + j + o.y
-				if x < 0 or y < 0 or x >= _length or y >= _width:
-					continue
-				var other := y * _length + x
-				if _h[other] > DRY:
-					near = maxf(near, _floor[other] + _h[other])
-			var ground := _floor[c]
-			tops[j * ni + i] = (minf(ground, near) if near > -INF else minf(ground, 500.0)) - 0.05
-	var positions := PackedVector3Array()
-	var normals := PackedVector3Array()
-	var colors := PackedColorArray()
-	positions.resize(count)
-	normals.resize(count)
-	colors.resize(count)
-	# A steep front running fast leans forward and is white: worked out per point, then blurred with
-	# its neighbours (as the depth), so a front leans and foams as one, not point by point.
-	var leans := PackedFloat32Array()
-	var foams := PackedFloat32Array()
-	leans.resize(count)
-	foams.resize(count)
-	for j in nj:
-		for i in ni:
-			var k := j * ni + i
-			if drawn[k] <= 0.1 or i >= ni - 1 or drawn[k + 1] <= 0.05:
-				continue
-			var drop := tops[k] - tops[k + 1]
-			var u := _u[(j0 + j) * (_length + 1) + i0 + i + 1]
-			if drop > 0.15 and u > 0.0:
-				leans[k] = minf(LEAN * drop, MAX_LEAN * _cell) * clampf(u / SPEED, 0.0, 1.0)
-				foams[k] = clampf((drop - 0.2) / 0.6, 0.0, 1.0) * clampf(u / 5.0, 0.0, 1.0)
-	var low := INF
-	var high := -INF
-	for j in nj:
-		for i in ni:
-			var k := j * ni + i
-			var top := tops[k]
-			var h := drawn[k]
-			var along := tops[k + 1] - tops[k - 1] if i > 0 and i < ni - 1 else (tops[k + 1] - top) * 2.0 if i < ni - 1 else (top - tops[k - 1]) * 2.0
-			var across := tops[k + ni] - tops[k - ni] if j > 0 and j < nj - 1 else (tops[k + ni] - top) * 2.0 if j < nj - 1 else (top - tops[k - ni]) * 2.0
-			var normal := (Vector3.UP * (2.0 * _cell) - _dir * along - _side * across).normalized()
-			var lean := 0.0
-			var foam := 0.0
-			if h > DRY:
-				var weight := 0.0
-				for dj in range(-1, 2):
-					var y := j + dj
-					if y < 0 or y >= nj:
-						continue
-					for di in range(-1, 2):
-						var x := i + di
-						if x < 0 or x >= ni:
-							continue
-						var w := 4.0 if di == 0 and dj == 0 else 2.0 if di == 0 or dj == 0 else 1.0
-						lean += leans[y * ni + x] * w
-						foam += foams[y * ni + x] * w
-						weight += w
-				lean /= weight
-				foam /= weight
-			var at := _cell_position(i0 + i, j0 + j) + _dir * lean
-			at.y = top
-			positions[k] = at
-			normals[k] = normal
-			colors[k] = Color(h, foam, 0.0, clampf(h / 0.05, 0.0, 1.0))
-			low = minf(low, top)
-			high = maxf(high, top)
-	var arrays := []
-	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX] = positions
-	arrays[Mesh.ARRAY_NORMAL] = normals
-	arrays[Mesh.ARRAY_COLOR] = colors
-	arrays[Mesh.ARRAY_INDEX] = _grid_indices(ni, nj)
-	_mesh.clear_surfaces()
-	_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	var corner_a := _cell_position(i0, j0)
-	var corner_b := _cell_position(i1, j1)
-	var box := AABB(corner_a.min(corner_b), Vector3.ZERO).expand(corner_a.max(corner_b))
-	box.position.y = low - 0.5
-	box.size.y = high - low + 1.0
-	_view.custom_aabb = box.grow(_cell * 2.0)
+	_view.visible = true
+	_depth_image.set_data(_length, _width, false, Image.FORMAT_RF, _h.to_byte_array())
+	_depth_texture.update(_depth_image)
+	_flow_image.set_data(_length + 1, _width, false, Image.FORMAT_RF, _u.to_byte_array())
+	_flow_texture.update(_flow_image)
+	if _floor_dirty:
+		_floor_dirty = false
+		_floor_image.set_data(_length, _width, false, Image.FORMAT_RF, _floor.to_byte_array())
+		_floor_texture.update(_floor_image)
+	_material.set_shader_parameter(&"wave_box", Vector4i(i0, j0, i1, j1))
+	_view.global_transform = Transform3D(Basis(_dir, Vector3.UP, _side), Vector3(_origin.x, 0.0, _origin.z))
+	# Its bounds in the mesh's space (x along, z across, in m): the cells drawn, a front leaning
+	# forward, the swell.
+	var low := _floor_low if _floor_low < INF else 0.0
+	var high := _floor_high if _floor_high > -INF else 0.0
+	_view.custom_aabb = AABB(Vector3(i0 * _cell, low, j0 * _cell), Vector3((i1 - i0) * _cell, high - low + _deepest, (j1 - j0) * _cell)).grow(_cell + 0.5)
 	last_draw_ms = (Time.get_ticks_usec() - started) / 1000.0
 
 
-## Triangles of a grid of ni × nj points (clockwise seen from above: Godot's front faces).
-func _grid_indices(ni: int, nj: int) -> PackedInt32Array:
-	var key := Vector2i(ni, nj)
-	if _indices.has(key):
-		return _indices[key]
+## The grid mesh for a window `length` × `width` cells: a vertex per cell at (i, 0, j), triangles
+## clockwise seen from above (Godot's front faces). The shader moves the vertices.
+static func _grid_mesh(length: int, width: int) -> ArrayMesh:
+	var key := Vector2i(length, width)
+	if _grids.has(key):
+		return _grids[key]
+	var vertices := PackedVector3Array()
+	var normals := PackedVector3Array()
+	vertices.resize(length * width)
+	normals.resize(length * width)
+	normals.fill(Vector3.UP)
+	for j in width:
+		for i in length:
+			vertices[j * length + i] = Vector3(i, 0.0, j)
 	var indices := PackedInt32Array()
-	for j in nj - 1:
-		for i in ni - 1:
-			var a := j * ni + i
-			indices.append_array([a, a + 1, a + ni, a + 1, a + ni + 1, a + ni])
-	_indices[key] = indices
-	return indices
+	for j in width - 1:
+		for i in length - 1:
+			var a := j * length + i
+			indices.append_array([a, a + 1, a + length, a + 1, a + length + 1, a + length])
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = vertices
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_INDEX] = indices
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	_grids[key] = mesh
+	return mesh
 
 #endregion

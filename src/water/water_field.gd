@@ -56,6 +56,14 @@ signal decks_changed(count: int)
 const DENSITY := 40.0
 ## Columns per side of a tile (the unit that sleeps and wakes).
 const TILE := 16
+## Rows of a tile (of TILE) whose ground is read each physics tick until every tile is read
+## (_read_in_background()). In a running game a whole tile took 1.4 to 5 ms, 4 rows about 1 ms
+## (and at most 3.5 ms, with the tile's links). The arena's 106 tiles not read at the start take
+## about 7 s.
+const BACKGROUND_ROWS := 4
+## No ground is read in the background on a tick whose step took longer than this (ms): water is
+## running, and the reading waits for a quieter tick.
+const BUSY_MS := 1.0
 ## While water runs fast somewhere (a broken wall pouring out), it is simulated every physics tick
 ## (60 times a second): with longer steps, fast water crosses too much of a column per step and
 ## starts to tremble. Once no column's surface rises or falls faster than SLOW_RATE (m/s) (waves,
@@ -187,8 +195,8 @@ var link_low := PackedFloat32Array()
 var link_high := PackedFloat32Array()
 var link_flow := PackedFloat32Array()
 var link_axis := PackedByteArray()
-## Time the water took this physics tick (ms; 0 when it didn't step), and on average over the last
-## second or so.
+## Time the water took this physics tick (ms: its step and any ground read in the background; 0
+## when it did neither), and on average over the last second or so.
 var tick_ms := 0.0
 var average_ms := 0.0
 
@@ -226,6 +234,17 @@ var _deck_tiles: Array[PackedInt32Array] = []
 var _initial_enclosed: Array[PackedFloat64Array] = []
 ## Per tile: 1 once its ground has been read from the terrain.
 var _tile_ready := PackedByteArray()
+## Per tile: 1 once it and the tiles around it have been read (_ready_around() has nothing to do).
+var _around_ready := PackedByteArray()
+## Number of tiles whose ground has not been read yet.
+var _unread := 0
+## Tile the background reader looks at next (_read_in_background()).
+var _read_cursor := 0
+## Tile the background reader is reading (-1: none), and the first of its rows not read yet.
+var _reading_tile := -1
+var _reading_row := 0
+## Per tile: 1 if it had been read when mark_initial() was called. reset() keeps only those read.
+var _initial_ready := PackedByteArray()
 var _awake := PackedByteArray()
 var _awake_list := PackedInt32Array()
 ## Per tile: how long its water has been almost still (s).
@@ -272,6 +291,10 @@ func _physics_process(_delta: float) -> void:
 		step(1.0 / Engine.physics_ticks_per_second)
 	elif _tick % 2 == 0:
 		step(2.0 / Engine.physics_ticks_per_second)
+	if _unread > 0 and tick_ms < BUSY_MS:
+		var started := Time.get_ticks_usec()
+		_read_in_background()
+		tick_ms += (Time.get_ticks_usec() - started) / 1000.0
 	average_ms = lerpf(average_ms, tick_ms, 0.05)
 	if _tick % DRAW_TICKS == 0 and not _undrawn.is_empty():
 		var tile_list := PackedInt32Array(_undrawn.keys())
@@ -330,6 +353,12 @@ func setup(source: VoxelTerrain, area: Rect2) -> void:
 	var tile_count := tiles.x * tiles.y
 	_tile_ready = PackedByteArray()
 	_tile_ready.resize(tile_count)
+	_around_ready = PackedByteArray()
+	_around_ready.resize(tile_count)
+	_unread = tile_count
+	_read_cursor = 0
+	_reading_tile = -1
+	_initial_ready = PackedByteArray()
 	_awake = PackedByteArray()
 	_awake.resize(tile_count)
 	_quiet = PackedFloat32Array()
@@ -412,6 +441,7 @@ func _neighbour_cells(c: int, level: float) -> PackedInt32Array:
 ## Remembers the water as it is now: reset() returns to it.
 func mark_initial() -> void:
 	_initial_depth = depth.slice(0, _columns)
+	_initial_ready = _tile_ready.duplicate()
 	_initial_enclosed.clear()
 	for column: int in _column_cells:
 		for c in _column_cells[column]:
@@ -454,6 +484,19 @@ func reset() -> void:
 	_awake_list.clear()
 	_slow = false
 	_undrawn.clear()
+	# The tiles read since mark_initial() go back to unread (and dry: they were dry then), so a reset
+	# reads no more ground than the start did; the background reader reads them again after.
+	var forgotten := PackedInt32Array()
+	if _initial_ready.size() == _tile_ready.size():
+		for t in _tile_ready.size():
+			if _tile_ready[t] == 1 and _initial_ready[t] == 0:
+				_forget_tile(t)
+				forgotten.append(t)
+	if _reading_tile >= 0:
+		_wall_tile(_reading_tile) # Half read by the background reader: from its first row again.
+		_reading_tile = -1
+	_around_ready.fill(0)
+	_read_cursor = 0
 	var ready := ready_tiles()
 	for t in ready:
 		_read_tile_ground(t, true)
@@ -461,7 +504,10 @@ func reset() -> void:
 		var column := int(entry[0])
 		depth[_cell_for(column, entry[1] + 0.001)] += entry[2]
 	_total = measure_volume()
-	stepped.emit(ready)
+	# The forgotten tiles are drawn too: dry.
+	var drawn := ready.duplicate()
+	drawn.append_array(forgotten)
+	stepped.emit(drawn)
 
 #region Queries
 
@@ -540,7 +586,8 @@ func top_at(at: Vector3) -> float:
 	var column := cell_of(at)
 	if column < 0:
 		return WALL
-	_ensure_ready(column)
+	if _unread > 0:
+		_ensure_ready(column)
 	return ground[column] + obstacle[column] + depth[column]
 
 
@@ -684,6 +731,12 @@ func awake_tile_count() -> int:
 	return _awake_list.size()
 
 
+## Tiles whose ground has not been read yet (read in the background for a few seconds after the
+## start or a reset: each is redrawn, dry, once read).
+func unread_tile_count() -> int:
+	return _unread
+
+
 ## Tiles whose ground has been read from the terrain (all others are dry).
 func ready_tiles() -> PackedInt32Array:
 	var result := PackedInt32Array()
@@ -753,28 +806,55 @@ func add(at: Vector3, volume: float, radius: float, velocity := Vector3.ZERO) ->
 	var cells := PackedInt32Array()
 	var weights := PackedFloat32Array()
 	var total_weight := 0.0
-	for column in _columns_within(at, radius):
-		# Into the space it lands in (just under `at`: it lands on the ground or the water).
-		var c := _cell_for(column, at.y - 0.05)
-		if ground[c] + obstacle[c] > at.y + 0.4 or ground[c] >= WALL:
-			continue
-		var position := cell_position(c)
-		var offset := Vector2(position.x - at.x, position.z - at.z)
-		var weight := 1.0 - minf(offset.length_squared() / (radius * radius), 0.9)
-		cells.append(c)
-		weights.append(weight)
-		total_weight += weight
+	# The columns within `radius` (as _columns_within(), written out here: add() is called often).
+	var sx := size.x
+	var reach := ceili(radius / cell_size)
+	var center_x := roundi((at.x - origin.x) / cell_size)
+	var center_z := roundi((at.z - origin.y) / cell_size)
+	var limit := (radius + cell_size * 0.5) * (radius + cell_size * 0.5)
+	var spread := radius * radius
+	var landing := at.y - 0.05
+	var too_high := at.y + 0.4
+	var middle := Vector2(at.x, at.z)
+	var first_x := maxi(center_x - reach, 1)
+	var last_x := mini(center_x + reach, sx - 2)
+	for z in range(maxi(center_z - reach, 1), mini(center_z + reach, size.y - 2) + 1):
+		var dz := origin.y + z * cell_size - at.z
+		var row_z := origin.y + z * cell_size
+		for x in range(first_x, last_x + 1):
+			var dx := origin.x + x * cell_size - at.x
+			if dx * dx + dz * dz > limit:
+				continue
+			var column := z * sx + x
+			if _unread > 0:
+				_ensure_ready(column)
+			# Into the space it lands in (just under `at`: it lands on the ground or the water).
+			var c := _cell_for(column, landing) if _column_cells.has(column) else column
+			if ground[c] + obstacle[c] > too_high or ground[c] >= WALL:
+				continue
+			# (Rounded through a Vector2, as cell_position() rounds it.)
+			var offset := Vector2(origin.x + x * cell_size, row_z) - middle
+			var weight := 1.0 - minf(offset.length_squared() / spread, 0.9)
+			cells.append(c)
+			weights.append(weight)
+			total_weight += weight
 	if total_weight <= 0.0:
 		# Nowhere near: give it to the nearest column of the area.
 		var nearest := _nearest_cell(at)
 		_ensure_ready(nearest)
-		cells = PackedInt32Array([_cell_for(nearest, at.y - 0.05)])
+		cells = PackedInt32Array([_cell_for(nearest, landing)])
 		weights = PackedFloat32Array([1.0])
 		total_weight = 1.0
+	var woken := -1
 	for k in cells.size():
 		var c := cells[k]
 		depth[c] += volume * weights[k] / total_weight / _area
-		_wake_cell(c)
+		# Its tile woken (once: the cells are near each other, mostly in the same tile).
+		var column := column_of_cell(c)
+		var t := (column / sx - 1) / TILE * tiles.x + (column % sx - 1) / TILE
+		if t != woken:
+			_wake(t)
+			woken = t
 	_total += volume
 	if velocity.x != 0.0 or velocity.z != 0.0:
 		_push(cells, weights, volume * LANDING_PUSH / total_weight, velocity)
@@ -794,23 +874,30 @@ func _push(cells: PackedInt32Array, weights: PackedFloat32Array, share: float, v
 	var sx := size.x
 	var push := Vector2(velocity.x, velocity.z) * (share * 0.5 / cell_size)
 	var speed_cap := MAX_SPEED * cell_size
+	var woken := -1
 	for k in cells.size():
 		var c := cells[k]
 		if c >= _columns:
 			continue # Enclosed water: it lands without pushing.
 		var qx := push.x * weights[k]
 		var qz := push.y * weights[k]
-		for pipe: Vector2i in [Vector2i(c - 1, 1), Vector2i(c, 1), Vector2i(c - sx, sx), Vector2i(c, sx)]:
-			var a := pipe.x
-			var b := a + pipe.y
+		# Its pipes: from c - 1 and from c along x, then from c - sx and from c along z.
+		for p in 4:
+			var a := c - 1 if p == 0 else (c - sx if p == 2 else c)
+			var b := a + (1 if p < 2 else sx)
 			if ground[a] >= WALL or ground[b] >= WALL:
 				continue
 			var cap := speed_cap * (depth[a] + depth[b]) * 0.5
-			if pipe.y == 1:
+			if p < 2:
 				flow_x[a] = clampf(flow_x[a] + qx, -cap, cap)
 			else:
 				flow_z[a] = clampf(flow_z[a] + qz, -cap, cap)
-			_wake_cell(a if b == c else b)
+			# The tile across the pipe woken (once in a row; not a wall, so inside the area).
+			var other := a if b == c else b
+			var t := (other / sx - 1) / TILE * tiles.x + (other % sx - 1) / TILE
+			if t != woken:
+				_wake(t)
+				woken = t
 
 
 ## Volume of water (m³) lying on `matter` (a grid in world space): in the columns over it whose
@@ -901,7 +988,8 @@ func _columns_within(at: Vector3, radius: float) -> PackedInt32Array:
 			var dz := origin.y + z * cell_size - at.z
 			if dx * dx + dz * dz <= limit:
 				var c := z * size.x + x
-				_ensure_ready(c)
+				if _unread > 0:
+					_ensure_ready(c)
 				result.append(c)
 	return result
 
@@ -1494,6 +1582,8 @@ func _sleep(t: int) -> void:
 
 ## Reads the ground of the column `c`'s tile (and its neighbours') from the terrain, if not done.
 func _ensure_ready(c: int) -> void:
+	if _unread == 0:
+		return
 	var x := c % size.x
 	var z := c / size.x
 	if x < 1 or z < 1 or x > size.x - 2 or z > size.y - 2:
@@ -1501,29 +1591,130 @@ func _ensure_ready(c: int) -> void:
 	_ready_around((z - 1) / TILE * tiles.x + (x - 1) / TILE)
 
 
+## Reads the ground of tile `t` and of the tiles around it, if not done.
 func _ready_around(t: int) -> void:
+	if _around_ready[t] == 1:
+		return
 	var tx := t % tiles.x
 	var tz := t / tiles.x
 	for nz in range(maxi(tz - 1, 0), mini(tz + 1, tiles.y - 1) + 1):
 		for nx in range(maxi(tx - 1, 0), mini(tx + 1, tiles.x - 1) + 1):
 			var n := nz * tiles.x + nx
 			if _tile_ready[n] == 0:
-				_tile_ready[n] = 1
-				_read_tile_ground(n)
-				# Drawn with its real floor, so the water beside it meets its ground, not a wall.
-				_undrawn[n] = true
+				_read_tile(n)
+	_around_ready[t] = 1
+
+
+## Reads the ground of tile `t` (not read yet) from the terrain.
+func _read_tile(t: int) -> void:
+	_tile_ready[t] = 1
+	_unread -= 1
+	_read_tile_ground(t)
+	# Drawn with its real floor, so the water beside it meets its ground, not a wall.
+	_undrawn[t] = true
+
+
+## Reads BACKGROUND_ROWS more rows of a tile not read yet (the next one after the last read this
+## way), and once its last row is read, links it and counts it read. So every tile is read a few
+## seconds after the start, a little each tick, and none has to be read at once while water runs
+## into it (_ready_around()).
+func _read_in_background() -> void:
+	if _reading_tile < 0 or _tile_ready[_reading_tile] == 1:
+		_reading_tile = -1
+		var count := _tile_ready.size()
+		for i in count:
+			var t := (_read_cursor + i) % count
+			if _tile_ready[t] == 0:
+				_reading_tile = t
+				_reading_row = 0
+				break
+		if _reading_tile < 0:
+			return
+	var t := _reading_tile
+	var last := mini(_reading_row + BACKGROUND_ROWS, TILE)
+	_read_tile_rows(t, _reading_row, last)
+	_reading_row = last
+	if last < TILE:
+		return
+	_tile_ready[t] = 1
+	_unread -= 1
+	_link_tile(t)
+	_undrawn[t] = true
+	_reading_tile = -1
+	_read_cursor = t + 1
+
+
+## Makes tile `t` unread again, as before its ground was read. Its water, links and enclosed cells
+## must have been taken away first (reset()).
+func _forget_tile(t: int) -> void:
+	_tile_ready[t] = 0
+	_unread += 1
+	_wall_tile(t)
+
+
+## Makes a tile's columns walls, as before their ground was read.
+func _wall_tile(t: int) -> void:
+	var rect := tile_columns(t)
+	for z in range(rect.position.y, rect.end.y):
+		for x in range(rect.position.x, rect.end.x):
+			ground[z * size.x + x] = WALL
 
 
 ## Reads the ground of a tile's columns from the terrain, and links them to their neighbours.
 ## `fresh`: the open water keeps its depth and the enclosed cells start dry (reset()).
 func _read_tile_ground(t: int, fresh := false) -> void:
+	_read_tile_rows(t, 0, TILE, fresh)
+	_link_tile(t)
+
+
+## Reads the ground of rows `from` to `to` (not included; 0 is the tile's first row) of tile `t`'s
+## columns (_read_column()). Its links must be rebuilt after (_link_tile()).
+func _read_tile_rows(t: int, from: int, to: int, fresh := false) -> void:
 	var rect := tile_columns(t)
-	for z in range(rect.position.y, rect.end.y):
+	for z in range(rect.position.y + from, rect.position.y + to):
 		for x in range(rect.position.x, rect.end.x):
 			_read_column(z * size.x + x, fresh)
-	for z in range(rect.position.y, rect.end.y):
-		for x in range(rect.position.x, rect.end.x):
-			_relink_column(z * size.x + x)
+
+
+## Rebuilds the links between a tile's columns and their neighbours (_relink_column()). Links only
+## join columns of which one has enclosed spaces, so only columns with enclosed spaces or links, or
+## beside one, have links to remove or make: where neither the tile nor a tile around it has any
+## enclosed space, none.
+func _link_tile(t: int) -> void:
+	if not _enclosed_near(t):
+		return
+	var rect := tile_columns(t)
+	var sx := size.x
+	# Which of its columns, and of the ring around them, have enclosed spaces or links.
+	var w := TILE + 2
+	var marked := PackedByteArray()
+	marked.resize(w * w)
+	for z in w:
+		var c := (rect.position.y - 1 + z) * sx + rect.position.x - 1
+		for x in w:
+			if _column_cells.has(c) or _column_links.has(c):
+				marked[z * w + x] = 1
+			c += 1
+	for z in TILE:
+		for x in TILE:
+			var k := (z + 1) * w + x + 1
+			if marked[k] + marked[k - 1] + marked[k + 1] + marked[k - w] + marked[k + w] > 0:
+				_relink_column((rect.position.y + z) * sx + rect.position.x + x)
+
+
+## True if tile `t` or a tile around it has a column with enclosed spaces.
+func _enclosed_near(t: int) -> bool:
+	if _deck_tiles.is_empty():
+		return false
+	# Every column with enclosed spaces has one in deck 1 (its highest).
+	var counts := _deck_tiles[0]
+	var tx := t % tiles.x
+	var tz := t / tiles.x
+	for nz in range(maxi(tz - 1, 0), mini(tz + 1, tiles.y - 1) + 1):
+		for nx in range(maxi(tx - 1, 0), mini(tx + 1, tiles.x - 1) + 1):
+			if counts[nz * tiles.x + nx] > 0:
+				return true
+	return false
 
 
 ## Reads a column's ground from the terrain: the floor of its open water, and its enclosed spaces
@@ -1809,8 +2000,11 @@ func _on_terrain_changed(bounds: AABB) -> void:
 	for z in range(first_z, last_z + 1):
 		var tz := (z - 1) / TILE
 		for x in range(first_x, last_x + 1):
-			if _tile_ready[tz * tiles.x + (x - 1) / TILE] == 1:
+			var t := tz * tiles.x + (x - 1) / TILE
+			if _tile_ready[t] == 1:
 				_stale[z * size.x + x] = true
+			elif t == _reading_tile:
+				_reading_row = 0 # Half read by the background reader: read again from its first row.
 
 
 func _refresh_stale_ground() -> void:

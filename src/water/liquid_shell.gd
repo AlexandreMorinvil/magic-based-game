@@ -5,6 +5,10 @@ extends Node3D
 ## times) that move, rather than a cloud of parcels (LiquidBody). Its cost grows with its points,
 ## not with its water, and each point's neighbours come from the mesh (no search for pairs).
 ##
+## Drawn smoother than its points: the shader bends each triangle of points into a curved patch
+## through them and their normals, cut into DRAW_SEGMENTS² small triangles (liquid_mesh.gdshader).
+## After each physics step the points go to the shader as a float texture; nothing is rebuilt.
+##
 ## Each physics step (position-based):
 ## - Surface tension: each point is pulled towards the middle of its neighbours (the mesh's
 ##   Laplacian, which is the surface's curvature): bumps flatten, the whole rounds up, and it wobbles
@@ -25,8 +29,11 @@ extends Node3D
 
 enum Form { BALL, WALL }
 
-## The mesh: an icosahedron divided this many times (3: 642 points, 1280 triangles).
-const SUBDIVISIONS := 3
+## The mesh: an icosahedron divided this many times (2: 162 points, 320 triangles; 3, 642 points,
+## cost four times as much).
+const SUBDIVISIONS := 2
+## Drawn, each triangle of points is cut into this many along each edge (4: 16 small triangles).
+const DRAW_SEGMENTS := 4
 ## Surface tension: the period (s) of the slowest wobble of a ball of it 1 m in radius (longer the
 ## bigger: with the square root of its radius). The pull is capped at MAX_TENSION (1/s²), past
 ## which the step would not be stable. Held, the bender holds its shape: tension is HELD_TENSION of
@@ -34,14 +41,23 @@ const SUBDIVISIONS := 3
 const WOBBLE_PERIOD := 0.9
 const MAX_TENSION := 2500.0
 const HELD_TENSION := 0.12
-## (Turns the wobble's rate into the pull on a point, for this mesh: (radius / edge)² × 4/6.)
+## Turns the wobble's rate into the pull on a point, for a mesh whose edges are REFERENCE_EDGE long
+## on a ball 1 m in radius (an icosahedron divided 3 times): (radius / edge)² × about 4/6.
 const TENSION_FACTOR := 34.7
-## Share of the difference between a point's velocity and its neighbours' evened out per second.
+## Share of the difference between a point's velocity and its neighbours' evened out per second, on
+## a mesh whose edges are REFERENCE_EDGE long.
 const VISCOSITY := 8.0
+## Tension and viscosity act through each point's neighbours, so on a mesh with longer edges the
+## same water needs them weaker, by (REFERENCE_EDGE / edge)² (edges on a ball 1 m in radius).
+const REFERENCE_EDGE := 0.1507
 ## Distance (m) the points are kept off the terrain's matter; how quickly (1/s) the terrain slows
 ## water sliding along it.
 const CONTACT := 0.08
 const SURFACE_DRAG := 3.0
+## A point touching the terrain keeps the terrain's normal it found while it stays within this
+## distance (m) of where it found it (finding it takes three more samples of the terrain, and a
+## shell lying on the ground has most of its points touching it).
+const NORMAL_REUSE := 0.1
 ## Free water touching a floor (FLOOR_NORMAL) or water leaves through it at this speed (m/s), or as
 ## fast as it arrives, whichever is faster: into a wave at WAVE_DRAIN_SPEED.
 const FLOOR_NORMAL := 0.6
@@ -84,6 +100,10 @@ static var _nb := PackedInt32Array()
 ## Each form's points for 1 m³ of water, and its half size then.
 static var _unit_forms: Dictionary[int, PackedVector3Array] = {}
 static var _unit_half: Dictionary[int, Vector3] = {}
+## (REFERENCE_EDGE / this mesh's mean edge)²: scales tension and viscosity to the mesh.
+static var _mesh_scale := 1.0
+## The mesh every shell is drawn with (see _build_draw_mesh()).
+static var _draw_mesh: ArrayMesh
 
 ## The character holding it, or null when it is free.
 var holder: GameCharacter = null
@@ -102,8 +122,9 @@ var stiffness := 18.0
 var damping := 5.0
 var shaping := 60.0
 
-## Time (ms) its last physics step took.
+## Time (ms) its last physics step took, and its last redraw.
 var last_step_ms := 0.0
+var last_draw_ms := 0.0
 
 var _volume := 0.0
 var _pos := PackedVector3Array()
@@ -118,6 +139,8 @@ var _clear := PackedFloat32Array()
 ## What each point touches: 0 nothing, 1 a wall, 2 a floor, 3 the water lying on the terrain.
 var _touch := PackedByteArray()
 var _normal := PackedVector3Array()
+## Where each point was when it found the terrain's normal it has (_normal).
+var _normal_at := PackedVector3Array()
 var _center := Vector3.ZERO
 var _velocity := Vector3.ZERO
 var _low := Vector3.ZERO
@@ -131,21 +154,24 @@ var _discarded := false
 var _time := 0.0
 var _liquids: Liquids
 var _view: MeshInstance3D
-var _mesh: ArrayMesh
 var _material: ShaderMaterial
-var _draw_pos := PackedVector3Array()
-var _draw_normal := PackedVector3Array()
+## Its points for the shader, a row each (one point per texel): where they were the step before,
+## where they are, their normals (_grad).
+var _points_image: Image
+var _points_texture: ImageTexture
+## A physics step moved it since its points were last uploaded.
+var _dirty := true
 
 
 func _init() -> void:
 	name = "LiquidShell"
 	_build_topology()
-	_mesh = ArrayMesh.new()
+	_build_draw_mesh()
 	_view = MeshInstance3D.new()
 	_view.top_level = true
 	_view.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	_view.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_view.mesh = _mesh
+	_view.mesh = _draw_mesh
 	_material = GameMaterials.liquid_mesh()
 	_view.material_override = _material
 	add_child(_view)
@@ -168,12 +194,14 @@ static func create(water_volume: float, center: Vector3, velocity := Vector3.ZER
 		shell._prev.append(at)
 		shell._vel.append(velocity)
 	shell._next.resize(n)
-	shell._grad.resize(n)
+	shell._grad = _rest.duplicate() # (Outwards, until its first step works them out.)
 	shell._clear.resize(n)
 	shell._touch.resize(n)
 	shell._normal.resize(n)
-	shell._draw_pos.resize(n)
-	shell._draw_normal.resize(n)
+	shell._normal_at.resize(n)
+	shell._points_image = Image.create_from_data(n, 3, false, Image.FORMAT_RGBF, shell._points_bytes())
+	shell._points_texture = ImageTexture.create_from_image(shell._points_image)
+	shell._material.set_shader_parameter(&"shell_points", shell._points_texture)
 	shell._center = center
 	shell._velocity = velocity
 	shell._low = center - Vector3.ONE * radius
@@ -263,7 +291,8 @@ func step(delta: float) -> void:
 	var held := holder != null
 	var radius := LiquidBody.radius_of(_volume)
 	var omega := TAU / (WOBBLE_PERIOD * sqrt(maxf(radius, 0.1)))
-	var tension := minf(TENSION_FACTOR * omega * omega, MAX_TENSION) * (HELD_TENSION if held else 1.0)
+	var tension := minf(TENSION_FACTOR * _mesh_scale * omega * omega, MAX_TENSION) * (HELD_TENSION if held else 1.0)
+	var viscosity := VISCOSITY * _mesh_scale
 	var unit := PackedVector3Array()
 	var size := 0.0
 	var carry := Vector3.ZERO
@@ -288,7 +317,7 @@ func step(delta: float) -> void:
 			sum += _pos[j]
 			vsum += _vel[j]
 		var inv := 1.0 / (last - first)
-		var acc := (sum * inv - p) * tension + (vsum * inv - v) * VISCOSITY
+		var acc := (sum * inv - p) * tension + (vsum * inv - v) * viscosity
 		if held:
 			var u := _rest[i]
 			var lump := (sin(u.x * 3.1 + u.y * 1.3 + stir) + sin(u.y * 3.7 - u.z * 2.2 - stir * 1.3) + sin(u.z * 4.3 + u.x * 2.9 + stir * 0.7)) * (AGITATION * size / 3.0)
@@ -332,6 +361,7 @@ func step(delta: float) -> void:
 			_landed_time += delta
 		if _volume < HANDOFF_VOLUME or _center.y < PhysicalObject.FALL_LIMIT:
 			_hand_off(world)
+	_dirty = true
 	last_step_ms = (Time.get_ticks_usec() - started) / 1000.0
 
 
@@ -397,9 +427,13 @@ func _collide(world: World, held: bool, delta: float) -> void:
 		if (clear <= 0.0 or was == 1 or was == 2) and grid != null:
 			var density := grid.sample(to)
 			if density > -CONTACT:
-				normal = LiquidBody._terrain_normal(grid, to, density)
-				if normal == Vector3.ZERO:
-					normal = Vector3.UP # Deep in the matter: out upwards.
+				if (was == 1 or was == 2) and to.distance_squared_to(_normal_at[i]) < NORMAL_REUSE * NORMAL_REUSE:
+					normal = _normal[i]
+				else:
+					normal = LiquidBody._terrain_normal(grid, to, density)
+					if normal == Vector3.ZERO:
+						normal = Vector3.UP # Deep in the matter: out upwards.
+					_normal_at[i] = to
 				to += normal * (density + CONTACT)
 				kind = 2 if normal.y >= FLOOR_NORMAL else 1
 				clear = 0.0
@@ -533,18 +567,14 @@ func _process(_delta: float) -> void:
 		_view.visible = false
 		return
 	_view.visible = true
+	var started := Time.get_ticks_usec()
+	# Its points go to the shader once per physics step (it blends between the last two).
+	if _dirty:
+		_dirty = false
+		_points_image.set_data(n, 3, false, Image.FORMAT_RGBF, _points_bytes())
+		_points_texture.update(_points_image)
 	var fraction := Engine.get_physics_interpolation_fraction()
-	for i in n:
-		_draw_pos[i] = _prev[i].lerp(_pos[i], fraction)
-		var normal := _grad[i]
-		_draw_normal[i] = normal.normalized() if normal.length_squared() > 1e-12 else Vector3.UP
-	var arrays := []
-	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX] = _draw_pos
-	arrays[Mesh.ARRAY_NORMAL] = _draw_normal
-	arrays[Mesh.ARRAY_INDEX] = _draw_tris
-	_mesh.clear_surfaces()
-	_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	_material.set_shader_parameter(&"shell_blend", fraction)
 	var grow := Vector3.ONE * 0.5
 	_view.custom_aabb = AABB(_low - grow, _high - _low + grow * 2.0)
 	# The ellipsoid the shader looks through: the form's held, the box round it free.
@@ -557,6 +587,15 @@ func _process(_delta: float) -> void:
 		axes = Basis.from_scale(half)
 	_material.set_shader_parameter(&"body_center", _center.lerp(_center + _velocity * get_physics_process_delta_time(), fraction))
 	_material.set_shader_parameter(&"body_axes_inverse", axes.inverse())
+	last_draw_ms = (Time.get_ticks_usec() - started) / 1000.0
+
+
+## Its points as the shader's texture holds them: the rows one after another, three floats a texel.
+func _points_bytes() -> PackedByteArray:
+	var bytes := _prev.to_byte_array()
+	bytes.append_array(_pos.to_byte_array())
+	bytes.append_array(_grad.to_byte_array())
+	return bytes
 
 #endregion
 
@@ -622,6 +661,69 @@ static func _build_topology() -> void:
 		for j: int in neighbours[k]:
 			_nb.append(j)
 	_nb_start[_rest.size()] = _nb.size()
+	var edges := 0
+	var edge_sum := 0.0
+	for k in _rest.size():
+		for e in range(_nb_start[k], _nb_start[k + 1]):
+			edges += 1
+			edge_sum += _rest[k].distance_to(_rest[_nb[e]])
+	var mean_edge := edge_sum / edges
+	_mesh_scale = (REFERENCE_EDGE / mean_edge) * (REFERENCE_EDGE / mean_edge)
+
+
+## The mesh shells are drawn with: each triangle of points (a, b, c) cut into DRAW_SEGMENTS² small
+## triangles. A vertex holds its weights on a, b and c (VERTEX) and their indices (UV: a, b; UV2.x:
+## c); the shader puts it on the curved patch through them. A vertex on an edge or a corner is
+## shared by the triangles that meet there (its place depends only on the points of that edge).
+static func _build_draw_mesh() -> void:
+	if _draw_mesh != null:
+		return
+	var n := DRAW_SEGMENTS
+	var weights := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	var uv2s := PackedVector2Array()
+	var indices := PackedInt32Array()
+	var known: Dictionary[int, int] = {}
+	var grid := PackedInt32Array()
+	grid.resize((n + 1) * (n + 1))
+	for f in range(0, _draw_tris.size(), 3):
+		var tri := PackedInt32Array([_draw_tris[f], _draw_tris[f + 1], _draw_tris[f + 2]])
+		for i in n + 1:
+			for j in n + 1 - i:
+				var w := PackedInt32Array([n - i - j, i, j])
+				# Its key: the points it lies between (in order) with their weights (16 bits each).
+				var parts: Array[int] = []
+				for k in 3:
+					if w[k] > 0:
+						parts.append(tri[k] * (n + 1) + w[k])
+				parts.sort()
+				var key := 0
+				for part in parts:
+					key = (key << 16) | part
+				if not known.has(key):
+					known[key] = weights.size()
+					weights.append(Vector3(w[0], w[1], w[2]) / n)
+					uvs.append(Vector2(tri[0], tri[1]))
+					uv2s.append(Vector2(tri[2], 0.0))
+				grid[i * (n + 1) + j] = known[key]
+		# The small triangles, turning the same way as (a, b, c).
+		for i in n:
+			for j in n - i:
+				indices.append_array([grid[i * (n + 1) + j], grid[(i + 1) * (n + 1) + j], grid[i * (n + 1) + j + 1]])
+				if i + j <= n - 2:
+					indices.append_array([grid[(i + 1) * (n + 1) + j], grid[(i + 1) * (n + 1) + j + 1], grid[i * (n + 1) + j + 1]])
+	var normals := PackedVector3Array()
+	normals.resize(weights.size())
+	normals.fill(Vector3.UP)
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = weights
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_TEX_UV2] = uv2s
+	arrays[Mesh.ARRAY_INDEX] = indices
+	_draw_mesh = ArrayMesh.new()
+	_draw_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 
 
 static func _middle(points: Array[Vector3], middles: Dictionary[int, int], a: int, b: int) -> int:

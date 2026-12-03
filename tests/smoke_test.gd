@@ -2474,7 +2474,8 @@ func _test_water_surface() -> void:
 	var slept := false
 	for i in 60 * 20:
 		await physics_frame
-		if water.awake_tile_count() == 0:
+		# (And its ground all read: each tile read in the background is redrawn.)
+		if water.awake_tile_count() == 0 and water.unread_tile_count() == 0:
 			slept = true
 			break
 	await _frames(WaterField.DRAW_TICKS + 2)
