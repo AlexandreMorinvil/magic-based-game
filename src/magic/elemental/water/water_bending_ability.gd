@@ -512,6 +512,7 @@ func _send_wave(intent: CharacterIntent) -> void:
 	if ground >= WaterField.WALL:
 		ground = caster.global_position.y
 	var wave := WaterWave.create(water, Vector3(middle.x, ground, middle.z), flat)
+	wave.sender = caster
 	world.liquids.add_big(wave)
 	shell.feed_wave = wave
 	shell.release(flat * WaterWave.SPEED + Vector3.DOWN * 4.0)

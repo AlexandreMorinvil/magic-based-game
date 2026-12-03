@@ -24,8 +24,17 @@ extends Node3D
 ##   fast, it throws spray (WaterDrops) and a crown of small bodies of water (LiquidBody), and makes a
 ##   splash. What is left below HANDOFF_VOLUME becomes parcels (or lands, if touching).
 ##
-## Not in the prototype: hitting characters and rocks (it goes through them), tearing apart (a mesh
-## can't split: only its crown and spray leave it), a ring form (the mesh would need a hole).
+## Bodies near it (each step: _find_bodies(), then _push_bodies()):
+## - Rocks keep its points out, as the terrain's matter does (a ray each, for the points in a rock's
+##   box), and take the momentum the points lose against them. A free point on a rock's top drains
+##   there, as on a floor.
+## - A rock or a character in its water is dragged along by it (WaterPush), and the water loses what
+##   it gives.
+## - Its points reaching a character fast strike it as a slug (a Hit). It passes through characters
+##   (a mesh can't open round them).
+##
+## Not in the prototype: tearing apart (a mesh can't split: only its crown and spray leave it), a
+## ring form (the mesh would need a hole).
 
 enum Form { BALL, WALL }
 
@@ -88,6 +97,15 @@ const CROWN_SPEED := 5.0
 const CROWN_BODIES := 10
 const CROWN_VOLUME := 0.08
 const CROWN_TIME := 0.4
+## Its points reaching a character at WaterPush.DAMAGE_SPEED or faster strike it with the momentum of
+## every point closing on it that passes within HIT_REACH (m) of its middle in the next HIT_LOOKAHEAD
+## (s), each point carrying an even share of its water: the whole slug, not the first point. Once
+## each HIT_COOLDOWN (s) for the same character.
+const HIT_REACH := 0.9
+const HIT_LOOKAHEAD := 0.12
+const HIT_COOLDOWN := 0.5
+## Let go of, it doesn't touch the character who held it for this long (s).
+const RELEASE_CLEAR := 0.3
 
 ## The mesh shared by every shell: rest directions (unit), triangles (counter-clockwise seen from
 ## outside: they enclose a positive volume), the same drawn the way round Godot draws front faces,
@@ -161,6 +179,26 @@ var _points_image: Image
 var _points_texture: ImageTexture
 ## A physics step moved it since its points were last uploaded.
 var _dirty := true
+## The character who last held it, untouched for _ignore_time more seconds.
+var _ignored: GameCharacter = null
+var _ignore_time := 0.0
+## Seconds before each character (instance id) can be struck again.
+var _hit_cooldowns: Dictionary[int, float] = {}
+## The bodies near it this step (_find_bodies()): rocks (with their boxes, grown by twice CONTACT,
+## and the momentum its points gave each, kg·m/s) and characters.
+var _rocks: Array[PhysicalObject] = []
+var _rock_boxes: Array[AABB] = []
+var _rock_pushes := PackedVector3Array()
+var _characters: Array[GameCharacter] = []
+## Time (µs) keeping its points out of rocks took in this step's _collide().
+var _rocks_usec := 0
+## Bodies it pushed in its last step (characters, rocks), and the time (ms) finding them, keeping
+## its points out of rocks and pushing them took (part of last_step_ms).
+var last_bodies := 0
+var last_bodies_ms := 0.0
+## The velocity change (m/s) its water's push back last gave its holder (WaterPush.recoil()): in its
+## last step while held, or when it was thrown.
+var last_recoil := Vector3.ZERO
 
 
 func _init() -> void:
@@ -251,19 +289,29 @@ func grab(character: GameCharacter) -> void:
 	form_velocity = Vector3.ZERO
 
 
-## Lets go, throwing it at `launch_velocity`: its front leaves a little faster than its back.
+## Lets go, throwing it at `launch_velocity`: its front leaves a little faster than its back. The
+## momentum the throw gives it pushes the one who held it back (WaterPush.recoil()).
 func release(launch_velocity: Vector3) -> void:
+	var thrower := holder
+	if holder != null:
+		_ignored = holder
+		_ignore_time = RELEASE_CLEAR
 	holder = null
 	var speed := launch_velocity.length()
-	if speed < 0.01:
+	if speed < 0.01 or _pos.is_empty():
 		return
 	var direction := launch_velocity / speed
 	var reach := 0.05
 	for i in _pos.size():
 		reach = maxf(reach, absf((_pos[i] - _center).dot(direction)))
+	var gained := Vector3.ZERO
 	for i in _pos.size():
 		var along := (_pos[i] - _center).dot(direction) / reach
-		_vel[i] = launch_velocity * (1.0 + THROW_SPREAD * along)
+		var launched := launch_velocity * (1.0 + THROW_SPREAD * along)
+		gained += launched - _vel[i]
+		_vel[i] = launched
+	if thrower != null:
+		last_recoil = WaterPush.recoil(thrower, -gained * (_volume * WaterField.DENSITY / _pos.size()))
 
 
 ## Forgets its water without giving it back (the arena's reset puts all the water back), and goes.
@@ -331,7 +379,14 @@ func step(delta: float) -> void:
 		_vel[i] = v
 		_next[i] = p + v * delta
 	_keep_volume()
+	var bodies_started := Time.get_ticks_usec()
+	_find_bodies(delta)
+	var collide_started := Time.get_ticks_usec()
 	_collide(world, held, delta)
+	var rocks_ms := _rocks_usec / 1000.0
+	var push_started := Time.get_ticks_usec()
+	_push_bodies(delta)
+	last_bodies_ms = (collide_started - bodies_started + Time.get_ticks_usec() - push_started) / 1000.0 + rocks_ms
 	# The velocities the moves made (contact and volume included), slowed along what it touches.
 	var low := Vector3.INF
 	var high := -Vector3.INF
@@ -418,6 +473,8 @@ func _collide(world: World, held: bool, delta: float) -> void:
 	var area_touching := 0.0
 	var landing := Array()
 	var fastest_in := 0.0
+	var point_mass := _volume * WaterField.DENSITY / maxi(_next.size(), 1)
+	_rocks_usec = 0
 	for i in _next.size():
 		var to := _next[i]
 		var was := _touch[i]
@@ -440,6 +497,28 @@ func _collide(world: World, held: bool, delta: float) -> void:
 			else:
 				clear = (-density - CONTACT) * 0.8
 		_clear[i] = clear
+		# Kept out of the rocks round it: a ray along its move, in a rock's box. The rock takes the
+		# momentum it loses.
+		var rocks_started := Time.get_ticks_usec() if not _rocks.is_empty() else 0
+		for r in _rocks.size():
+			if not _rock_boxes[r].has_point(to):
+				continue
+			var from := _pos[i]
+			var way := to - from
+			var hit := _liquids.cast_obstacle(from, to + way.normalized() * CONTACT if way.length_squared() > 1e-10 else to)
+			if hit.is_empty():
+				continue
+			var hit_normal: Vector3 = hit["normal"]
+			var placed: Vector3 = (hit["position"] as Vector3) + hit_normal * CONTACT
+			var struck := _rocks.find(hit["collider"])
+			_rock_pushes[struck if struck >= 0 else r] += (to - placed) * (point_mass / delta)
+			to = placed
+			kind = 2 if hit_normal.y >= FLOOR_NORMAL else 1
+			normal = hit_normal
+			_normal_at[i] = Vector3.INF # (Not the terrain's normal: never reused for it.)
+			break
+		if rocks_started > 0:
+			_rocks_usec += Time.get_ticks_usec() - rocks_started
 		if kind == 0 and not held and to.y < water_top and to.y < water.level_at(to):
 			kind = 3
 			normal = Vector3.UP
@@ -559,6 +638,180 @@ func _hand_off(world: World) -> void:
 
 #endregion
 
+#region Bodies near it
+
+## The bodies near it this step (_rocks, _characters): in its box, grown by more than its points
+## move in a step. Not the character holding it, nor for RELEASE_CLEAR the one who let it go.
+func _find_bodies(delta: float) -> void:
+	_rocks.clear()
+	_rock_boxes.clear()
+	_rock_pushes.clear()
+	_characters.clear()
+	last_bodies = 0
+	for id: int in _hit_cooldowns.keys():
+		_hit_cooldowns[id] -= delta
+		if _hit_cooldowns[id] <= 0.0:
+			_hit_cooldowns.erase(id)
+	_ignore_time -= delta
+	if _liquids == null:
+		return
+	var box := AABB(_low, _high - _low).grow(_velocity.length() * delta + 0.6)
+	var exclude: Array[RID] = []
+	if holder != null:
+		exclude.append(holder.get_rid())
+	elif _ignored != null and is_instance_valid(_ignored) and _ignore_time > 0.0:
+		exclude.append(_ignored.get_rid())
+	for body in _liquids.bodies_in(Transform3D(Basis.IDENTITY, box.get_center()), box.size, exclude):
+		if body is GameCharacter:
+			_characters.append(body as GameCharacter)
+		elif body is PhysicalObject:
+			var object := body as PhysicalObject
+			if object.is_dissolving() or object.is_emerging() or object.is_queued_for_deletion():
+				continue
+			_rocks.append(object)
+			_rock_boxes.append(WaterPush.bounds_of(object).grow(CONTACT * 2.0))
+			_rock_pushes.append(Vector3.ZERO)
+
+
+## What it does to the bodies near it this step, and they to it (after its points were kept out of
+## the rocks):
+## - each rock takes the momentum its points lost against it;
+## - a rock or character in its water (inside its ellipsoid, see _ellipsoid_inverse()) is dragged
+##   along by it at its mean velocity (WaterPush), a rock is lifted, and a character wades or swims
+##   in it (GameCharacter.feel_water());
+## - its points reaching a character fast strike it (_strike()).
+## What it gives by drag and strikes, all its points lose (an even change of velocity). Held, all it
+## gives (the rocks' pushes too) pushes its holder back (WaterPush.recoil()).
+func _push_bodies(delta: float) -> void:
+	if holder != null:
+		last_recoil = Vector3.ZERO
+	if _rocks.is_empty() and _characters.is_empty():
+		return
+	var world := _liquids.get_world() if _liquids != null else null
+	var mass := _volume * WaterField.DENSITY
+	var inverse := _ellipsoid_inverse()
+	var taken := Vector3.ZERO
+	var given := Vector3.ZERO
+	for r in _rocks.size():
+		var object := _rocks[r]
+		var push := _rock_pushes[r]
+		given += push
+		var box := _rock_boxes[r].grow(-CONTACT * 2.0)
+		var chord := _chord(inverse, box.get_center())
+		var wetted := maxf(minf(chord.y, box.end.y) - maxf(chord.x, box.position.y), 0.0)
+		var drag := Vector3.ZERO
+		if wetted > 0.0:
+			var width := (box.size.x + box.size.z) * 0.5
+			drag = WaterPush.drag(_velocity, object.linear_velocity, width * wetted, object.mass, delta) * object.mass
+			push += drag + WaterPush.lift(object, wetted / maxf(box.size.y, 0.01), delta)
+		if WaterPush.push_object(object, push):
+			taken += drag
+			last_bodies += 1
+	for character in _characters:
+		if character.is_dead:
+			continue
+		taken += _strike(character, mass, world)
+		var feet := character.global_position
+		var chord := _chord(inverse, feet)
+		var wetted := maxf(minf(chord.y, feet.y + character.get_body_height()) - maxf(chord.x, feet.y), 0.0)
+		if wetted <= 0.0:
+			continue
+		character.feel_water(chord.y, _velocity)
+		var change := WaterPush.drag(_velocity, character.velocity, 2.0 * character.get_body_radius() * wetted, character.mass, delta)
+		var impulse := change * character.mass
+		WaterPush.push_character(character, impulse, impulse.length() / delta)
+		taken += impulse
+		last_bodies += 1
+	given += taken
+	if holder != null:
+		last_recoil = WaterPush.recoil(holder, -given)
+	if taken != Vector3.ZERO and mass > 0.0:
+		var shift := -taken / mass * delta
+		for i in _next.size():
+			_next[i] += shift
+
+
+## Its points reaching `character` fast strike it as a slug (as LiquidBody._strike()): when a point
+## comes into its body this step closing at WaterPush.DAMAGE_SPEED or faster, the momentum of every
+## point closing on it that passes within HIT_REACH of its middle in the next HIT_LOOKAHEAD, each
+## carrying an even share of its water (`mass`, kg), makes one Hit. Once each HIT_COOLDOWN. Returns
+## the knockback given (kg·m/s).
+func _strike(character: GameCharacter, mass: float, world: World) -> Vector3:
+	var id := character.get_instance_id()
+	var target_velocity := character.velocity
+	if _hit_cooldowns.has(id) or (_velocity - target_velocity).length() < WaterPush.DAMAGE_SPEED * 0.5:
+		return Vector3.ZERO # (No point closes fast enough when the whole of it moves slowly.)
+	var radius := character.get_body_radius()
+	var feet := character.global_position
+	var bottom := feet.y + radius
+	var top := feet.y + maxf(character.get_body_height() - radius, radius)
+	var center := character.get_center()
+	# A point coming into its body (within its radius of the middle line of its capsule)?
+	var touching := -1
+	for i in _next.size():
+		var p := _next[i]
+		var axis := Vector3(feet.x, clampf(p.y, bottom, top), feet.z)
+		if p.distance_squared_to(axis) > radius * radius:
+			continue
+		var toward := axis - _pos[i]
+		toward = toward.normalized() if toward.length_squared() > 1e-6 else (center - _pos[i]).normalized()
+		var v := _vel[i]
+		if v.dot(toward) >= WaterPush.DAMAGE_SPEED and (v - target_velocity).dot(toward) >= WaterPush.DAMAGE_SPEED:
+			touching = i
+			break
+	if touching < 0:
+		return Vector3.ZERO
+	var point_mass := mass / _next.size()
+	var momentum := 0.0
+	var push := Vector3.ZERO
+	var fastest := 0.0
+	for i in _next.size():
+		var relative := _vel[i] - target_velocity
+		var offset := center - _pos[i]
+		var when := clampf(offset.dot(relative) / maxf(relative.length_squared(), 1e-6), 0.0, HIT_LOOKAHEAD)
+		if (offset - relative * when).length_squared() > HIT_REACH * HIT_REACH:
+			continue
+		var closing := relative.dot(offset.normalized())
+		if closing <= 0.0:
+			continue
+		momentum += point_mass * closing
+		push += relative * point_mass
+		fastest = maxf(fastest, closing)
+	_hit_cooldowns[id] = HIT_COOLDOWN
+	return WaterPush.strike(character, momentum, push, fastest >= WaterPush.DAMAGE_SPEED, _next[touching], self, world)
+
+
+## The ellipsoid its water is taken to fill, to tell what is in it (and for the shader's thickness):
+## the form's when held, the box round it when free, round its middle. Returns the change from world
+## space (relative to its middle) to its unit sphere.
+func _ellipsoid_inverse() -> Basis:
+	var axes: Basis
+	if holder != null:
+		var half := form_half_size(form, _volume)
+		axes = Basis(form_basis.x * half.x, form_basis.y * half.y, form_basis.z * half.z)
+	else:
+		var half := ((_high - _low) * 0.5).max(Vector3.ONE * 0.05)
+		axes = Basis.from_scale(half)
+	return axes.inverse()
+
+
+## Where a vertical line at `at` (its level position) goes into its water and comes out (the
+## heights, m, as x and y; y below x where it misses): through its ellipsoid (`inverse`, see
+## _ellipsoid_inverse()).
+func _chord(inverse: Basis, at: Vector3) -> Vector2:
+	var start := inverse * Vector3(at.x - _center.x, 0.0, at.z - _center.z)
+	var up := inverse * Vector3.UP
+	var a := up.length_squared()
+	var b := 2.0 * start.dot(up)
+	var c := start.length_squared() - 1.0
+	var disc := b * b - 4.0 * a * c
+	if disc <= 0.0 or a <= 0.0:
+		return Vector2(0.0, -1.0)
+	var root := sqrt(disc)
+	return Vector2(_center.y + (-b - root) / (2.0 * a), _center.y + (-b + root) / (2.0 * a))
+
+#endregion
+
 #region Drawing
 
 func _process(_delta: float) -> void:
@@ -578,15 +831,8 @@ func _process(_delta: float) -> void:
 	var grow := Vector3.ONE * 0.5
 	_view.custom_aabb = AABB(_low - grow, _high - _low + grow * 2.0)
 	# The ellipsoid the shader looks through: the form's held, the box round it free.
-	var axes: Basis
-	if holder != null:
-		var half := form_half_size(form, _volume)
-		axes = Basis(form_basis.x * half.x, form_basis.y * half.y, form_basis.z * half.z)
-	else:
-		var half := ((_high - _low) * 0.5).max(Vector3.ONE * 0.05)
-		axes = Basis.from_scale(half)
 	_material.set_shader_parameter(&"body_center", _center.lerp(_center + _velocity * get_physics_process_delta_time(), fraction))
-	_material.set_shader_parameter(&"body_axes_inverse", axes.inverse())
+	_material.set_shader_parameter(&"body_axes_inverse", _ellipsoid_inverse())
 	last_draw_ms = (Time.get_ticks_usec() - started) / 1000.0
 
 

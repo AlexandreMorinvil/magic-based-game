@@ -132,6 +132,11 @@ var _respawn_timer := 0.0
 ## Height of the water surface at the character (m), or -INF out of the water.
 var _water_level := -INF
 var _swimming := false
+## The surface of big water (a wave, a shell: see feel_water()) round the character, how fast it
+## moves (m/s, level), and the physics frame it was felt in.
+var _big_water_level := -INF
+var _big_water_velocity := Vector3.ZERO
+var _big_water_frame := -10
 
 ## What pressed on the character during the last physics step (see add_load()): the summed
 ## weight (kg, the way it pressed), the points weighted by it, and who pressed.
@@ -303,6 +308,33 @@ func get_height_share() -> float:
 	return lerpf(1.0, _flat_height / maxf(_stand_height, 0.01), _squash)
 
 
+## Big water (a wave, a shell) stands round the character this physics step, its surface at
+## `level` (m), moving at `velocity` (m/s): the character wades or swims in it as in the water lying
+## on the terrain, and swimming, it drifts with it (see get_current()).
+func feel_water(level: float, velocity: Vector3) -> void:
+	var frame := Engine.get_physics_frames()
+	if _big_water_frame != frame or level > _big_water_level:
+		_big_water_frame = frame
+		_big_water_level = level
+		_big_water_velocity = Vector3(velocity.x, 0.0, velocity.z)
+
+
+## How fast (m/s, level) the water the character is in moves: big water's (see feel_water()); the
+## water lying on the terrain counts as still.
+func get_current() -> Vector3:
+	return _big_water_velocity if Engine.get_physics_frames() - _big_water_frame <= 1 else Vector3.ZERO
+
+
+## Radius (m) of the body (its capsule).
+func get_body_radius() -> float:
+	return _capsule.radius if _capsule != null else 0.4
+
+
+## Height (m) of the body now, from its feet: less while a weight presses it down.
+func get_body_height() -> float:
+	return _stand_height * get_height_share()
+
+
 ## True while defeated by a weight (until it respawns).
 func is_crushed() -> bool:
 	return _crushed
@@ -404,6 +436,9 @@ func announce(kind: StringName, details: Dictionary = {}) -> void:
 func _update_water() -> void:
 	var water := world.water if world != null else null
 	_water_level = water.level_around(global_position, 0.6) if water != null else -INF
+	# Big water is stepped after the characters: what it felt last frame is where it is now.
+	if Engine.get_physics_frames() - _big_water_frame <= 1:
+		_water_level = maxf(_water_level, _big_water_level)
 	var submersion := get_submersion()
 	_swimming = submersion > (swim_depth - 0.25 if _swimming else swim_depth)
 

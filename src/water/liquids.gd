@@ -36,6 +36,8 @@ const LANDING_SPREAD := 1.5
 ## a big one from SPLAT_VOLUME (m³) of water, a drop's small splash for less.
 const SPLASH_MIN_SPEED := 3.0
 const SPLAT_VOLUME := 0.02
+## Most bodies (characters, rocks) one shell or wave feels at once (see bodies_in()).
+const MAX_BIG_CONTACTS := 16
 
 var _bodies: Array[LiquidBody] = []
 ## PROTOTYPE (prototype/mesh-water): big water drawn as meshes, stepped after the bodies: held or
@@ -48,6 +50,9 @@ var _space: PhysicsDirectSpaceState3D
 var _ray: PhysicsRayQueryParameters3D
 var _box: PhysicsShapeQueryParameters3D
 var _box_shape: BoxShape3D
+var _bodies_query: PhysicsShapeQueryParameters3D
+var _bodies_shape: BoxShape3D
+var _obstacle_ray: PhysicsRayQueryParameters3D
 var _drop_budget := 0.0
 var _splash_budget := 0.0
 ## Time (ms) the last physics step of all the bodies took (for measuring their cost).
@@ -65,6 +70,13 @@ func _init() -> void:
 	_box = PhysicsShapeQueryParameters3D.new()
 	_box.shape = _box_shape
 	_box.collision_mask = _ray.collision_mask
+	_bodies_shape = BoxShape3D.new()
+	_bodies_query = PhysicsShapeQueryParameters3D.new()
+	_bodies_query.shape = _bodies_shape
+	_bodies_query.collision_mask = PhysicsLayers.CHARACTERS | PhysicsLayers.OBJECTS
+	_obstacle_ray = PhysicsRayQueryParameters3D.new()
+	_obstacle_ray.collision_mask = PhysicsLayers.STRUCTURES | PhysicsLayers.OBJECTS
+	_obstacle_ray.hit_from_inside = false
 
 
 func _enter_tree() -> void:
@@ -187,6 +199,33 @@ func _step_big(delta: float) -> void:
 
 
 #region Shared by the bodies
+
+## The characters and rocks (and other physical objects) in a box of `size` m placed by `place`
+## (its middle and axes), apart from `exclude`: each once, at most MAX_BIG_CONTACTS of them. Big
+## water pushes them (WaterPush) and rocks block it.
+func bodies_in(place: Transform3D, size: Vector3, exclude: Array[RID]) -> Array[CollisionObject3D]:
+	var found: Array[CollisionObject3D] = []
+	if _space == null:
+		return found
+	_bodies_shape.size = size
+	_bodies_query.transform = place
+	_bodies_query.exclude = exclude
+	for result in _space.intersect_shape(_bodies_query, MAX_BIG_CONTACTS):
+		var body := result["collider"] as CollisionObject3D
+		if body != null and not found.has(body):
+			found.append(body)
+	return found
+
+
+## What blocks big water on the way from `from` to `to` (rocks, other physical objects,
+## structures; not characters, nor the terrain): intersect_ray()'s result.
+func cast_obstacle(from: Vector3, to: Vector3) -> Dictionary:
+	if _space == null:
+		return {}
+	_obstacle_ray.from = from
+	_obstacle_ray.to = to
+	return _space.intersect_ray(_obstacle_ray)
+
 
 ## Is anything a body can land on or hit (a rock, a character, a structure) in `box`, apart from
 ## `exclude`? Then its parcels look further, with a ray each (cast()).

@@ -29,6 +29,9 @@ enum Mode { NORMAL, DASH, MANTLE, SLAM }
 ## Surfaces whose normal points up less than this are walls (a ledge's face); steeper than the
 ## character's floor angle but walkable ones are floors.
 const WALL_MAX_NORMAL_Y := 0.6
+## Knocked off its feet in water as deep as its swim_depth, the ground slows the body only this
+## share as much as on dry ground (the water holds it up); in shallower water, in between.
+const SUBMERGED_GRIP := 0.3
 ## A ledge must be at least this level to stand on.
 const LEDGE_MIN_NORMAL_Y := 0.7
 ## What can be climbed: the terrain and structures (not loose objects, and not the invisible
@@ -451,11 +454,15 @@ func _apply_horizontal(delta: float) -> void:
 		top *= 0.25
 	var flat := _flat_velocity()
 	var speed := flat.length()
+	# Swimming, it strokes against the water, which carries it along (a current of big water).
+	var drift := body.get_current() if swimming else Vector3.ZERO
 	if staggered:
 		var rate := body.knockback_friction if on_floor else data.air_acceleration * body.stagger_air_control
-		flat = flat.move_toward(wish * top, rate * delta)
+		if on_floor:
+			rate *= lerpf(1.0, SUBMERGED_GRIP, clampf(body.get_submersion() / body.swim_depth, 0.0, 1.0))
+		flat = flat.move_toward(drift + wish * top, rate * delta)
 	elif swimming:
-		flat = flat.move_toward(wish * top, data.ground_acceleration * 0.3 * delta)
+		flat = flat.move_toward(drift + wish * top, data.ground_acceleration * 0.3 * delta)
 	elif on_floor:
 		if amount <= 0.001:
 			flat = flat.move_toward(Vector3.ZERO, data.ground_braking * delta)

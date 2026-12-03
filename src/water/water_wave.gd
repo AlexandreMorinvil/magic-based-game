@@ -23,8 +23,15 @@ extends Node3D
 ## lifts each vertex to its cell's surface, leaning it forward where its front is steep, white there.
 ## Drops (WaterDrops) are thrown off at its crest.
 ##
-## Not in the prototype: hitting characters and rocks, breaking over (a height field can't fold:
-## the lean only suggests it).
+## Bodies in its water (each step, before its water moves: _feel_bodies()):
+## - A rock at least BLOCK_SIZE across takes the cells it stands in: their ground is its top there,
+##   so the water heaps against it and runs round it (or over it, if it is low). The water's weight
+##   against its sides pushes it.
+## - Smaller rocks and characters stand in the water, which drags them along (WaterPush) and loses
+##   what it gives them. Strong enough, it knocks a character off its feet and carries it off, and
+##   its front strikes it (a Hit that knocks it back without hurting it).
+##
+## Not in the prototype: breaking over (a height field can't fold: the lean only suggests it).
 
 ## Cell size (m) and the window's size in cells (along the way it runs, across) of a wave the bender
 ## sends; of water that landed and spreads (a flood: wider, coarser).
@@ -71,10 +78,28 @@ const SPRAY_VOLUME := 0.003
 const STEEP := 0.25
 ## A cell whose ground is at least this high is a wall (outside the water's area).
 const WALL := 999.0
+## A rock (or other physical object) at least BLOCK_SIZE (m) across, both ways, takes the cells
+## where it stands at least BLOCK_HEIGHT (m) over their ground. Smaller ones only stand in the water.
+const BLOCK_SIZE := 0.8
+const BLOCK_HEIGHT := 0.1
+## Water pushing a character hard enough to knock it off its feet (WaterPush.FOOTING_FORCE) strikes
+## it too: the momentum of the water within HIT_REACH (m) of it, closing on it, makes a Hit that
+## knocks it back without hurting it. Once each HIT_COOLDOWN (s) for the same character.
+const HIT_REACH := 0.9
+const HIT_COOLDOWN := 1.0
+## The character who sent it isn't pushed by it for this long (s) after it starts.
+const SENDER_CLEAR := 1.0
 
+## Who sent it: not pushed by it for SENDER_CLEAR.
+var sender: GameCharacter = null
 ## Time (ms) its last physics step took, and its last redraw.
 var last_step_ms := 0.0
 var last_draw_ms := 0.0
+## Bodies (characters, rocks) its water pushed in its last step, cells rocks took, and the time
+## (ms) finding and pushing them took (part of last_step_ms).
+var last_bodies := 0
+var last_blocked := 0
+var last_bodies_ms := 0.0
 
 ## The grid meshes waves are drawn with, one per window size (length, width): a vertex per cell, at
 ## (i, 0, j) in cells.
@@ -84,9 +109,11 @@ static var _grids: Dictionary[Vector2i, ArrayMesh] = {}
 var _origin := Vector3.ZERO
 var _dir := Vector3.FORWARD
 var _side := Vector3.RIGHT
-## Per cell (i along, j across: j * LENGTH + i): water depth (m) and the ground's top (m).
+## Per cell (i along, j across: j * LENGTH + i): water depth (m), the ground's top (m) its water lies
+## on (a rock's top where one takes the cell), and the ground's top as read (without rocks).
 var _h := PackedFloat32Array()
 var _floor := PackedFloat32Array()
+var _ground := PackedFloat32Array()
 ## Velocities (m/s) on the faces: _u along (face i of row j between cells i - 1 and i: j * (LENGTH
 ## + 1) + i), _w across (face j of column i between cells j - 1 and j: j * LENGTH + i).
 var _u := PackedFloat32Array()
@@ -141,6 +168,32 @@ var _flow_texture: ImageTexture
 ## A physics step changed it since it was last drawn; the ground changed too (the window moved).
 var _dirty := true
 var _floor_dirty := true
+## The cells rocks take this step, and those they took the step before (as a set).
+var _blocked := PackedInt32Array()
+var _blocked_before: Dictionary[int, bool] = {}
+## The cells each rock (instance id) took, kept while neither it nor the window moves: [its
+## transform, the window's origin, its cells (PackedInt32Array), their tops (PackedFloat32Array)].
+var _rock_cells: Dictionary[int, Array] = {}
+## Seconds before each character (instance id) can be struck again.
+var _hit_cooldowns: Dictionary[int, float] = {}
+## How hard (N) the water pushed each character (instance id) this step and the step before: its
+## front strikes once the push stops growing (the front has come).
+var _forces: Dictionary[int, float] = {}
+var _forces_before: Dictionary[int, float] = {}
+## The water round a body as _sample_water() last found it: the cells looked at (corners,
+## inclusive), its mass (kg) at the body's height, its mean velocity (m/s), the highest it
+## stands against the body (m) and its highest surface (m). And what _closing_momentum() needs: the middle looked round (in
+## cells), how far (cells), and the body's bottom and top (m).
+var _sampled_lo := Vector2i.ZERO
+var _sampled_hi := Vector2i(-1, -1)
+var _sampled_mass := 0.0
+var _sampled_velocity := Vector3.ZERO
+var _sampled_wetted := 0.0
+var _sampled_surface := -INF
+var _sampled_middle := Vector2.ZERO
+var _sampled_reach := 0.0
+var _sampled_bottom := 0.0
+var _sampled_top := 0.0
 
 
 func _init() -> void:
@@ -182,6 +235,8 @@ static func create(water: WaterField, at: Vector3, direction: Vector3, placement
 	wave._h.resize(length * width)
 	wave._floor.resize(length * width)
 	wave._floor.fill(WALL)
+	wave._ground.resize(length * width)
+	wave._ground.fill(WALL)
 	wave._scale.resize(length * width)
 	wave._u.resize((length + 1) * width)
 	wave._w.resize(length * (width + 1))
@@ -309,7 +364,7 @@ func _let_out(c: int) -> void:
 	var i := c % _length
 	var j := c / _length
 	var at := _cell_position(i, j)
-	at.y = minf(_floor[c], 500.0)
+	at.y = minf(_ground[c], 500.0)
 	_out_points.append(at)
 	_out_volumes.append(h * _cell * _cell)
 
@@ -360,12 +415,12 @@ func _lie_down_some(count: int) -> void:
 			for i in range(bi, mini(bi + 3, _length)):
 				var c := j * _length + i
 				var h := _h[c]
-				if h <= 0.0 or _floor[c] >= WALL:
+				if h <= 0.0 or _ground[c] >= WALL:
 					continue
 				var v := h * _cell * _cell
 				volume += v
 				var p := _cell_position(i, j)
-				p.y = _floor[c]
+				p.y = _ground[c]
 				at += p * v
 				velocity += (_dir * (_u[j * (_length + 1) + i] + _u[j * (_length + 1) + i + 1]) + _side * (_w[c] + _w[c + _length])) * 0.5 * v
 				_h[c] = 0.0
@@ -399,6 +454,9 @@ func step(dt: float) -> void:
 		_dirty = true
 		last_step_ms = (Time.get_ticks_usec() - started) / 1000.0
 		return
+	var bodies_started := Time.get_ticks_usec()
+	_feel_bodies(dt)
+	last_bodies_ms = (Time.get_ticks_usec() - bodies_started) / 1000.0
 	var length := _length
 	var row_faces := _length + 1
 	var driven := _age < _drive_time
@@ -574,6 +632,8 @@ func _move_on() -> void:
 	_h.append(0.0)
 	_floor = _floor.slice(1)
 	_floor.append(0.0)
+	_ground = _ground.slice(1)
+	_ground.append(0.0)
 	_u = _u.slice(1)
 	_u.append(0.0)
 	_w = _w.slice(1)
@@ -587,6 +647,14 @@ func _move_on() -> void:
 	# The new front column's ground is read when its water comes near.
 	for j in _width:
 		_floor[j * length + length - 1] = WALL
+		_ground[j * length + length - 1] = WALL
+	# The cells rocks take moved back a cell with the rest (the first of each row went).
+	var shifted := PackedInt32Array()
+	for c in _blocked:
+		if c % length != 0:
+			shifted.append(c - 1)
+	_blocked = shifted
+	_rock_cells.clear()
 	_read_lo.x = maxi(_read_lo.x - 1, 0)
 	_read_hi.x = mini(_read_hi.x - 1, length - 2)
 	_floor_dirty = true
@@ -693,7 +761,9 @@ func _read_ground(from: Vector2i, to: Vector2i) -> void:
 		for i in range(lo.x, hi.x + 1):
 			if known and i >= old_lo.x and i <= old_hi.x:
 				continue
-			_floor[row + i] = _sample_floor(i, j)
+			var top := _sample_floor(i, j)
+			_floor[row + i] = top
+			_ground[row + i] = top
 	_read_lo = lo
 	_read_hi = hi
 	_floor_dirty = true
@@ -708,6 +778,378 @@ func _sample_floor(i: int, j: int) -> float:
 	_floor_low = minf(_floor_low, top)
 	_floor_high = maxf(_floor_high, top)
 	return top
+
+#endregion
+
+#region Bodies in its water
+
+## The bodies in its water this step, before its water moves: rocks big enough take the cells they
+## stand in (their tops become those cells' ground), and the water pushes every body in it, losing
+## what it gives (WaterPush).
+func _feel_bodies(dt: float) -> void:
+	# The cells rocks took last step get their ground back (they are found again below).
+	_blocked_before.clear()
+	for c in _blocked:
+		_blocked_before[c] = true
+		_floor[c] = _ground[c]
+	if not _blocked.is_empty():
+		_floor_dirty = true
+	_blocked.clear()
+	_forces_before = _forces
+	_forces = {}
+	for id: int in _hit_cooldowns.keys():
+		_hit_cooldowns[id] -= dt
+		if _hit_cooldowns[id] <= 0.0:
+			_hit_cooldowns.erase(id)
+	last_bodies = 0
+	last_blocked = 0
+	if _liquids == null or _wet_hi.x < _wet_lo.x:
+		_rock_cells.clear()
+		return
+	# The bodies round its water: in a box lined up with its window, over its wet cells and a few
+	# beyond (its water moves a cell a step at most).
+	var lo := (_wet_lo - Vector2i.ONE * 3).max(Vector2i.ZERO)
+	var hi := (_wet_hi + Vector2i.ONE * 3).min(Vector2i(_length - 1, _width - 1))
+	var low := _floor_low if _floor_low < INF else 0.0
+	var high := (_floor_high if _floor_high > -INF else 0.0) + _deepest
+	var middle := _origin + _dir * ((lo.x + hi.x) * 0.5 * _cell) + _side * ((lo.y + hi.y) * 0.5 * _cell)
+	middle.y = (low + high) * 0.5
+	var size := Vector3((hi.x - lo.x + 1) * _cell, high - low + 2.0, (hi.y - lo.y + 1) * _cell)
+	var exclude: Array[RID] = []
+	if sender != null and is_instance_valid(sender) and _age < SENDER_CLEAR:
+		exclude.append(sender.get_rid())
+	var objects: Array[PhysicalObject] = []
+	var characters: Array[GameCharacter] = []
+	for body in _liquids.bodies_in(Transform3D(Basis(_dir, Vector3.UP, _side), middle), size, exclude):
+		if body is GameCharacter:
+			characters.append(body as GameCharacter)
+		elif body is PhysicalObject:
+			objects.append(body as PhysicalObject)
+	# The rocks first: the cells they take (the water in them moved out), then what the water does to
+	# each.
+	var kept: Dictionary[int, Array] = {}
+	var taken: Array[PackedInt32Array] = []
+	for object in objects:
+		taken.append(_take_cells(object, kept))
+	_rock_cells = kept
+	last_blocked = _blocked.size()
+	_displace_from_blocked()
+	for k in objects.size():
+		_push_object(objects[k], taken[k], dt)
+	for character in characters:
+		_push_character(character, dt)
+
+
+## The cells `object` takes, if it is at least BLOCK_SIZE across and reaches down into the water: a
+## ray down each cell under its box finds its top there, which becomes the cell's ground. Found again
+## only when it or the window moved, or more ground was read (what was found goes into `kept`).
+## Returns the cells.
+func _take_cells(object: PhysicalObject, kept: Dictionary[int, Array]) -> PackedInt32Array:
+	var bounds := WaterPush.bounds_of(object)
+	if bounds.size.x < BLOCK_SIZE or bounds.size.z < BLOCK_SIZE or bounds.position.y > _floor_high + _deepest:
+		return PackedInt32Array()
+	var id := object.get_instance_id()
+	var place := object.global_transform
+	var known: Array = _rock_cells.get(id, [])
+	var cells: PackedInt32Array
+	var tops: PackedFloat32Array
+	if not known.is_empty() and known[0] == place and known[1] == _origin and known[4] == _read_lo and known[5] == _read_hi:
+		cells = known[2]
+		tops = known[3]
+	else:
+		cells = PackedInt32Array()
+		tops = PackedFloat32Array()
+		var under := _cells_under(bounds)
+		for j in range(under[0].y, under[1].y + 1):
+			for i in range(under[0].x, under[1].x + 1):
+				var c := j * _length + i
+				var ground := _ground[c]
+				if ground >= WALL:
+					continue
+				var at := _cell_position(i, j)
+				if at.x < bounds.position.x or at.x > bounds.end.x or at.z < bounds.position.z or at.z > bounds.end.z:
+					continue
+				var hit := _liquids.cast_obstacle(Vector3(at.x, bounds.end.y + 0.1, at.z), Vector3(at.x, ground - 0.05, at.z))
+				if hit.is_empty():
+					continue
+				var top: float = (hit["position"] as Vector3).y
+				if top >= ground + BLOCK_HEIGHT:
+					cells.append(c)
+					tops.append(top)
+	kept[id] = [place, _origin, cells, tops, _read_lo, _read_hi]
+	for k in cells.size():
+		var c := cells[k]
+		if tops[k] > _floor[c]:
+			if _floor[c] == _ground[c]:
+				_blocked.append(c) # (Not taken by another rock already this step.)
+			_floor[c] = tops[k]
+			_floor_high = maxf(_floor_high, tops[k])
+			_floor_dirty = true
+	return cells
+
+
+## The cells (first and last corners, inside the window) whose middles may lie over the level box of
+## `bounds`.
+func _cells_under(bounds: AABB) -> Array[Vector2i]:
+	var lo := Vector2(INF, INF)
+	var hi := Vector2(-INF, -INF)
+	for corner: Vector3 in [bounds.position, Vector3(bounds.end.x, 0.0, bounds.position.z), Vector3(bounds.position.x, 0.0, bounds.end.z), bounds.end]:
+		var rel := Vector3(corner.x - _origin.x, 0.0, corner.z - _origin.z)
+		var at := Vector2(rel.dot(_dir), rel.dot(_side)) / _cell
+		lo = lo.min(at)
+		hi = hi.max(at)
+	return [Vector2i(maxi(ceili(lo.x), 0), maxi(ceili(lo.y), 0)), Vector2i(mini(floori(hi.x), _length - 1), mini(floori(hi.y), _width - 1))]
+
+
+## Water lying in a cell a rock has just come into, the rock rising above it, goes to the cells
+## round it that no rock takes (it would be lying on the rock's top otherwise). Lower rocks lift
+## the water in their cells (it then runs off them).
+func _displace_from_blocked() -> void:
+	for c in _blocked:
+		var h := _h[c]
+		if h <= 0.0 or _blocked_before.has(c) or _floor[c] < _ground[c] + h:
+			continue
+		var i := c % _length
+		var j := c / _length
+		var free := PackedInt32Array()
+		if i > 0 and _floor[c - 1] == _ground[c - 1] and _ground[c - 1] < WALL:
+			free.append(c - 1)
+		if i < _length - 1 and _floor[c + 1] == _ground[c + 1] and _ground[c + 1] < WALL:
+			free.append(c + 1)
+		if j > 0 and _floor[c - _length] == _ground[c - _length] and _ground[c - _length] < WALL:
+			free.append(c - _length)
+		if j < _width - 1 and _floor[c + _length] == _ground[c + _length] and _ground[c + _length] < WALL:
+			free.append(c + _length)
+		if free.is_empty():
+			continue
+		var share := h / free.size()
+		for n in free:
+			_h[n] += share
+		_h[c] = 0.0
+		_wet_lo = _wet_lo.min(Vector2i(maxi(i - 1, 0), maxi(j - 1, 0)))
+		_wet_hi = _wet_hi.max(Vector2i(mini(i + 1, _length - 1), mini(j + 1, _width - 1)))
+
+
+## What the water does to `object` (a rock) this step:
+## - the weight of the water standing against the sides of the cells it takes (`cells`): half
+##   DENSITY × g × the depth against it² × a cell's width, on each side;
+## - the drag of the water running over it (or round it, for a rock that takes no cells);
+## - the lift of the water it displaces.
+## The drag is taken out of the water. (Where the water stops against a rock, it loses its momentum
+## in the step itself: its weight against the rock is what pushes it.)
+func _push_object(object: PhysicalObject, cells: PackedInt32Array, dt: float) -> void:
+	var bounds := WaterPush.bounds_of(object)
+	var force := Vector3.ZERO
+	var against := 0.0
+	if not cells.is_empty():
+		var length := _length
+		for c in cells:
+			var i := c % length
+			var j := c / length
+			var top := _floor[c]
+			var e := _depth_against(c - 1, top) if i > 0 else 0.0
+			force += _dir * (e * e)
+			against = maxf(against, e)
+			e = _depth_against(c + 1, top) if i < length - 1 else 0.0
+			force -= _dir * (e * e)
+			against = maxf(against, e)
+			e = _depth_against(c - length, top) if j > 0 else 0.0
+			force += _side * (e * e)
+			against = maxf(against, e)
+			e = _depth_against(c + length, top) if j < _width - 1 else 0.0
+			force -= _side * (e * e)
+			against = maxf(against, e)
+		force *= 0.5 * WaterField.DENSITY * WaterField.GRAVITY * _cell
+		_sample_cells(cells, bounds.position.y, bounds.end.y)
+	else:
+		_sample_water(bounds.get_center(), maxf(bounds.size.x, bounds.size.z) * 0.5 / _cell + 0.5, bounds.position.y, bounds.end.y)
+	var drag := Vector3.ZERO
+	if _sampled_mass > 0.0:
+		var width := (bounds.size.x + bounds.size.z) * 0.5
+		drag = WaterPush.drag(_sampled_velocity, object.linear_velocity, width * _sampled_wetted, object.mass, dt) * object.mass
+	var wetted := maxf(_sampled_wetted, against)
+	if wetted <= 0.0:
+		return
+	var push := force * dt + drag + WaterPush.lift(object, wetted / maxf(bounds.size.y, 0.01), dt)
+	if WaterPush.push_object(object, push):
+		last_bodies += 1
+		if drag != Vector3.ZERO:
+			_take_momentum(drag)
+
+
+## How deep (m) the water of cell `n` stands against the side of a rock rising to `top` (none if a
+## rock takes `n` too).
+func _depth_against(n: int, top: float) -> float:
+	if _floor[n] != _ground[n] or _h[n] <= DRY:
+		return 0.0
+	return clampf(top - _floor[n], 0.0, _h[n])
+
+
+## What the water does to `character` this step: it stands in it (wading or swimming: see
+## GameCharacter.feel_water()), and the water drags it along, knocking it off its feet if it
+## pushes hard enough (WaterPush). Then, once the push stops growing (the front has come), the front
+## strikes it (once each HIT_COOLDOWN). What the character gets, the water loses.
+func _push_character(character: GameCharacter, dt: float) -> void:
+	if character.is_dead:
+		return
+	var feet := character.global_position
+	var radius := character.get_body_radius()
+	var top := feet.y + character.get_body_height()
+	_sample_water(feet, radius / _cell + 0.5, feet.y, top)
+	if _sampled_mass <= 0.0:
+		return
+	character.feel_water(_sampled_surface, _sampled_velocity)
+	var change := WaterPush.drag(_sampled_velocity, character.velocity, 2.0 * radius * _sampled_wetted, character.mass, dt)
+	var impulse := change * character.mass
+	var force := impulse.length() / dt
+	var given := impulse
+	var id := character.get_instance_id()
+	var rising := force > float(_forces_before.get(id, 0.0))
+	_forces[id] = force
+	if force > WaterPush.FOOTING_FORCE and not rising and not _hit_cooldowns.has(id):
+		var flow := _sampled_velocity - character.velocity
+		flow.y = 0.0
+		_sample_water(feet, HIT_REACH / _cell, feet.y, top)
+		var closing := _closing_momentum(character.velocity, flow.normalized())
+		given += WaterPush.strike(character, closing, flow, false, character.get_center(), self, _liquids.get_world())
+		_hit_cooldowns[id] = HIT_COOLDOWN
+	WaterPush.push_character(character, impulse, force)
+	given.y = 0.0
+	_take_momentum(given)
+	last_bodies += 1
+
+
+## Looks at the water round a body standing at `center` (only its level position counts), within
+## `reach` cells of it, between the heights `bottom` and `top` (m): its mass at the body's height,
+## its mean velocity, the highest it stands against the body (the _sampled_* variables).
+func _sample_water(center: Vector3, reach: float, bottom: float, top: float) -> void:
+	var rel := Vector3(center.x - _origin.x, 0.0, center.z - _origin.z)
+	var fi := rel.dot(_dir) / _cell
+	var fj := rel.dot(_side) / _cell
+	_sampled_middle = Vector2(fi, fj)
+	_sampled_reach = reach
+	_sampled_bottom = bottom
+	_sampled_top = top
+	_sampled_lo = Vector2i(maxi(floori(fi - reach), 0), maxi(floori(fj - reach), 0))
+	_sampled_hi = Vector2i(mini(ceili(fi + reach), _length - 1), mini(ceili(fj + reach), _width - 1))
+	var depth := 0.0
+	var momentum := Vector3.ZERO
+	var wetted := 0.0
+	var surface := -INF
+	var row_faces := _length + 1
+	var reach2 := reach * reach
+	for j in range(_sampled_lo.y, _sampled_hi.y + 1):
+		var dj := j - fj
+		for i in range(_sampled_lo.x, _sampled_hi.x + 1):
+			var di := i - fi
+			if di * di + dj * dj > reach2:
+				continue
+			var c := j * _length + i
+			var h := _h[c]
+			if h <= DRY:
+				continue
+			var e := minf(_floor[c] + h, top) - maxf(_floor[c], bottom)
+			if e <= 0.0:
+				continue
+			depth += e
+			momentum += (_dir * (_u[j * row_faces + i] + _u[j * row_faces + i + 1]) + _side * (_w[c] + _w[c + _length])) * (0.5 * e)
+			wetted = maxf(wetted, e)
+			surface = maxf(surface, _floor[c] + h)
+	_sampled_mass = depth * _cell * _cell * WaterField.DENSITY
+	_sampled_velocity = momentum / depth if depth > 0.0 else Vector3.ZERO
+	_sampled_wetted = wetted
+	_sampled_surface = surface
+
+
+## As _sample_water(), for the water over `cells` (those a rock takes).
+func _sample_cells(cells: PackedInt32Array, bottom: float, top: float) -> void:
+	_sampled_lo = Vector2i(_length, _width)
+	_sampled_hi = Vector2i(-1, -1)
+	var depth := 0.0
+	var momentum := Vector3.ZERO
+	var wetted := 0.0
+	var surface := -INF
+	var row_faces := _length + 1
+	for c in cells:
+		var i := c % _length
+		var j := c / _length
+		_sampled_lo = _sampled_lo.min(Vector2i(i, j))
+		_sampled_hi = _sampled_hi.max(Vector2i(i, j))
+		var h := _h[c]
+		if h <= DRY:
+			continue
+		var e := minf(_floor[c] + h, top) - maxf(_floor[c], bottom)
+		if e <= 0.0:
+			continue
+		depth += e
+		momentum += (_dir * (_u[j * row_faces + i] + _u[j * row_faces + i + 1]) + _side * (_w[c] + _w[c + _length])) * (0.5 * e)
+		wetted = maxf(wetted, e)
+		surface = maxf(surface, _floor[c] + h)
+	_sampled_mass = depth * _cell * _cell * WaterField.DENSITY
+	_sampled_velocity = momentum / depth if depth > 0.0 else Vector3.ZERO
+	_sampled_wetted = wetted
+	_sampled_surface = surface
+
+
+## Of the water _sample_water() last looked at: the momentum (kg·m/s) of the part closing on a body
+## moving at `body_velocity` along `direction` (unit, level).
+func _closing_momentum(body_velocity: Vector3, direction: Vector3) -> float:
+	var momentum := 0.0
+	var row_faces := _length + 1
+	var reach2 := _sampled_reach * _sampled_reach
+	for j in range(_sampled_lo.y, _sampled_hi.y + 1):
+		var dj := j - _sampled_middle.y
+		for i in range(_sampled_lo.x, _sampled_hi.x + 1):
+			var di := i - _sampled_middle.x
+			if di * di + dj * dj > reach2:
+				continue
+			var c := j * _length + i
+			var h := _h[c]
+			if h <= DRY:
+				continue
+			var e := minf(_floor[c] + h, _sampled_top) - maxf(_floor[c], _sampled_bottom)
+			if e <= 0.0:
+				continue
+			var velocity := (_dir * (_u[j * row_faces + i] + _u[j * row_faces + i + 1]) + _side * (_w[c] + _w[c + _length])) * 0.5
+			var closing := (velocity - body_velocity).dot(direction)
+			if closing <= 0.0:
+				continue
+			momentum += e * closing
+	return momentum * _cell * _cell * WaterField.DENSITY
+
+
+## Takes `impulse` (kg·m/s, level) out of the water in the cells last looked at (_sample_water(),
+## _sample_cells()): all of it changes velocity by the same amount. Only faces beside water change
+## (a face between dry cells must stay still).
+func _take_momentum(impulse: Vector3) -> void:
+	var lo := _sampled_lo
+	var hi := _sampled_hi
+	if hi.x < lo.x or hi.y < lo.y:
+		return
+	var depth := 0.0
+	for j in range(lo.y, hi.y + 1):
+		for i in range(lo.x, hi.x + 1):
+			depth += _h[j * _length + i]
+	var mass := depth * _cell * _cell * WaterField.DENSITY
+	if mass <= 1e-3:
+		return
+	var along := -impulse.dot(_dir) / mass
+	var across := -impulse.dot(_side) / mass
+	var row_faces := _length + 1
+	if absf(along) > 1e-6:
+		for j in range(lo.y, hi.y + 1):
+			var row := j * _length
+			for i in range(lo.x, hi.x + 2):
+				if (i > 0 and _h[row + i - 1] > DRY) or (i < _length and _h[row + i] > DRY):
+					var f := j * row_faces + i
+					_u[f] = clampf(_u[f] + along, -MAX_SPEED, MAX_SPEED)
+	if absf(across) > 1e-6:
+		for j in range(lo.y, hi.y + 2):
+			for i in range(lo.x, hi.x + 1):
+				var f := j * _length + i
+				if (j > 0 and _h[f - _length] > DRY) or (j < _width and _h[f] > DRY):
+					_w[f] = clampf(_w[f] + across, -MAX_SPEED, MAX_SPEED)
+
 
 #endregion
 
