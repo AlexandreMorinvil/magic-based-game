@@ -2,7 +2,7 @@ extends "res://tests/smoke_test.gd"
 ## Scratch (prototype/mesh-water): stages giant water drawn out of the pond (a ball, a wall, thrown,
 ## sent as a wave, a wave lying down), checks that no water is lost, prints costs (steps, redraws,
 ## worst frames, GPU with the water drawn and hidden), and takes screenshots (with --shots=).
-## Scenes: --only=parcels,ball,wall,wave,lie,downcost (all by default; downcost: a wave lying down,
+## Scenes: --only=ball,wall,wave,lie,downcost (all by default; downcost: a wave lying down,
 ## timed, without shots). Run it in a window for the costs.
 ## Step 2 (big water pushes and is blocked): --only=sweep,nudge,rocks,slug,press,recoil (not run by
 ## default): a wave sweeps the dummy, a slow shallow flood only nudges it, a boulder and a small
@@ -49,8 +49,6 @@ func _run() -> void:
 	dummy_home = dummy.spawn_position
 	dummy_home_yaw = dummy.spawn_yaw
 	var old_scenes := only.is_empty() or not step2.any(func(word: String) -> bool: return only.has(word))
-	if old_scenes and _is_wanted("parcels"):
-		await _scene_parcels()
 	if old_scenes and _is_wanted("ball"):
 		await _scene_ball()
 	if old_scenes and _is_wanted("wall"):
@@ -76,12 +74,12 @@ func _run() -> void:
 		await _scene_recoil(60.0, false)
 		await _scene_recoil(10.0, false)
 		await _scene_recoil(60.0, true)
-		bending.shell_volume = 60.0
+		bending.draw_volume = 60.0
 	print("DONE failures=", failures)
 	quit(1 if failures > 0 else 0)
 
 
-## Draws the pond (as much as shell_volume) from its shore, facing the arena's middle afterwards.
+## Draws the pond (as much as draw_volume) from its shore, facing the arena's middle afterwards.
 func _draw_pond() -> LiquidShell:
 	await _pick_technique(WaterBendingAbility.BALL)
 	world.reset_arena()
@@ -98,40 +96,9 @@ func _draw_pond() -> LiquidShell:
 	var before := world.total_water_volume()
 	await _click()
 	var shell := bending.shell
-	_check("a click draws the pond into one surface", shell != null and shell.get_volume() > minf(20.0, bending.shell_volume * 0.9), "%.1f m³" % (shell.get_volume() if shell != null else 0.0))
+	_check("a click draws the pond into one surface", shell != null and shell.get_volume() > minf(20.0, bending.draw_volume * 0.9), "%.1f m³" % (shell.get_volume() if shell != null else 0.0))
 	_check("drawing loses nothing", absf(world.total_water_volume() - before) < 1e-3, "%.4f -> %.4f" % [before, world.total_water_volume()])
 	return shell
-
-
-## Today's water for comparison: 1 m³ of parcels held, from the same views.
-func _scene_parcels() -> void:
-	await _pick_technique(WaterBendingAbility.DROPS)
-	world.reset_arena()
-	await _frames(5)
-	magic.mastery = 4
-	magic.energy = magic.max_energy
-	var middle := Vector2(Arena.POND_CENTER.x, Arena.POND_CENTER.y)
-	var to_arena := (Vector2.ZERO - middle).normalized()
-	var shore := _shore_along(to_arena) + to_arena * 2.0
-	stand = Vector3(shore.x, 0.0, shore.y)
-	out_dir = Vector3(to_arena.x, 0.0, to_arena.y)
-	await _teleport(stand, atan2(out_dir.x, out_dir.z))
-	bending.draw_volume = 1.0
-	await _aim_at(Vector3(middle.x, Arena.POND_LEVEL, middle.y))
-	await _click()
-	await _aim_at(player.get_center() + out_dir * 30.0 + Vector3.UP * 0.5)
-	await _frames(90)
-	await _shot("parcels_01_held.png")
-	if bending.body != null:
-		var focus := bending.body.get_center()
-		var camera := _make_camera(focus + _side(out_dir) * 4.0 + Vector3.UP * 1.0 - out_dir * 1.0, focus)
-		await _shot("parcels_02_held_close.png")
-		camera.queue_free()
-		rig.camera.current = true
-	await _aim_at(player.get_center() + out_dir * 10.0 + Vector3.DOWN * 1.2)
-	await _click()
-	await _watch("parcels_03_thrown", stand + out_dir * 6.0, 8.0, [6, 14, 24])
-	await _pick_technique(WaterBendingAbility.BALL)
 
 
 func _scene_ball() -> void:
@@ -655,7 +622,7 @@ func _scene_press() -> void:
 ## off as a wave if `as_wave`): its water should push the bender back, braced and capped
 ## (WaterPush.recoil()), the more the more water.
 func _scene_recoil(volume: float, as_wave: bool) -> void:
-	bending.shell_volume = volume
+	bending.draw_volume = volume
 	var shell: LiquidShell = await _draw_pond()
 	if shell == null:
 		return

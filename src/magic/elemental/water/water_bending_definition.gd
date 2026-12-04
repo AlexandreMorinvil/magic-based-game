@@ -6,12 +6,10 @@ extends AbilityDefinition
 @export_group("Drawing water")
 ## How far from the caster water can be drawn out of a pond or a puddle (m).
 @export var draw_range := 12.0
-## Water (m³) a click draws out; while aiming at water, `adjust` (mouse wheel) changes it by
-## `draw_volume_step`, from `min_draw_volume` to what the caster can hold.
-@export var draw_volume := 0.25
-@export var min_draw_volume := 0.06
-@export var draw_volume_step := 0.05
-## Radius (m) of the water's surface it is taken from (more in the middle).
+## Water (m³) a click draws out at first (the mouse wheel changes it: see WaterBendingAbility).
+@export var draw_volume := 0.5
+## Radius (m) of the water's surface a small draw (WaterBendingAbility.DRAW_RADIUS_VOLUME) is taken
+## from (more in the middle; more water is taken from wider).
 @export var draw_radius := 1.0
 ## Standing in water at least this deep (m), the caster draws it from around them when not
 ## aiming at water.
@@ -22,34 +20,28 @@ extends AbilityDefinition
 @export var rise_height := 1.0
 ## How far away water already in the air can be taken hold of (m).
 @export var grab_range := 16.0
-## Energy cost of drawing water: a base cost plus a cost per m³; and of taking hold of water in
-## the air.
+## Energy cost of drawing water, and of taking hold of water in the air (whatever the water, for
+## now: prices per m³ come with handover 11 step 3).
 @export var draw_cost := 4.0
-@export var draw_cost_per_m3 := 16.0
 @export var grab_cost := 3.0
 
 @export_group("Control")
-## Most water (m³) the caster can hold at each mastery level (level 1 first).
-@export var capacity := PackedFloat32Array([0.2, 0.35, 0.6, 1.0])
+## Most water (m³) the caster can hold at each mastery level (level 1 first): steeply more, as rock
+## lifting.
+@export var capacity := PackedFloat32Array([20.0, 45.0, 80.0, 150.0])
 ## Strength of the caster's control at each mastery level (1 = the grip in `control_grip`).
 @export var control_strength := PackedFloat32Array([0.7, 0.85, 1.0, 1.2])
-## Most acceleration (m/s²) the control field gives the water at its middle, at a strength of 1.
-## It must beat gravity (about 13.7 m/s² on water) to hold water up: what it can't hold sags and
-## drips. It falls off with the square of the share of the way left to `control_radius` (m) from
-## the water's middle: water further out is let go of. (Held still, 0.25 m³ is held whole down to
-## a grip of about 30, sags and drips at about 24, and falls at about 20.)
+## A ball held along the aim (small water, see WaterBendingAbility.AIMED_HOLD_VOLUME): the most
+## acceleration (m/s²) the control field gives its water, at a strength of 1 (it must beat gravity,
+## about 13.7 m/s² on water, to hold it up: LiquidShell.grip).
 @export var control_grip := 90.0
-@export var control_radius := 1.2
-## Furthest (m) the form goes ahead of the water's middle towards where the water should be: the
-## water is drawn after it as fast as the control can draw it, and what is held least (furthest
-## out) trails behind, and is shed when it is moved too fast.
+## Furthest (m) its form goes ahead of the water's middle towards where the water should be: the
+## water is drawn after it as fast as the control can draw it.
 @export var control_lead := 0.6
-## How strongly the water's middle is brought to the form (1/s²), how quickly the water's velocity
-## comes to the form's (1/s), and how strongly stray water is gathered to the form (1/s²), at a
-## strength of 1 (stiffer for a stronger bender).
+## How strongly the water's middle is brought to the form (1/s²), and how quickly its velocity comes
+## to the form's (1/s), at a strength of 1 (stiffer for a stronger bender).
 @export var control_stiffness := 60.0
 @export var control_damping := 12.0
-@export var control_shaping := 10.0
 ## Share of the strength left when holding as much water as the caster can.
 @export var full_load_strength := 0.8
 ## Below this much energy the control weakens, down to `weakest_strength` of it at none.
@@ -57,12 +49,9 @@ extends AbilityDefinition
 @export var weakest_strength := 0.15
 ## Moved much faster than it can follow, the water slips from the control: past `slip_speed`
 ## (m/s) between where the water is asked to go and how it moves, the strength drops, down to
-## `slipping_strength` of it at three times that. What is held least (its edge) flies off.
+## `slipping_strength` of it at three times that, and the water lags behind (none is lost).
 @export var slip_speed := 8.0
 @export var slipping_strength := 0.3
-## Energy drained per second per m³ held. Energy doesn't come back meanwhile, and the water
-## slips away when it runs out.
-@export var hold_drain := 10.0
 
 @export_group("Holding")
 ## Default distance between the caster and the held water (m), its limits, and the change per

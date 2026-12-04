@@ -124,7 +124,7 @@ MagicSystem (abstract)            ElementalMagic                     ElementDefi
 Ability (abstract, runtime, one per caster)  ◀─ create_ability() ─  water_bending.tres): trigger button
   tick(intent) / cancel() / hint / target preview / focus point      + all tuning values
     ├── RockManipulationAbility
-    └── WaterBendingAbility ──▶ WaterControl (the control field holding a LiquidBody)
+    └── WaterBendingAbility ──▶ LiquidShell (one surface of water, held by its control field)
 ```
 
 - **`MagicSystem`** is the contract every kind of magic follows. It knows nothing about elements
@@ -158,7 +158,7 @@ Ability (abstract, runtime, one per caster)  ◀─ create_ability() ─  water_
   use `{primary}` / `{secondary}` / `{adjust}` placeholders, which the HUD replaces with the keys
   actually bound. The training dummy bends this way: `TrainingDummyController` (its attacks are
   a pause-menu setting) presses `switch_element`, `primary` and `secondary` and picks water techniques
-  (`CharacterIntent.technique`: Drops, Ball or Wave) on its own
+  (`CharacterIntent.technique`: Ball or Wave) on its own
   `ElementalMagic` (earth with bigger chunks, `earth_dummy.tres`, and water), so its throws cost
   energy, can be caught and land as matter like the player's. A few small hooks let an AI drive
   an ability without a crosshair: `MagicSystem.dormant` (not ticked while it stands still),
@@ -377,22 +377,20 @@ VoxelTerrain ──changed(box)──▶ WaterField ◀── bodies (World): ro
   rim (fewer for a trickle), so a strong pour falls as a sheet. Cost: at a full budget about 0.5 to
   0.65 ms per physics frame in a window, most of it the pairs (worked out every other frame, the
   bodies taking turns).
-- **Water bending: a control field, not a grip on a point.** `WaterBendingAbility` draws water out of
-  the field where the aim meets it (`intersect_ray()`, `take()`), or from around a bender standing
-  in it, into a `LiquidBody` that rises out of the surface, and holds it with a `WaterControl`: a
-  form (a ball in front of the bender now; a ring, a whip and a wall later) that each parcel is
-  pulled towards. The field's grip on a parcel (the most acceleration it gives it) is full at the
-  water's middle and falls off with the square of the distance, to nothing at the control radius,
-  past which water is let go of. It holds each parcel up first, as far as its grip beats gravity, and
-  moves it with what is left (three times that, at most what the middle has left), so water held
-  well moves as one. The grip comes from the control's strength: mastery, less with the load, less
-  as energy runs low, and less when the water is asked to move much faster than it can (the control
-  slips). The form leads the water by at most 0.6 m, so far water is drawn in rather than dropped.
-  So strong control holds a round ball (cohesion and pressure still shape it); weak control can't
-  hold the edge up and the water sags, necks and drips; shaking it too fast makes the control slip
-  and the edge flies off; the splitting `LiquidBody` already does makes those pieces free bodies,
-  and the held one keeps its largest group. Holding drains energy per m³ per second. Throwing is
-  `release()` with a launch velocity solved to the crosshair.
+- **Water bending: one surface of water, held by a control field.** `WaterBendingAbility` draws
+  water out of the field where the aim meets it (`intersect_ray()`, `take()`), out of a rock's tank,
+  or from around a bender standing in it, into a `LiquidShell` that rises out of the surface. All of
+  it, small throws (0.1 m³) to giant water (150 m³ at mastery 4), is a shell; `LiquidBody` parcels
+  are only loose water now (pours, splats, crowns and spray). The shell's points are pulled towards a form
+  (a ball or a wall) with a grip, stiffness, damping and shaping that come from the control's
+  strength: mastery, less with the load, less as energy runs low, and less when the water is asked
+  to move much faster than it can (the control slips and the water lags behind; held water never
+  loses any). A ball under 3 m³ is held along the aim; bigger water and walls stand in front of the
+  bender. Shells use 12, 42 or 162 points (`LiquidShell.level_for()`): 42 held, 162 from 3 m³, 12
+  for small water in flight; the level changes on grabbing and letting go. Throwing is `release()`
+  with a launch velocity solved to the crosshair. Small free shells (under 2 m³) land straight into
+  the field, splat on walls into parcels, and their crowns and spray are a share of their water;
+  bigger ones land through a flood (`WaterWave`). (Handover 11 step 4 rewrites this section.)
 - **Water meeting water.** No two waters pass through each other, and every meeting keeps the total.
   Two bodies whose parcels touch first `collide()`: along the line they meet on, their parcels come
   to a common speed (momentum kept), the water nearest the meeting throws spray, and `Liquids.clash()`

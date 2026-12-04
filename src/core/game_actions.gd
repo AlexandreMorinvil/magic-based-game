@@ -63,7 +63,7 @@ const CONTROL_ROWS := [
 	["Water: Ball / Wall held: click to throw (hold to charge) · let go of it", [ABILITY_PRIMARY, ABILITY_SECONDARY]],
 	["Water: Wave held: click to send it down as a wave along your aim", [ABILITY_PRIMARY]],
 	["Water: pick Ball or Wall while holding to reshape the water held", "1 - 9"],
-	["Water: Drops (for now): click on water in the air to take hold of it", [ABILITY_PRIMARY]],
+	["Water: click on water in the air to take hold of it", [ABILITY_PRIMARY]],
 	["Water: push away / pull closer (while holding)", [MANIPULATE_PUSH, MANIPULATE_PULL]],
 	["Reset the arena", [RESET_ARENA]],
 	["Show or hide controls", [TOGGLE_HELP]],

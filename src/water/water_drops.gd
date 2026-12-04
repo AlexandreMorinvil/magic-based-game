@@ -42,6 +42,8 @@ var _world: World
 var _ray: PhysicsRayQueryParameters3D
 var _excluding := RID()
 var _splash_budget := 0.0
+## Time (ms) its last physics step took (for measuring its cost).
+var last_step_ms := 0.0
 
 
 func _init() -> void:
@@ -89,6 +91,20 @@ func emit(at: Vector3, velocity: Vector3, drop_volume: float, source: PhysicsBod
 	return true
 
 
+## A bender gathers the drops within `radius` (m) of `at`, as much water as `most` (m³) at most: they
+## leave the air. Returns their water (m³).
+func take_within(at: Vector3, radius: float, most: float) -> float:
+	var taken := 0.0
+	var k := 0
+	while k < _positions.size():
+		if _positions[k].distance_squared_to(at) <= radius * radius and taken + _volumes[k] <= most:
+			taken += _volumes[k]
+			_remove(k)
+			continue
+		k += 1
+	return taken
+
+
 ## How many drops are in the air.
 func count() -> int:
 	return _positions.size()
@@ -118,7 +134,9 @@ func clear() -> void:
 func _physics_process(delta: float) -> void:
 	_splash_budget = minf(_splash_budget + SPLASH_EFFECTS_PER_SECOND * delta, 3.0)
 	if _positions.is_empty():
+		last_step_ms = 0.0
 		return
+	var started := Time.get_ticks_usec()
 	var water := _world.water if _world != null else null
 	var space := get_world_3d().direct_space_state
 	var gravity := Vector3.DOWN * float(ProjectSettings.get_setting("physics/3d/default_gravity", 9.8)) * GRAVITY_SCALE
@@ -160,6 +178,7 @@ func _physics_process(delta: float) -> void:
 		shell.take_in(lot[1] / amount, amount, lot[2] / amount, false)
 		if _world != null and _world.liquids != null:
 			_world.liquids.taken_into_shells += amount
+	last_step_ms = (Time.get_ticks_usec() - started) / 1000.0
 
 
 ## The shells of water (LiquidShell) drops can come into now, each with the box round it.

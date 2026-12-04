@@ -1,4 +1,4 @@
-[gd_resource type="Resource" script_class="ElementDefinition" load_steps=9 format=3]
+[gd_resource type="Resource" script_class="ElementDefinition" load_steps=8 format=3]
 
 [ext_resource type="Script" path="res://src/magic/ability_definition.gd" id="1_abdef"]
 [ext_resource type="Resource" path="res://data/magic/water/water_bending.tres" id="2_wbend"]
@@ -23,16 +23,10 @@ id = &"wave"
 display_name = "Wave"
 description = "Draws water into a ball; click to send it down as a wave running along your aim."
 
-[sub_resource type="Resource" id="Resource_drops"]
-script = ExtResource("4_tech")
-id = &"drops"
-display_name = "Drops"
-description = "Interim: today's small water (parcels), until shells take it over."
-
 [resource]
 script = ExtResource("3_elem")
 id = &"water"
 display_name = "Water"
 color = Color(0.36, 0.68, 0.96, 1)
 abilities = Array[ExtResource("1_abdef")]([ExtResource("2_wbend")])
-techniques = Array[ExtResource("4_tech")]([SubResource("Resource_ball"), SubResource("Resource_wall"), SubResource("Resource_wave"), SubResource("Resource_drops")])
+techniques = Array[ExtResource("4_tech")]([SubResource("Resource_ball"), SubResource("Resource_wall"), SubResource("Resource_wave")])

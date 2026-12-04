@@ -49,9 +49,9 @@ var water: WaterField:
 		return arena.water if arena != null else null
 ## Breaks and dents matter under blows: rocks knocking together or into the ground, blasts.
 var breakage: Breakage
-## Drops of water in the air (the lone small parcels bodies of water break into).
+## Drops of water in the air (spray, and the lone small parcels loose water breaks into).
 var drops: WaterDrops
-## Bodies of water in the air (LiquidBody): poured, held, thrown.
+## Loose bodies of water in the air (LiquidBody): poured, splashed, shed.
 var liquids: Liquids
 ## The water held in rocks' hollows (each WaterPocket adds itself while it is in the world).
 var water_pockets: Array[WaterPocket] = []

@@ -6,8 +6,8 @@ extends CharacterController
 ## It can also bend (set_attacks(), from the pause menu): it then stands as a turret and attacks
 ## its target with its own magic (the dummy's ElementalMagic, dormant until then), through the same
 ## logical buttons a player uses. One attack: it aims at the ground near it and tears a chunk of
-## earth out, or at water and draws some out (picking its water technique as a player does: Drops
-## for a small attack, Ball or Wave for a large one); it waits until it holds it, aims where its
+## earth out, or at water and draws some out (picking its water technique as a player does: Ball for
+## a throw, small or large, or Wave for a large wave); it waits until it holds it, aims where its
 ## target will be when it gets there, charges and throws (or sends large water down as a wave
 ## running at its target). Earth, water or both in turn; small, large or both.
 ## A hit that staggers it makes it lose what it holds. It draws water only within reach of it, so
@@ -41,7 +41,7 @@ const SHORE_DEPTH := 0.1
 ## Width (m) of the chunk of earth it tears out for a small and for a large attack.
 @export var small_rock_size := 0.7
 @export var large_rock_size := 1.7
-## Water (m³) it draws for a small attack, and for a large one (held as one surface: Ball or Wave).
+## Water (m³) it draws for a small attack, and for a large one (thrown as a ball, or sent as a wave).
 @export var small_water_volume := 0.35
 @export var large_water_volume := 5.0
 ## Share of its large water attacks sent as a wave along the ground instead of thrown.
@@ -260,15 +260,12 @@ func _prepare(ability: Ability) -> void:
 		rocks.chunk_size = clampf(large_rock_size if _large else small_rock_size, rocks.data.min_chunk_size, rocks.data.max_chunk_size)
 	var water := ability as WaterBendingAbility
 	if water != null:
-		water.shell_volume = large_water_volume
-		water.draw_volume = minf(small_water_volume, water.get_capacity())
+		water.draw_volume = minf(large_water_volume if _large else small_water_volume, water.get_capacity())
 
 
 ## The water technique for this attack (picked through its intent, as the number keys do for a
-## player): Drops for a small attack, Ball for a large throw, Wave for a large wave.
+## player): Wave for a large wave, Ball for a throw.
 func _water_technique() -> StringName:
-	if not _large:
-		return WaterBendingAbility.DROPS
 	return WaterBendingAbility.WAVE if _as_wave else WaterBendingAbility.BALL
 
 
@@ -381,8 +378,8 @@ func _throw_speed(ability: Ability) -> float:
 		if _as_wave:
 			return WaterWave.SPEED
 		var charge := clampf(charge_time / water.data.charge_time, 0.0, 1.0)
-		var speed := WaterBendingAbility.SHELL_THROW_SPEED if water.state == WaterBendingAbility.State.HOLDING_SHELL else water.data.throw_speed
-		return speed * lerpf(1.0, water.data.charge_speed_multiplier, charge)
+		var held := water.shell.get_volume() if is_instance_valid(water.shell) else water.draw_volume
+		return water.get_throw_speed(held) * lerpf(1.0, water.data.charge_speed_multiplier, charge)
 	return 15.0
 
 

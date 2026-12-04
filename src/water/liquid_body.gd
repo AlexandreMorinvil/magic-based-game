@@ -1,7 +1,8 @@
 class_name LiquidBody
 extends Node3D
-## A body of water in the air: water held up by magic, a slug of water thrown, water pouring out of
-## a rock's hollow. It is not one rigid ball but a small cloud of parcels: 4 to 32 points, each
+## A body of loose water in the air, which nobody holds: a splash, a drip shed by water held, the crown
+## a landing throws up, small water that splatted on a wall, water pouring out of a rock's hollow.
+## (Water bent by magic is one surface: LiquidShell.) It is not one rigid ball but a small cloud of parcels: 4 to 32 points, each
 ## carrying a share of its water, held together the way water holds together:
 ## - Cohesion: each pair of parcels near each other is pulled back towards a rest distance, as
 ##   surface tension does, hardest halfway to a break distance and less from there, so the most
@@ -22,10 +23,8 @@ extends Node3D
 ## parcel, only while something is near the body) it doesn't land on: it touches it (_touch()).
 ## What of its speed went into the surface spreads out along it, away from the middle of the water
 ## (a slug thrown at a wall splats), it clings a little, and it slides down along the surface,
-## slowed by it, until it reaches a floor, or drips off an overhang. Held water touches the ground
-## too, without landing: nothing strips water from its holder (water bending is precise: what the
-## bender holds is only lost when the control lets it go). Parcels flying into a character hit it,
-## from their momentum (as a PhysicalObject does), then run off it.
+## slowed by it, until it reaches a floor, or drips off an overhang. Parcels flying into a character
+## hit it, from their momentum (as a PhysicalObject does), then run off it.
 ##
 ## Free water hitting something hard throws spray: a share of each parcel's water, more the harder
 ## it hit, leaves as drops (WaterDrops) flung off the surface (_spray()). The parcels of one body
@@ -35,10 +34,7 @@ extends Node3D
 ## Its water is never lost: World counts it (total_water_volume(), through Liquids), and the
 ## arena's reset discards it with the rest of the water, which is put back where it was.
 ##
-## Magic holds it through its own small API (it is not a RigidBody): can_be_grabbed_by(), grab(),
-## set_control(), release(). Held, its parcels are pulled by a control field (WaterControl) towards
-## a form, with a grip that weakens away from the form: weak control, or a form moved faster than
-## the grip can follow, lets the water furthest out sag, drip and break off.
+## Magic doesn't hold it: a bender taking hold of it gathers it into a shell (take_all()).
 ##
 ## Drawn as one smooth surface (liquid_body.gdshader): its parcels blended into each other in a box
 ## around it, so that neighbours read as one surface, a stretched link as a thin neck, and two
@@ -52,15 +48,10 @@ extends Node3D
 const MIN_PARCELS := 4
 const MAX_PARCELS := 32
 const PARCEL_VOLUME := 0.012
-## Gravity on the water, as on a free object (PhysicalObject.free_gravity_scale) (held water feels
-## it too: the control field holds it up as far as its grip allows); how quickly the air slows it
-## (1/s).
+## Gravity on the water, as on a free object (PhysicalObject.free_gravity_scale); how quickly the air
+## slows it (1/s).
 const GRAVITY_SCALE := 1.4
 const AIR_DRAG := 0.15
-## Held by a control field (WaterControl), a parcel is moved with this many times the grip it has
-## left once it is held up, at most the grip left at the water's middle: the water held well
-## enough moves as one, the water barely held up trails.
-const CONTROL_MOVE_GAIN := 3.0
 ## The air pushes on the water it reaches: on a parcel with no neighbours, AIR_FRICTION (1/m) times
 ## its speed squared, against its motion (m/s²); less the more neighbours shield it, none with
 ## SHIELDED neighbours or more. Fast water loses the parcels on its outside first: they trail
@@ -130,15 +121,8 @@ const SPRAY_LAUNCH_MAX := 0.6
 ## surface they hit otherwise.
 const IMPACT_WINDOW := 0.1
 const SPLASH_DEPTH := 0.15
-## Thrown, the water at the front of it leaves faster than the water at the back, by up to
-## THROW_SPREAD of the throw's speed either way, plus a random THROW_JITTER of it: the slug draws
-## out and breaks up as it flies.
-const THROW_SPREAD := 0.15
-const THROW_JITTER := 0.03
-## Water running out of a rock doesn't touch that rock for this long (s) after it left it. Water
-## thrown (or a piece breaking off water in flight) goes through its former holder for RELEASE_CLEAR
-## (s); water spilling from water still held goes through its holder until it lands (a bender's own
-## drips and shed edge never knock it).
+## Water running out of a rock doesn't touch that rock for this long (s) after it left it. A piece
+## breaking off water that ignores someone for a while ignores them for RELEASE_CLEAR (s) at most.
 const SOURCE_CLEAR := 0.5
 const RELEASE_CLEAR := 0.3
 ## Fed by a pour (feed()) within this long (s), it is still the pour's stream.
@@ -192,11 +176,11 @@ const MAX_STREAK := 1.6
 static var _sphere: SphereMesh
 static var _box: BoxMesh
 
-## The character holding it with magic, or null when it is free.
-var holder: GameCharacter = null
 ## The rock whose hollow it pours out of, if it does: its water doesn't fall back in there.
 var poured_from: Rock
 
+## Time (ms) its last redraw took (for measuring its cost).
+var last_draw_ms := 0.0
 ## The parcels: where each is, where it was a step ago (drawn between the two), its velocity
 ## (m/s), its water (m³), its radius (m) and the physics frame it came into the air.
 var _pos := PackedVector3Array()
@@ -215,9 +199,7 @@ var _low := Vector3.ZERO
 var _high := Vector3.ZERO
 var _largest_radius := 0.0
 
-## The control field holding it while it is held (see WaterControl).
-var _control := WaterControl.new()
-## The character it ignores (its former holder, just after a throw) and for how long (s).
+## The character it goes through (the holder of the water it was shed from) and for how long (s).
 var _ignored: GameCharacter
 var _ignore_time := 0.0
 ## The shell (LiquidShell) it was thrown out of, which it doesn't go back into for _left_time (s).
@@ -392,54 +374,6 @@ func is_discarded() -> bool:
 
 #endregion
 
-#region Holding it
-
-func can_be_grabbed_by(character: GameCharacter) -> bool:
-	return not _discarded and not _pos.is_empty() and (holder == null or holder == character)
-
-
-## Takes control of it: its parcels are held by a control field, a ball where it is until told
-## otherwise (set_control()), and it goes through its holder.
-func grab(character: GameCharacter) -> void:
-	holder = character
-	_control = WaterControl.new()
-	_control.center = get_center()
-	_ignored = character
-	_ignore_time = INF
-
-
-## While held: the control field holding it (the holder keeps it and changes it as it moves).
-func set_control(control: WaterControl) -> void:
-	_control = control
-
-
-## The control field holding it (meaningful while it is held).
-func get_control() -> WaterControl:
-	return _control
-
-
-## Lets go, throwing it at `launch_velocity`: its front leaves a little faster than its back (it
-## draws out as it flies). The former holder is ignored for `ignore_holder_for` seconds.
-func release(launch_velocity: Vector3, ignore_holder_for := RELEASE_CLEAR) -> void:
-	if holder != null:
-		_ignored = holder
-		_ignore_time = maxf(ignore_holder_for, 0.0)
-	holder = null
-	var speed := launch_velocity.length()
-	if speed < 0.01:
-		return
-	var direction := launch_velocity / speed
-	var center := get_center()
-	var reach := 0.0
-	for k in _pos.size():
-		reach = maxf(reach, absf((_pos[k] - center).dot(direction)))
-	reach = maxf(reach, 0.05)
-	for k in _pos.size():
-		var along := (_pos[k] - center).dot(direction) / reach
-		var jitter := Vector3(randf_range(-1.0, 1.0), randf_range(-1.0, 1.0), randf_range(-1.0, 1.0)) * THROW_JITTER * speed
-		_vel[k] = launch_velocity * (1.0 + THROW_SPREAD * along) + jitter
-
-#endregion
 
 #region Feeding and moving water in and out
 
@@ -613,39 +547,6 @@ func collide(other: LiquidBody) -> float:
 	return closing
 
 
-## Held by two different benders, it and `other` don't merge: each holds its own. Where their parcels
-## overlap they are pushed apart (each by the other's share of the water), and the speed at which
-## they close on each other stops, shared between them so the momentum is kept: the two waters press
-## against each other.
-func repel(other: LiquidBody) -> void:
-	var reach := other.get_bounds().grow(_largest_radius)
-	for i in _pos.size():
-		var p := _pos[i]
-		if not reach.has_point(p):
-			continue
-		var vi := _vel[i]
-		var mi := _vol[i]
-		for j in other._pos.size():
-			var apart := other._pos[j] - p
-			var sum := (_rad[i] + other._rad[j]) * REST
-			var d2 := apart.length_squared()
-			if d2 >= sum * sum:
-				continue
-			var d := sqrt(d2)
-			var normal := apart / d if d > 1e-5 else (other.get_center() - get_center()).normalized()
-			var mj := other._vol[j]
-			var share := mj / (mi + mj)
-			var overlap := sum - d
-			p -= normal * (overlap * share)
-			other._pos[j] += normal * (overlap * (1.0 - share))
-			var closing := (vi - other._vel[j]).dot(normal)
-			if closing > 0.0:
-				vi -= normal * (closing * share)
-				other._vel[j] += normal * (closing * (1.0 - share))
-		_pos[i] = p
-		_vel[i] = vi
-
-
 ## Its parcels coming into `shell`'s water go into it (LiquidShell.take_in()) where they came in, and
 ## leave this body: the whole of each one's move this step is looked at (LiquidShell.entry()), so none
 ## slips through, however fast, nor past a wall's edge. A parcel already in its water when the step
@@ -681,6 +582,23 @@ func give_to(shell: LiquidShell) -> Vector2:
 	return given
 
 
+## A bender takes hold of it: all its water leaves it (gathered into a shell) and it is gone. Returns
+## its water (m³).
+func take_all() -> float:
+	var taken := get_volume()
+	_discarded = true
+	_clear_parcels()
+	queue_free()
+	return taken
+
+
+## It goes through `character` for `seconds` (water shed off what they hold never knocks them).
+func ignore_for(character: GameCharacter, seconds: float) -> void:
+	if character != null:
+		_ignored = character
+		_ignore_time = seconds
+
+
 ## It was thrown out of `shell` (a crown it threw up): it doesn't go back into it for `seconds`.
 func leave_shell(shell: LiquidShell, seconds: float) -> void:
 	_left_shell = shell
@@ -691,7 +609,6 @@ func leave_shell(shell: LiquidShell, seconds: float) -> void:
 ## terrain is put back where it was), and goes.
 func discard() -> void:
 	_discarded = true
-	holder = null
 	_clear_parcels()
 	queue_free()
 
@@ -739,36 +656,12 @@ static func gravity() -> float:
 	return float(ProjectSettings.get_setting("physics/3d/default_gravity", 9.8)) * GRAVITY_SCALE
 
 
-## Gravity, the air, and, while held, the control field. The field's grip on a parcel is all of
-## it at the water's middle and less further out, none past its reach (that water is let go of,
-## and falls). It holds the parcel up first, as far as its grip allows (a grip weaker than gravity
-## lets it sag), and with what is left it moves it: brings the water's middle to the form, gathers
-## it to the form and matches the form's velocity. What is left is multiplied by CONTROL_MOVE_GAIN
-## (up to what is left at the middle), so the water held well enough moves as one; water held up
-## with little to spare is moved little, and is left behind when the water moves fast.
+## Gravity and the air.
 func _apply_forces(delta: float) -> void:
 	var fall := Vector3.DOWN * gravity()
 	var drag := exp(-AIR_DRAG * delta)
-	if holder == null:
-		for i in _vel.size():
-			_vel[i] = (_vel[i] + fall * delta) * drag
-		return
-	var control := _control
-	var middle := get_center()
-	var weight := fall.length()
-	var top := control.grip - weight
-	var carry := (control.center - middle) * control.stiffness
-	var reach := maxf(control.reach, 0.01)
 	for i in _vel.size():
-		var v := _vel[i]
-		var p := _pos[i]
-		var hold := 1.0 - p.distance_to(middle) / reach
-		var grip := control.grip * hold * hold if hold > 0.0 else 0.0
-		if grip <= weight:
-			_vel[i] = (v + fall * (1.0 - grip / weight) * delta) * drag
-			continue
-		var wanted := carry + (control.target_for(p) - p) * control.shaping + (control.velocity - v) * control.damping
-		_vel[i] = (v + wanted.limit_length(minf((grip - weight) * CONTROL_MOVE_GAIN, top)) * delta) * drag
+		_vel[i] = (_vel[i] + fall * delta) * drag
 
 
 ## One pass over every pair of parcels within the break distance: pushed apart closer than the
@@ -871,16 +764,15 @@ func _move_and_land(delta: float) -> void:
 	# What its water gives the rocks it touches (momentum, kg·m/s), given them after its parcels moved.
 	var pushes: Dictionary[PhysicalObject, Vector3] = {}
 	# Free water coming down into a wave's water lands in it.
-	var waves: Array[WaterWave] = _liquids.waves_near(swept) if holder == null else ([] as Array[WaterWave])
+	var waves: Array[WaterWave] = _liquids.waves_near(swept)
 	var source_exclude: Array[RID] = []
 	source_exclude.append_array(exclude)
 	if poured_from != null and is_instance_valid(poured_from):
 		source_exclude.append(poured_from.get_rid())
-	# The highest water under it (free water lands in it; held water is pulled out of it). Deep water
-	# lies level, so a few points under it find it (shallower water lies on the ground, which the
-	# terrain's matter finds).
+	# The highest water under it (it lands in it). Deep water lies level, so a few points under it find
+	# it (shallower water lies on the ground, which the terrain's matter finds).
 	var water_top := -INF
-	if water != null and holder == null:
+	if water != null:
 		var columns := Vector2i(ceili(swept.size.x / WATER_SAMPLING), ceili(swept.size.z / WATER_SAMPLING))
 		for x in columns.x + 1:
 			for z in columns.y + 1:
@@ -919,12 +811,12 @@ func _move_and_land(delta: float) -> void:
 						break
 			if not hit.is_empty():
 				var collider: Object = hit["collider"]
-				if collider != null and collider.has_method(&"receive_hit") and collider != holder:
+				if collider != null and collider.has_method(&"receive_hit"):
 					_strike(collider as Node, i)
 				var point: Vector3 = hit["position"]
 				var normal: Vector3 = hit["normal"]
 				var rock := collider as Rock
-				if holder == null and rock != null and rock != poured_from and not rammed and _liquids.catches(rock, point, r):
+				if rock != null and rock != poured_from and not rammed and _liquids.catches(rock, point, r):
 					_land(i, point - reach, collider)
 					continue
 				if middle == Vector3.INF:
@@ -936,10 +828,6 @@ func _move_and_land(delta: float) -> void:
 				var object := collider as PhysicalObject
 				if object != null:
 					pushes[object] = pushes.get(object, Vector3.ZERO) + (before - velocity) * (_vol[i] * WaterField.DENSITY)
-				if rammed and last_normal == Vector3.ZERO and holder != null:
-					# Held water smashed into by a rock splashes off it too (free water does below).
-					_add_impact(to, normal, _vol[i], _hit_speed, false)
-					_spray(i, to, normal, _hit_speed, surface, middle)
 		# Into a wave's water (before the ground under it: its water may be only a few cm deep).
 		if not waves.is_empty():
 			var into: WaterWave = null
@@ -958,8 +846,8 @@ func _move_and_land(delta: float) -> void:
 			if density > -touch:
 				var normal := _terrain_normal(grid, to, density)
 				# (Deep in the matter there is no telling the way out: it lands there.)
-				if normal == Vector3.ZERO or (holder == null and normal.y >= FLOOR_NORMAL):
-					if normal != Vector3.ZERO and holder == null:
+				if normal == Vector3.ZERO or normal.y >= FLOOR_NORMAL:
+					if normal != Vector3.ZERO:
 						if middle == Vector3.INF:
 							middle = get_center()
 						var hit_speed := maxf(-velocity.dot(normal), 0.0)
@@ -978,11 +866,11 @@ func _move_and_land(delta: float) -> void:
 		_clear[i] = clear
 		_vel[i] = velocity
 		if _normal[i] != Vector3.ZERO:
-			if last_normal == Vector3.ZERO and holder == null:
+			if last_normal == Vector3.ZERO:
 				_add_impact(to, _normal[i], _vol[i], _hit_speed, false)
 				_spray(i, to, _normal[i], _hit_speed, _hit_surface_velocity, middle)
 			_touching[i] += delta
-			if holder == null and _touching[i] > CLING_TIME:
+			if _touching[i] > CLING_TIME:
 				_land(i, to, null)
 				continue
 		else:
@@ -1176,9 +1064,8 @@ func _split() -> void:
 		var piece := LiquidBody.new()
 		piece.poured_from = poured_from if is_instance_valid(poured_from) else null
 		piece._hit_cooldowns = _hit_cooldowns.duplicate()
-		# Thrown water goes through its former holder's hands for a moment, not for ever; water
-		# spilling from water still held (and what it breaks into) goes through its holder until it
-		# lands.
+		# Water that went through someone for a while still does, but not for long; water shed by
+		# water still held (and what it breaks into) goes through its holder until it lands.
 		piece._ignored = _ignored
 		piece._ignore_time = INF if is_inf(_ignore_time) else minf(_ignore_time, RELEASE_CLEAR)
 		if _left_shell != null and is_instance_valid(_left_shell):
@@ -1257,6 +1144,13 @@ func _strike(target: Node, k: int) -> void:
 #region Drawing
 
 func _process(_delta: float) -> void:
+	var started := Time.get_ticks_usec()
+	_draw_parcels()
+	last_draw_ms = (Time.get_ticks_usec() - started) / 1000.0
+
+
+## Puts its parcels where they are drawn: as a smooth surface from close up, as drops further away.
+func _draw_parcels() -> void:
 	var n := _pos.size()
 	if n == 0:
 		_view.multimesh.visible_instance_count = 0

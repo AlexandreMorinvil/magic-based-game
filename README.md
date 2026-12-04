@@ -12,8 +12,8 @@ the earth bender's mastery allows.
 Water lies on that terrain and follows it: a pond, a stone cistern above a dry channel, a rock pool.
 It flows downhill, makes waves, pours into the holes you dig and out of the walls you break, and its
 amount never changes. It can be bent: switch to water (Tab), draw it out of a pond into a ball you
-hold in front of you, and throw it. Hold it weakly and it sags and drips; shake it too fast and its
-edge flies off.
+hold in front of you, and throw it. Shake it too fast and it lags behind your control, but what you
+hold is never lost.
 
 Rock breaks when it is smashed: a long rock snaps in two, a hard blow shatters a rock into pieces
 you can pick up again, a softer one only dents and cracks it, heavy rocks crater the ground, and a
@@ -37,7 +37,7 @@ sprint, climbing over ledges, a second jump in the air, a glide, and a slam down
 | Terrain | The whole arena is matter: real holes, digging down to bedrock, chunks from any surface, collapse, nothing vanishes | Done |
 | Big rocks | Cut rock that sticks out of the ground free and lift it whole; charge time, weight limit and energy drain set by mastery | Done |
 | Water | Water lying on the terrain (pond, cistern, rock pool) that flows, makes waves and splashes, follows the terrain as it is dug, lets you wade and swim, and never gains or loses a drop | Done |
-| Water bending | Switch between earth and water (Tab); draw water out of a pond (or from around you), hold it in a control field that sags and drips when weak and sheds its edge when shaken, take hold of water in the air, throw it | Done (to tune) |
+| Water bending | Switch between earth and water (Tab); draw water out of a pond (or from around you), hold it in a control field (it lags when shaken, and never loses water), take hold of water in the air, throw it | Done (to tune) |
 | Movement | Dash and dodge, sprint, ledges, air jump, glide, slam, stamina; bending on the move | Done |
 | Breaking | Rocks crack, dent, split and shatter under blows depending on their matter, size, shape and earlier cracks; craters in the ground; columns and outcrops snap; nothing lost; reusable by any magic | Done |
 | Dummy bending | The training dummy throws rocks and water at you (small, large or both; a pause-menu setting); water meeting water splashes and merges instead of passing through | Done (to tune) |
@@ -71,7 +71,7 @@ use physical key positions, so they stay in the same place on AZERTY and other l
 | **Slam** down from the air | C |
 | Look and aim | Mouse |
 | **Switch element** (earth ↔ water; the HUD shows which, and what Tab switches to) | Tab |
-| **Pick a technique** of the element in hand (the hotbar under the abilities; water: 1 Ball, 2 Wall, 3 Wave, 4 Drops; earth has none yet) | 1 - 9 |
+| **Pick a technique** of the element in hand (the hotbar under the abilities; water: 1 Ball, 2 Wall, 3 Wave; earth has none yet) | 1 - 9 |
 | **Rock: tear a chunk of earth out** of the floor, a wall, a cliff, a column... (click: it comes out at once) | Left mouse |
 | **Rock: tear out and throw in one motion** (keep holding on plain earth, let go to throw) | Left mouse (hold) |
 | **Rock: size of the chunk** (while aiming at earth) | Mouse wheel |
@@ -307,31 +307,28 @@ it costs per frame.
 Press **Tab** to switch to water (the bar turns blue, the HUD says "Water", and "Tab Earth" shows what
 Tab switches back to). F3 shows the water in the air and what it costs. The number keys pick a
 technique in the hotbar under the abilities: **1 Ball** and **2 Wall** draw the amount the wheel sets
-(1 to 80 m³) as one mass, held as a ball or as a wall standing on the ground (picking the other one
-while holding reshapes it), and a click throws it; **3 Wave** draws it as a ball, and a click sends it
-down as a wave running along your aim; **4 Drops** is today's small water (the steps below), until
-shells take it over.
+(0.1 m³ up to what your mastery lets you hold: 20, 45, 80 or 150 m³; 0.5 m³ to start) as one mass of
+water, held as a ball or as a wall standing on the ground (picking the other one while holding
+reshapes it), and a click throws it; **3 Wave** draws it as a ball, and a click sends it down as a
+wave running along your aim.
 
-1. **Draw** (press 4, Drops). Walk to the pond and aim at its surface: a ring shows where the water will come from, and
-   the hint how much (the wheel changes it: 0.06 m³ up to what your mastery lets you hold, 0.35 m³ at
-   mastery 2). Click: the water is taken out of the pond (a dip, then waves) and rises out of the surface
-   to a ball in front of you.
-2. **Hold.** It follows your aim; the wheel pushes it away or pulls it closer. Held still, it stays a
-   round, gently wobbling ball. Walk, run and turn with it: it follows and keeps together. Holding it
-   drains energy (a little more the more water).
-3. **Weak control.** Let your energy run low (hold the water a long time, or throw rocks first), or
-   press M to mastery 1 and draw as much as you can: the ball sags, a drop gathers at its bottom, necks
-   and drips off. At no energy it slips from your control and falls.
-4. **Shake it.** Flick the mouse left and right fast: the control slips and the water at its edge flies
-   off, while the core stays held.
-5. **Throw.** Click to throw it at the crosshair (hold first for a faster throw). It draws out and
-   breaks up as it flies, hits the training dummy (a little damage: water is light), and splashes back
-   into the ground where it lands. Thrown across the pond, it drives a wave on ahead of it, the way
-   it was going; a pour landing in it sets the water running its way. Right mouse just lets it fall.
-6. **Take hold of water in the air.** Aim at water you threw, or at the cistern's pour (cut it free and
-   tip it), and click.
-7. **Stand in the pond** and aim up, away from the water: you draw it from around you.
-8. **Tab back to earth**: held water is let go, and the rock ability is as you left it.
+1. **Draw** (press 1, Ball). Walk to the pond and aim at its surface: a ring shows where the water will
+   come from, and the hint how much (the wheel changes it). Click: the water is taken out of the pond
+   (a dip, then waves) and rises out of the surface to a ball in front of you.
+2. **Hold.** A small ball (under 3 m³) is held along your aim; the wheel pushes it away or pulls it
+   closer. Bigger water stands in front of you. Held still, it stays a round, gently wobbling ball.
+   Walk, run and turn with it: it follows and keeps together.
+3. **Shake it.** Flick the mouse left and right fast, or run and turn with a big ball: the control
+   slips and the water lags behind, but none of it is lost. (Holding doesn't drain energy yet, and weak
+   control doesn't make it sag yet: that comes with the energy prices.)
+4. **Throw.** Click to throw it at the crosshair (hold first for a faster throw). It flies as one
+   ball, hits the training dummy (a little damage: water is light), splats on walls and runs down them,
+   and goes into the ground or the pond where it lands. Right mouse just lets it fall.
+5. **Take hold of water in the air.** Aim at a ball you threw and click to take hold of it again, or
+   at loose water (the cistern's pour: cut it free and tip it; water splatted off a wall) to gather it
+   into a ball.
+6. **Stand in the pond** and aim up, away from the water: you draw it from around you.
+7. **Tab back to earth**: held water is let go, and the rock ability is as you left it.
 
 ### The training dummy fights back
 
@@ -355,10 +352,12 @@ is the real thing: it costs it energy, it can be caught out of the air and it la
    lands in it. Throw a rock through a ball of water: the rock goes through, the water splashes.
 4. **A wall of water.** Press 2 (Wall) and draw water from the pond: it becomes a wall
    standing on the ground in front of you. Whatever water the dummy throws at it goes into it, none
-   gets through or under it: its small throws (even fast ones, even the drops they break into), its
+   gets through or under it: its small throws (even fast ones, even their spray), its
    large ones (stopped at the wall's face wherever they strike it, they splat there and drain in) and
    its waves (taken in as they run into it). Aim up to lift the wall off the ground (against what
-   comes from above): then what runs or flies lower goes under it.
+   comes from above): then what runs or flies lower goes under it. Throw a heavy rock hard at it (or
+   let the dummy's large rocks hit it): the blow knocks water off its face as a splash of drops and
+   small bodies, more for a harder blow; a light rock only splashes it.
 5. **Hit it back.** Its attacks stop when it is knocked off balance (stagger it with a rock or a slam),
    and it starts again once it has stood up.
 6. **Reset** with R: the water it drew goes back, and it keeps the attacks you chose. Repeated large

@@ -2694,15 +2694,15 @@ func _test_water_taken() -> void:
 	var land := Vector3(-8.0, 0.0, 21.0)
 	var body: LiquidBody = main.world.liquids.spawn(taken, land + Vector3.UP * 2.5)
 	var carried := absf(main.world.total_water_volume() - before) < 1e-6
-	_check("water taken out of the pond becomes a body of water carrying it", absf(taken - 0.3) < 0.005 and carried and absf(body.get_mass() - taken * WaterField.DENSITY) < 1e-6 and body.can_be_grabbed_by(player) and body.get_parcel_count() >= LiquidBody.MIN_PARCELS, "took %.3f m³, %.1f kg, %d parcels" % [taken, body.get_mass(), body.get_parcel_count()])
+	_check("water taken out of the pond becomes a body of water carrying it", absf(taken - 0.3) < 0.005 and carried and absf(body.get_mass() - taken * WaterField.DENSITY) < 1e-6 and body.get_parcel_count() >= LiquidBody.MIN_PARCELS, "took %.3f m³, %.1f kg, %d parcels" % [taken, body.get_mass(), body.get_parcel_count()])
 	await _frames(90)
 	var gone: bool = main.world.liquids.body_count() == 0
 	_check("let fall, it lands where it falls and leaves a puddle", gone and water.depth_at(land) > 0.004, "landed %s, puddle %.4f m" % [gone, water.depth_at(land)])
 	_check("no water is lost or made on the way", absf(main.world.total_water_volume() - before) < 1e-6 and absf(water.measure_volume() - before) < 1e-6, "%.6f -> %.6f m³" % [before, water.measure_volume()])
 
 
-## A body of water is a cloud of parcels held together like a liquid (LiquidBody). Held up, it stays
-## together where it is held; thrown, it draws out and breaks up before it lands; two bodies flying
+## Loose water is a cloud of parcels held together like a liquid (LiquidBody). Flung, it draws out and
+## breaks up before it lands; two bodies flying
 ## into each other merge; past the parcel budget, nearest parcels join; thrown at the dummy, it hits
 ## it. Every parcel gives its water back where it lands, not a drop is lost or made at any moment,
 ## and the arena's reset puts it all back.
@@ -2717,36 +2717,17 @@ func _test_liquid_body() -> void:
 	var listener := func(_at: Vector3, _volume: float) -> void:
 		landings[0] += 1
 	world.liquids.landed.connect(listener)
-	# Held up, then thrown.
+	# Flung.
 	var spot := Vector3(-6.0, 2.5, 12.0)
 	await _teleport(Vector3(-3.0, 0.0, 18.0), 0.0)
-	var body := world.liquids.spawn(water.take(_pond_point(0.0), 0.8, 0.3), spot)
-	body.grab(player)
-	body.get_control().center = spot
-	for i in 60:
-		await physics_frame
-		worst = maxf(worst, absf(world.total_water_volume() - before))
-	var held_size := body.get_bounds().size.length()
-	var held_off := body.get_center().distance_to(spot)
-	_check("held up, a body of water stays together where it is held", world.liquids.body_count() == 1 and landings[0] == 0 and held_size < 1.8 and held_off < 0.15, "%d parcels, %.2f m across, %.2f m off" % [body.get_parcel_count(), held_size, held_off])
-	await _shot("31_liquid_held.png")
-	landings[0] = 0
-	body.release(Vector3(10.0, 5.0, 0.0))
-	var longest := 0.0
-	var pieces := 1
+	var body := world.liquids.spawn(water.take(_pond_point(0.0), 0.8, 0.3), spot, Vector3(10.0, 5.0, 0.0))
+	# (Thrown water is a shell (LiquidShell) now: a loose body flung flies as it is, and draws out
+	# only as it falls and lands.)
 	for i in 150:
 		await physics_frame
 		worst = maxf(worst, absf(world.total_water_volume() - before))
-		if landings[0] == 0:
-			pieces = maxi(pieces, world.liquids.body_count() + world.drops.count())
-			for piece in world.liquids.get_bodies():
-				longest = maxf(longest, piece.get_bounds().size.length())
 		if i == 12:
 			await _shot("32_liquid_thrown.png")
-		elif i == 30:
-			await _shot("33_liquid_split.png")
-	# (Held by a control field, the ball keeps its natural size, so the ratio is to that.)
-	_check("thrown, it draws out and breaks up before it lands", longest > held_size * 1.25 and pieces >= 2, "%.2f m long at most (%.2f m held), %d pieces before the first landing" % [longest, held_size, pieces])
 	_check("every parcel lands and gives its water back", world.liquids.body_count() == 0 and world.drops.count() == 0 and landings[0] > 5 and worst < 1e-5 and absf(water.measure_volume() - before) < 1e-5, "%d landings, %.7f m³ off at worst, %.6f -> %.6f m³" % [landings[0], worst, before, water.measure_volume()])
 	# Two bodies flying into each other.
 	landings[0] = 0
@@ -2866,13 +2847,15 @@ func _test_water_on_walls() -> void:
 	await _teleport(home, 0.0)
 
 
-## Water bending (WaterBendingAbility). Tab switches the player's element to water and back, and
-## the abilities and the HUD follow. Aiming at the pond and clicking draws water out of it into a
-## body the bender holds in a control field (WaterControl): held still, it keeps its shape; turned
-## slowly, it loses nothing; swung fast, its lowest water dragged over the ground, it still loses
-## nothing (bending is precise: the ground doesn't strip water from the bender); with the control weakened,
-## it drips while the rest is still held. Thrown at the dummy, it hits it. Not a drop is lost or
-## made at any moment, and in the end it is all back on the ground.
+## Water bending (WaterBendingAbility): all bent water is one surface (LiquidShell). Tab switches the
+## player's element to water and back, and the abilities, the HUD and the hotbar follow. Aiming at the
+## pond and clicking draws a small throw out of it as a ball the bender holds along the aim (42
+## points; 12 once thrown): held still, it keeps its shape; turned slowly, it loses nothing; swung
+## faster than the control can follow, it slips and lags behind but loses nothing; a big ball carried
+## at a run, turning, loses nothing either.
+## Loose water in the air is gathered into a ball when taken hold of, a free ball is taken hold of
+## as it is, and thrown at the dummy it hits it. Standing in water, the bender draws it from round
+## them. Not a drop is lost or made at any moment, and in the end it is all back on the ground.
 func _test_water_bending() -> void:
 	main.world.reset_arena()
 	await _frames(5)
@@ -2900,11 +2883,12 @@ func _test_water_bending() -> void:
 	var water_hotbar := hud.get_hotbar_texts()
 	await _press(GameActions.HOTBAR_SLOTS[1])
 	var wall_hotbar := hud.get_hotbar_texts()
-	var wall_picked := bending.get_technique() == WaterBendingAbility.WALL and bending.draws_shell()
-	await _pick_technique(WaterBendingAbility.DROPS)
-	_check("the hotbar: earth's empty, water's techniques, a number key picks one", "".join(earth_hotbar) == "" and earth_hotbar.size() >= 4 and water_hotbar.slice(0, 4) == PackedStringArray(["*Ball", "Wall", "Wave", "Drops"]) and wall_hotbar.slice(0, 2) == PackedStringArray(["Ball", "*Wall"]) and wall_picked and bending.get_technique() == WaterBendingAbility.DROPS and not bending.draws_shell(), "earth %s, water %s, after 2: %s" % [earth_hotbar, water_hotbar, wall_hotbar])
+	var wall_picked := bending.get_technique() == WaterBendingAbility.WALL
+	await _pick_technique(WaterBendingAbility.BALL)
+	_check("the hotbar: earth's empty, water's techniques, a number key picks one", "".join(earth_hotbar) == "" and earth_hotbar.size() >= 3 and water_hotbar.slice(0, 3) == PackedStringArray(["*Ball", "Wall", "Wave"]) and wall_hotbar.slice(0, 2) == PackedStringArray(["Ball", "*Wall"]) and wall_picked and bending.get_technique() == WaterBendingAbility.BALL, "earth %s, water %s, after 2: %s" % [earth_hotbar, water_hotbar, wall_hotbar])
 	magic.mastery = 2
 	magic.energy = magic.max_energy
+	bending.draw_volume = 0.3
 	# Drawing water out of the pond.
 	var source := _pond_point(3.0)
 	source.y = Arena.POND_LEVEL
@@ -2915,32 +2899,31 @@ func _test_water_bending() -> void:
 	await _shot("35_water_aim.png")
 	var energy_before := magic.energy
 	await _click()
-	var body := bending.body
-	var drawn := body.get_volume() if body != null else 0.0
+	var shell := bending.shell
+	var drawn := shell.get_volume() if shell != null else 0.0
 	watch.call()
-	_check("a click draws water out of the pond into a body the bender holds, the water carried over", body != null and body.holder == player and absf(drawn - bending.draw_volume) < 0.005 and magic.energy < energy_before and worst[0] < 1e-5, "%.3f m³ drawn (%.2f wanted), energy %.1f -> %.1f" % [drawn, bending.draw_volume, energy_before, magic.energy])
-	if body == null:
+	_check("a click draws a small throw out of the pond into a ball the bender holds, the water carried over", shell != null and shell.holder == player and absf(drawn - 0.3) < 0.005 and magic.energy < energy_before and worst[0] < 1e-5 and shell.get_point_count() == 42, "%.3f m³ drawn (0.30 wanted), %d points, energy %.1f -> %.1f" % [drawn, shell.get_point_count() if shell != null else 0, energy_before, magic.energy])
+	if shell == null:
 		return
-	var packed := body.get_bounds().size.length()
+	var packed := shell.get_bounds().size.length()
 	for i in 12:
 		await physics_frame
 		watch.call()
 	await _shot("36_water_rising.png")
 	await _frames(40)
-	var risen := body.get_center()
+	var risen := shell.get_center()
 	_check("it rises out of the surface and comes to the bender", risen.y > Arena.POND_LEVEL + 0.8 and risen.distance_to(player.get_center()) < bending.hold_distance + 2.5, "at %s, %.2f m from the player" % [risen, risen.distance_to(player.get_center())])
 	# Held still.
-	var count := body.get_parcel_count()
 	var widest := 0.0
 	var off := 0.0
 	for i in 90:
 		await physics_frame
 		watch.call()
-		widest = maxf(widest, body.get_bounds().size.length())
+		widest = maxf(widest, shell.get_bounds().size.length())
 		if i >= 30: # Settled from its rise: where it is held.
-			off = maxf(off, body.get_center().distance_to(bending._hold_point(player.intent, body.get_volume())))
-	var held_after_still: float = _held_volume(bending, body)
-	_check("held still, the ball keeps its shape and loses nothing", held_after_still > 0.0 and body.get_parcel_count() == count and world.liquids.body_count() == 1 and world.drops.count() == 0 and widest < packed * 1.3 and off < 0.2, "%d -> %d parcels, %.2f m across at most (%.2f packed), %.2f m off where it is held" % [count, body.get_parcel_count(), widest, packed, off])
+			off = maxf(off, shell.get_center().distance_to(bending._aimed_point(player.intent, shell.get_volume())))
+	var held_after_still := _held_volume(bending, shell)
+	_check("held still, the ball keeps its shape and loses nothing", absf(held_after_still - drawn) < 1e-6 and world.liquids.body_count() == 0 and world.drops.count() == 0 and widest < packed * 1.3 and off < 0.2, "%.4f of %.4f m³, %.2f m across at most (%.2f drawn), %.2f m off where it is held" % [held_after_still, drawn, widest, packed, off])
 	await _shot("37_water_held.png")
 	# Turned slowly, then swung fast.
 	var yaw := rig.yaw
@@ -2949,67 +2932,68 @@ func _test_water_bending() -> void:
 		await process_frame
 		await physics_frame
 		watch.call()
-	var slow_kept: float = _held_volume(bending, body)
-	_check("turned slowly, it follows and loses nothing", absf(slow_kept - drawn) < 1e-6 and world.liquids.body_count() == 1, "%.4f of %.4f m³ still held" % [slow_kept, drawn])
-	var fastest := 0.0
-	var longest := 0.0
+	var slow_kept := _held_volume(bending, shell)
+	_check("turned slowly, it follows and loses nothing", absf(slow_kept - drawn) < 1e-6 and world.liquids.body_count() == 0, "%.4f of %.4f m³ still held" % [slow_kept, drawn])
 	var swing_from := rig.yaw
-	var dragged := 0
+	var lag := 0.0
+	var stray := 0
 	for i in 120:
 		rig.yaw = swing_from + 0.9 * sin(TAU * 3.0 * (i + 1) / 60.0)
 		await process_frame
 		await physics_frame
 		watch.call()
-		if is_instance_valid(body):
-			fastest = maxf(fastest, body.get_velocity().length())
-			longest = maxf(longest, body.get_bounds().size.length())
-			for k in body.get_parcel_count():
-				if body._normal[k] != Vector3.ZERO:
-					dragged += 1
+		if is_instance_valid(shell):
+			lag = maxf(lag, shell.get_center().distance_to(bending._aimed_point(player.intent, shell.get_volume())))
+		stray = maxi(stray, world.liquids.body_count() + world.drops.count())
 		if i == 30:
 			await _shot("38_water_swung.png")
-	await _frames(30)
-	var fast_kept: float = _held_volume(bending, body)
-	_check("shaken fast, even dragged over the ground, it loses nothing", absf(fast_kept - drawn) < 1e-6 and world.liquids.body_count() == 1 and world.drops.count() == 0 and dragged > 0, "%.3f of %.3f m³ still held, %d bodies, %d drops; up to %.1f m/s, %.2f m long, parcels touching the ground %d times" % [fast_kept, drawn, world.liquids.body_count(), world.drops.count(), fastest, longest, dragged])
-	if bending.body != null:
+	var fast_kept := _held_volume(bending, shell)
+	_check("swung faster than the control can follow, it lags behind but loses nothing", lag > 0.5 and stray == 0 and absf(fast_kept - drawn) < 1e-6 and worst[0] < 1e-5, "%.4f of %.4f m³ still held, %.2f m behind at most, %d stray bits" % [fast_kept, drawn, lag, stray])
+	if bending.shell != null:
 		await _press(&"ability_secondary")
-	await _frames(90)
-	# Drawn again, and the control weakened (energy running out).
+	await _frames(150)
+	_check("let go, all of it lands back", world.liquids.body_count() == 0 and world.liquids.get_big().is_empty() and world.drops.count() == 0 and worst[0] < 1e-5, "%d bodies, %d shells, %.7f m³ off at worst" % [world.liquids.body_count(), world.liquids.get_big().size(), worst[0]])
+	# A big ball carried at a sprint, turning.
+	bending.draw_volume = 8.0
 	await _aim_at(source)
 	await _click()
-	body = bending.body
+	var big := bending.shell
+	var big_drawn := big.get_volume() if big != null else 0.0
 	await _frames(90)
-	var held_before: float = _held_volume(bending, body)
-	magic.energy = 10.0
-	var dripped_while_held := false
+	rig.yaw += PI # (Away from the pond.)
+	var run_from := rig.yaw
+	stray = 0
+	Input.action_press(&"move_forward")
+	Input.action_press(&"dash")
 	for i in 150:
+		rig.yaw = run_from + 0.8 * sin(TAU * (i + 1) / 75.0)
+		await process_frame
 		await physics_frame
 		watch.call()
-		var now: float = _held_volume(bending, body)
-		if now > 0.0 and now < held_before - 0.005:
-			dripped_while_held = true
-		if i == 60:
-			await _shot("39_water_dripping.png")
-	_check("with the control weakened, it drips while the rest is still held", dripped_while_held and held_before > 0.0, "held %.3f m³, %.3f m³ now" % [held_before, _held_volume(bending, body)])
-	magic.energy = magic.max_energy
-	if bending.body != null:
+		stray = maxi(stray, world.liquids.body_count() + world.drops.count())
+	Input.action_release(&"move_forward")
+	Input.action_release(&"dash")
+	var big_kept := _held_volume(bending, big)
+	_check("a big ball carried at a sprint, turning, loses nothing", big_drawn > 7.9 and stray == 0 and absf(big_kept - big_drawn) < 1e-6, "%.4f of %.4f m³ still held, %d stray bits" % [big_kept, big_drawn, stray])
+	if bending.shell != null:
 		await _press(&"ability_secondary")
-	await _frames(120)
-	_check("let go, all of it lands back", world.liquids.body_count() == 0 and world.drops.count() == 0 and worst[0] < 1e-5, "%d bodies, %.7f m³ off at worst" % [world.liquids.body_count(), worst[0]])
-	# Water in the air taken hold of, and thrown at the dummy.
+	await _frames(240)
+	bending.draw_volume = 0.3
+	# Loose water in the air taken hold of (gathered into a ball), and thrown at the dummy.
 	await _teleport(dummy.global_position + Vector3(-6.0, 0.0, 0.0), -PI * 0.5)
 	var floating_at := player.global_position + Vector3(3.0, 1.8, 0.0)
 	await _aim_at(floating_at)
-	var free := world.liquids.spawn(water.take(_pond_point(0.0), 0.8, 0.25), floating_at)
+	var loose := world.liquids.spawn(water.take(_pond_point(0.0), 0.8, 0.25), floating_at)
 	await _click()
-	var taken_hold := bending.body == free and free.holder == player
-	_check("aiming at water in the air, a click takes hold of it", taken_hold, "holding %s" % bending.body)
+	var gathered := bending.shell
+	_check("aiming at loose water in the air, a click gathers it into a ball and takes hold of it", gathered != null and gathered.holder == player and absf(gathered.get_volume() - 0.25) < 0.005 and (not is_instance_valid(loose) or loose.is_discarded()), "holding %s (%.3f m³)" % [gathered, gathered.get_volume() if gathered != null else 0.0])
 	await _frames(40)
 	var health := dummy.health
 	await _aim_at(dummy.get_center())
 	await _frames(10)
-	var thrown := bending.body != null
+	var thrown := bending.shell != null
 	await _click()
+	var flying_points := gathered.get_point_count() if is_instance_valid(gathered) else 0
 	var hit := false
 	for i in 90:
 		await physics_frame
@@ -3017,9 +3001,19 @@ func _test_water_bending() -> void:
 		hit = hit or dummy.health < health - 0.5
 		if i == 8:
 			await _shot("40_water_thrown.png")
-	_check("thrown at the dummy, it hits it", thrown and hit, "held %s, health %.1f -> %.1f" % [thrown, health, dummy.health])
+	_check("thrown at the dummy (as 12 points), it hits it", thrown and hit and flying_points == 12, "held %s, %d points in flight, health %.1f -> %.1f" % [thrown, flying_points, health, dummy.health])
 	await _frames(120)
-	_check("then all the water is back on the ground", world.liquids.body_count() == 0 and world.drops.count() == 0 and worst[0] < 1e-5 and absf(water.measure_volume() - before) < 1e-5, "%.6f -> %.6f m³, %.7f m³ off at worst" % [before, water.measure_volume(), worst[0]])
+	_check("then all the water is back on the ground", world.liquids.body_count() == 0 and world.liquids.get_big().is_empty() and world.drops.count() == 0 and worst[0] < 1e-5 and absf(water.measure_volume() - before) < 1e-5, "%.6f -> %.6f m³, %.7f m³ off at worst" % [before, water.measure_volume(), worst[0]])
+	# A free ball in the air taken hold of as it is.
+	var free := LiquidShell.create(water.take(_pond_point(0.0), 0.8, 0.4), floating_at, Vector3.UP * 3.0)
+	world.liquids.add_big(free)
+	await _frames(2)
+	await _aim_at(free.get_center())
+	await _click()
+	_check("aiming at a free ball in the air, a click takes hold of it", bending.shell == free and free.holder == player and free.get_point_count() == 42, "holding %s, %d points" % [bending.shell, free.get_point_count()])
+	if bending.shell != null:
+		await _press(&"ability_secondary")
+	await _frames(120)
 	# Standing in the water, drawing it from around.
 	var spot := _shore_along(axis)
 	while water.depth_at(Vector3(spot.x, 0.0, spot.y)) < 0.45 and spot.distance_to(Arena.POND_CENTER) > 0.5:
@@ -3031,28 +3025,28 @@ func _test_water_bending() -> void:
 	await _frames(3)
 	preview = magic.get_target_preview()
 	await _click()
-	_check("standing in the water, the bender draws it from around them", preview.get("valid", false) and bending.body != null, "'%s', holding %s; at %s, %.2f m of water there" % [preview.get("reason", ""), bending.body != null, player.global_position, water.depth_at(player.global_position)])
+	_check("standing in the water, the bender draws it from around them", preview.get("valid", false) and bending.shell != null, "'%s', holding %s; at %s, %.2f m of water there" % [preview.get("reason", ""), bending.shell != null, player.global_position, water.depth_at(player.global_position)])
 	await _frames(30)
 	# Back to earth: the water is let go, and the earth's abilities are as they were.
 	await _tap(&"switch_element")
 	await _frames(2)
 	labels = hud.get_ability_texts()
-	_check("Tab switches back to earth: the same rock ability, the held water let go", magic.abilities[0] == rock_ability and magic.get_display_name() == "Earth" and labels.size() == 1 and labels[0].begins_with("Earth") and bending.body == null and bending.state == WaterBendingAbility.State.IDLE, "%s, HUD %s" % [magic.get_display_name(), labels])
+	_check("Tab switches back to earth: the same rock ability, the held water let go", magic.abilities[0] == rock_ability and magic.get_display_name() == "Earth" and labels.size() == 1 and labels[0].begins_with("Earth") and bending.shell == null and bending.state == WaterBendingAbility.State.IDLE, "%s, HUD %s" % [magic.get_display_name(), labels])
 	await _press(GameActions.HOTBAR_SLOTS[0]) # (Earth has no techniques: nothing to pick.)
-	_check("back on earth the hotbar is empty, and water keeps the technique it had", "".join(hud.get_hotbar_texts()) == "" and magic.get_technique() == &"" and bending.get_technique() == WaterBendingAbility.DROPS, "%s, water's: %s" % [hud.get_hotbar_texts(), bending.get_technique()])
-	await _frames(120)
-	_check("not a drop lost or made through it all", world.liquids.body_count() == 0 and absf(world.total_water_volume() - before) < 1e-5, "%.6f -> %.6f m³" % [before, world.total_water_volume()])
+	_check("back on earth the hotbar is empty, and water keeps the technique it had", "".join(hud.get_hotbar_texts()) == "" and magic.get_technique() == &"" and bending.get_technique() == WaterBendingAbility.BALL, "%s, water's: %s" % [hud.get_hotbar_texts(), bending.get_technique()])
+	await _frames(150)
+	_check("not a drop lost or made through it all", world.liquids.body_count() == 0 and world.liquids.get_big().is_empty() and absf(world.total_water_volume() - before) < 1e-5, "%.6f -> %.6f m³" % [before, world.total_water_volume()])
 	rig.pitch = 0.0
 	await _teleport(home, 0.0)
 
 
-## Water (m³) in `body` while `bending` still holds it, 0 once it doesn't (let go, landed, gone).
-func _held_volume(bending: WaterBendingAbility, body: LiquidBody) -> float:
-	return body.get_volume() if is_instance_valid(body) and bending.body == body else 0.0
+## Water (m³) in `shell` while `bending` still holds it, 0 once it doesn't (let go, landed, gone).
+func _held_volume(bending: WaterBendingAbility, shell: LiquidShell) -> float:
+	return shell.get_volume() if is_instance_valid(shell) and bending.shell == shell else 0.0
 
 
-## Water meeting water doesn't pass through: two bodies thrown at each other knock together and
-## splash; two masses of giant water knock together and the smaller drains into the bigger; a body
+## Water meeting water doesn't pass through: two bodies of loose water thrown at each other knock
+## together and splash; two small throws knock together and become one; two masses of big water knock together and the smaller drains into the bigger; a body
 ## thrown into held giant water goes into it; two waves running at each other meet and one takes
 ## the other's water in; a body coming down into a wave lands in it. Not a drop is lost or made.
 func _test_water_meets_water() -> void:
@@ -3080,6 +3074,30 @@ func _test_water_meets_water() -> void:
 	_check("bodies of water thrown at each other knock together and splash, not through each other", furthest.x < 1.2 and furthest.y > -1.2 and clashes[0] > 0, "they reached x %.2f and %.2f, %d splashes" % [furthest.x, furthest.y, clashes[0]])
 	await _wait_for_water_to_settle(world, 6.0)
 	_check("bodies meeting lose and make no water", absf(world.total_water_volume() - total) < 1e-4, "%.5f -> %.5f m³" % [total, world.total_water_volume()])
+	# Two small throws (shells of 12 points).
+	world.reset_arena()
+	await _frames(5)
+	clashes[0] = 0
+	var left_ball := LiquidShell.create(0.3, middle + Vector3(-3.0, 0.0, 0.0), Vector3(9.0, 1.0, 0.0))
+	var right_ball := LiquidShell.create(0.3, middle + Vector3(3.0, 0.0, 0.0), Vector3(-9.0, 1.0, 0.0))
+	liquids.add_big(left_ball)
+	liquids.add_big(right_ball)
+	total = world.total_water_volume()
+	var balls_crossed := false
+	var small_points := left_ball.get_point_count() + right_ball.get_point_count()
+	for i in 30:
+		await physics_frame
+		if is_instance_valid(left_ball) and is_instance_valid(right_ball) and not left_ball.is_discarded() and not right_ball.is_discarded() and left_ball.merge_into == null and right_ball.merge_into == null:
+			balls_crossed = balls_crossed or left_ball.get_center().x > right_ball.get_center().x
+	var one_left := liquids.get_big().size()
+	for i in 30: # (Then the one taken in drains into the other over LiquidShell.MERGE_TIME.)
+		if one_left <= 1:
+			break
+		await physics_frame
+		one_left = liquids.get_big().size()
+	_check("two small throws meeting knock together, splash, and become one", not balls_crossed and clashes[0] > 0 and one_left <= 1 and small_points == 24, "crossed %s, %d splashes, %d left, %d points" % [balls_crossed, clashes[0], one_left, small_points])
+	await _wait_for_water_to_settle(world, 6.0)
+	_check("small throws meeting lose and make no water", absf(world.total_water_volume() - total) < 1e-4, "%.5f -> %.5f m³" % [total, world.total_water_volume()])
 	# Two masses of giant water.
 	world.reset_arena()
 	await _frames(5)
@@ -3148,8 +3166,8 @@ func _test_water_meets_water() -> void:
 
 
 ## A wall of giant water held by the player (through its water bending) stands on the ground in front
-## of it and takes in the water attacks that come at it: thrown water as the dummy throws it (none
-## gets behind it, not even drops), giant water thrown off its middle (stopped at its face, it drains
+## of it and takes in the water attacks that come at it: small throws as the dummy throws them (none
+## gets behind it, not even drops), big water thrown off its middle (stopped at its face, it drains
 ## into it) and a wave running at it (taken in, none of it behind the wall). Aiming up lifts the wall
 ## off the ground, and a wave then runs under it. Not a drop is lost or made.
 func _test_wall_of_water() -> void:
@@ -3168,6 +3186,7 @@ func _test_wall_of_water() -> void:
 	if bending == null:
 		_check("a wall of water: switched to water", false)
 		return
+	await _pick_technique(WaterBendingAbility.WALL) # (Ball, the default, would reshape it.)
 	await _aim_at(home + Vector3(0.0, 1.2, -25.0))
 	var volume := 20.0
 	var half := LiquidShell.form_half_size(LiquidShell.Form.WALL, volume)
@@ -3179,7 +3198,7 @@ func _test_wall_of_water() -> void:
 	wall.form = LiquidShell.Form.WALL
 	# (As if drawn out of the pond and risen.)
 	bending.shell = wall
-	bending.state = WaterBendingAbility.State.HOLDING_SHELL
+	bending.state = WaterBendingAbility.State.HOLDING
 	bending._rise_time = 100.0
 	bending._last_center = start
 	bending._await_release = true
@@ -3193,9 +3212,9 @@ func _test_wall_of_water() -> void:
 	var front := center.z - half.z
 	var back := center.z + half.z + 0.15
 	var total := world.total_water_volume()
-	# Thrown water, as the dummy throws it: at the player's feet + 0.9 m from 12 m off, a little off
-	# each time, now and then charged.
-	var taken := liquids.taken_into_shells
+	# Small throws, as the dummy throws them (balls of 0.35 m³): at the player's feet + 0.9 m from 12 m
+	# off, a little off each time, now and then charged.
+	var wall_before := wall.get_volume()
 	var behind := 0.0
 	var thrown := 0.0
 	var hits := [0]
@@ -3204,12 +3223,16 @@ func _test_wall_of_water() -> void:
 	for n in 6:
 		var target := player.global_position + Vector3(randf_range(-0.8, 0.8), 0.9, 0.0)
 		var from := Vector3(randf_range(-1.5, 1.5), 1.8, front - 12.0)
-		var body := liquids.spawn(0.35, from)
-		body.release(Ballistics.launch_velocity(from, target, 16.0 if n % 2 == 0 else 24.0, LiquidBody.gravity()))
+		var ball := LiquidShell.create(0.35, from, Ballistics.launch_velocity(from, target, 16.0 if n % 2 == 0 else 24.0, LiquidBody.gravity()))
+		liquids.add_big(ball)
 		thrown += 0.35
 		for i in 75:
 			await physics_frame
 			var now := 0.0
+			for node in liquids.get_big():
+				var flying := node as LiquidShell
+				if flying != null and flying != wall and flying.get_center().z > back:
+					now += flying.get_volume()
 			for b in liquids.get_bodies():
 				for k in b.get_parcel_count():
 					if b.get_parcel_position(k).z > back:
@@ -3220,7 +3243,36 @@ func _test_wall_of_water() -> void:
 			behind = maxf(behind, now)
 	player.damaged.disconnect(count_hit)
 	total += thrown
-	_check("water thrown at a wall of water goes into it: none gets behind it, not even drops", behind < 0.005 and hits[0] == 0 and liquids.taken_into_shells - taken > thrown * 0.5, "%.2f of %.2f m³ taken in, %.4f m³ behind it at most, %d hits" % [liquids.taken_into_shells - taken, thrown, behind, hits[0]])
+	_check("water thrown at a wall of water goes into it: none gets behind it, not even drops", behind < 0.005 and hits[0] == 0 and wall.get_volume() - wall_before > thrown * 0.5, "%.2f of %.2f m³ taken in, %.4f m³ behind it at most, %d hits" % [wall.get_volume() - wall_before, thrown, behind, hits[0]])
+	# Rocks thrown at it: a light one only splashes; a heavy fast one makes it shed water (a share
+	# of the blow's energy) as drops and bodies thrown back out of its face.
+	for setting: Array in [[Vector3.ONE * 0.4, 20.0, 15.0], [Vector3.ONE * 0.8, 600.0, 20.0]]:
+		var rock := Rock.new()
+		rock.build(setting[0], 7, setting[1])
+		world.spawn(rock, rock.kind)
+		var hit_at := center + Vector3(0.4 * half.x, 0.0, 0.0)
+		rock.global_position = Vector3(hit_at.x, hit_at.y, front - 5.0)
+		rock.reset_physics_interpolation()
+		rock.linear_velocity = Vector3(0.0, 0.0, setting[2])
+		var wall_had := wall.get_volume()
+		var bodies_had := liquids.body_count()
+		var least := wall_had
+		var most_bodies := 0
+		for i in 30:
+			await physics_frame
+			least = minf(least, wall.get_volume())
+			most_bodies = maxi(most_bodies, liquids.body_count() - bodies_had)
+		var energy := 0.5 * float(setting[1]) * float(setting[2]) * float(setting[2])
+		var expected := maxf((energy - LiquidShell.IMPACT_SHED_ENERGY) / 1000.0 * LiquidShell.IMPACT_SHED_PER_KJ, 0.0)
+		var lost := wall_had - least
+		if expected <= 0.0:
+			_check("a light rock thrown at a wall of water only splashes it: it sheds nothing", lost < 0.05 and most_bodies == 0, "%.0f J, %.3f m³ thrown off, %d bodies" % [energy, lost, most_bodies])
+		else:
+			_check("a heavy rock thrown hard at a wall of water makes it shed water, as much as the blow was hard", lost > expected * 0.8 and lost < expected * 1.3 and most_bodies >= 5, "%.0f kJ, %.3f m³ thrown off (%.3f expected), %d bodies" % [energy / 1000.0, lost, expected, most_bodies])
+		await _shot("53_wall_struck_%d.png" % int(setting[1]))
+		rock.queue_free()
+		await _frames(60)
+	_check("rocks striking a wall of water lose and make no water", absf(world.total_water_volume() - total) < 1e-4, "%.5f -> %.5f m³" % [total, world.total_water_volume()])
 	# Giant water thrown at it, away from its middle.
 	var aim := center + Vector3(-0.6 * half.x, -0.4 * half.y, 0.0)
 	var from_big := Vector3(aim.x, aim.y + 0.5, front - 10.0)
@@ -3261,6 +3313,7 @@ func _test_wall_of_water() -> void:
 			break
 		await _frames(10)
 	_check("a wall of water taking in what comes at it loses and makes no water", absf(world.total_water_volume() - total) < 1e-4, "%.5f -> %.5f m³" % [total, world.total_water_volume()])
+	await _pick_technique(WaterBendingAbility.BALL)
 	await _tap(&"switch_element")
 	await _frames(2)
 	dummy.set_spawn(dummy_spawn, dummy_yaw)
@@ -3546,7 +3599,7 @@ func _test_tank_water() -> void:
 	await _teleport(Vector3(middle.x + 1.75, Arena.CISTERN_TOP + 0.05, middle.z), PI * 0.5)
 	await _tap(&"switch_element")
 	await _frames(2)
-	await _pick_technique(WaterBendingAbility.DROPS)
+	await _pick_technique(WaterBendingAbility.BALL)
 	var bending := magic.abilities[0] as WaterBendingAbility
 	if bending != null:
 		magic.energy = magic.max_energy
@@ -3554,7 +3607,7 @@ func _test_tank_water() -> void:
 		await _aim_at(Vector3(middle.x - 0.3, pocket.surface_height(), middle.z))
 		var preview := magic.get_target_preview()
 		await _click()
-		var drawn := bending.body.get_volume() if bending.body != null else 0.0
+		var drawn := bending.shell.get_volume() if bending.shell != null else 0.0
 		_check("aiming at the water in a rock, water bending draws it out of it", preview.get("kind") == &"water" and preview.get("valid", false) and drawn > 0.1 and absf(held - pocket.held_volume() - drawn) < 1e-4 and absf(world.total_water_volume() - total) < 1e-4, "preview %s '%s', %.3f m³ drawn, the rock %.3f -> %.3f m³" % [preview.get("kind"), preview.get("reason", ""), drawn, held, pocket.held_volume()])
 	await _tap(&"switch_element") # (Back to earth: the water held is let go, into the rock.)
 	await _frames(2)

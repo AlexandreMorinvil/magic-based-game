@@ -53,6 +53,9 @@ var _bodies: Array[LiquidBody] = []
 ## PROTOTYPE (prototype/mesh-water): big water drawn as meshes, stepped after the bodies: held or
 ## thrown shells (LiquidShell) and waves (WaterWave).
 var _big: Array[Node3D] = []
+## The waves among them (in the same order), for finding the waves near something without going
+## through every shell (waves_near()).
+var _waves: Array[WaterWave] = []
 ## Time (ms) the last physics step of the big water took.
 var last_big_step_ms := 0.0
 var _world: World
@@ -121,6 +124,8 @@ func add(body: LiquidBody) -> void:
 ## PROTOTYPE: adds a shell (LiquidShell) or a wave (WaterWave).
 func add_big(node: Node3D) -> void:
 	_big.append(node)
+	if node is WaterWave:
+		_waves.append(node as WaterWave)
 	add_child(node)
 
 
@@ -135,6 +140,10 @@ func _prune_big() -> void:
 		var node := _big[k]
 		if not is_instance_valid(node) or node.is_queued_for_deletion() or node.call(&"is_discarded"):
 			_big.remove_at(k)
+	for k in range(_waves.size() - 1, -1, -1):
+		var wave := _waves[k]
+		if not is_instance_valid(wave) or wave.is_queued_for_deletion() or wave.is_discarded():
+			_waves.remove_at(k)
 
 
 ## The bodies in the air now.
@@ -181,6 +190,7 @@ func clear() -> void:
 		if is_instance_valid(node):
 			node.call(&"discard")
 	_big.clear()
+	_waves.clear()
 	_wave_links.clear()
 
 
@@ -269,9 +279,8 @@ func things_in(box: AABB, exclude: Array[RID]) -> Array[Object]:
 ## The waves (WaterWave) whose water may be in `box`: free water coming down into one lands in it.
 func waves_near(box: AABB) -> Array[WaterWave]:
 	var found: Array[WaterWave] = []
-	for node in _big:
-		var wave := node as WaterWave
-		if wave == null or not is_instance_valid(wave) or wave.is_discarded() or wave.is_lying():
+	for wave in _waves:
+		if not is_instance_valid(wave) or wave.is_discarded() or wave.is_lying():
 			continue
 		if wave.get_wet_bounds().intersects(box):
 			found.append(wave)
@@ -401,9 +410,18 @@ func _meet_big() -> void:
 			shells.append(node as LiquidShell)
 		elif node is WaterWave and not (node as WaterWave).is_lying():
 			waves.append(node as WaterWave)
+	# (Only pairs whose boxes meet, or one merging into the other, can do anything: see _meet_shells().
+	# A step moves the boxes, meeting doesn't.)
+	var boxes: Array[AABB] = []
+	for shell in shells:
+		boxes.append(shell.get_bounds())
 	for a in shells.size():
+		var first := shells[a]
+		var box := boxes[a]
 		for b in range(a + 1, shells.size()):
-			_meet_shells(shells[a], shells[b])
+			var second := shells[b]
+			if box.intersects(boxes[b]) or first.merge_into == second or second.merge_into == first:
+				_meet_shells(first, second)
 	# A wave running into water held (a bender's wall) goes into it (WaterWave.give_to()).
 	for shell in shells:
 		if shell.holder == null or shell.merge_into != null or shell.is_discarded():
@@ -543,8 +561,7 @@ func _bodies_into_shells(delta: float) -> void:
 #region Merging and the budget
 
 ## Bodies whose parcels touch knock together (LiquidBody.collide(): fast ones splash) and become one:
-## the one held, or else the one a pour feeds, or else the bigger one, takes in the other. Held by two
-## different benders, they don't merge: they press against each other (LiquidBody.repel()).
+## the one a pour feeds, or else the bigger one, takes in the other.
 func _merge_touching() -> void:
 	var merged := false
 	for a in _bodies.size():
@@ -558,9 +575,6 @@ func _merge_touching() -> void:
 			if not first.touches(second):
 				continue
 			first.collide(second)
-			if first.holder != null and second.holder != null and first.holder != second.holder:
-				first.repel(second)
-				continue
 			if _takes_in(second, first):
 				second.absorb(first)
 				merged = true
@@ -573,8 +587,6 @@ func _merge_touching() -> void:
 
 ## Does `a` take in `b` when they merge (rather than the other way round)?
 static func _takes_in(a: LiquidBody, b: LiquidBody) -> bool:
-	if (a.holder != null) != (b.holder != null):
-		return a.holder != null
 	if a.is_fed() != b.is_fed():
 		return a.is_fed()
 	return a.get_volume() >= b.get_volume()

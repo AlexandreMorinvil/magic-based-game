@@ -6,5 +6,5 @@
 script = ExtResource("1_wbend")
 id = &"water_bending"
 display_name = "Bending"
-description = "Draw water out of a pond or a puddle (or from around you, standing in it), hold it in a ball that follows your aim, and throw it. Weak control lets it sag and drip; swinging it too fast loses its edge."
+description = "Draw water out of a pond or a puddle (or from around you, standing in it) as a ball or a wall, hold it, and throw it or send it as a wave. Swinging it faster than your control can follow loses its edge."
 color = Color(0.36, 0.68, 0.96, 1)
