@@ -54,6 +54,9 @@ func _on_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
 	if kind == &"water_drop":
 		_drop_splash(at, details)
 		return
+	if kind == &"water_clash":
+		_clash(at, details)
+		return
 	if _is_underwater(at):
 		return # No dust in the water: the water's own splashes and waves show it.
 	if kind == &"impact" and details.get("material", &"") == Surface.WATER:
@@ -233,6 +236,51 @@ func _splash(at: Vector3, details: Dictionary) -> void:
 		column.global_position = at
 		column.finished.connect(column.queue_free)
 		column.emitting = true
+
+
+## Two masses of water meeting (see Liquids.clash()), along `normal` (the line between them): a
+## sheet of spray thrown out flat across that line, and a burst of fine spray up and out. Bigger
+## for more water meeting faster. (The bodies of water and drops it throws up are simulated.)
+func _clash(at: Vector3, details: Dictionary) -> void:
+	if get_child_count() >= MAX_LIVE_EFFECTS - 3:
+		return
+	var axis: Vector3 = details.get("normal", Vector3.FORWARD)
+	if axis.length_squared() < 1e-6:
+		axis = Vector3.FORWARD
+	axis = axis.normalized()
+	var speed: float = details.get("speed", 4.0)
+	var strength := clampf(float(details.get("volume", 0.2)) * 1.5 * clampf(speed / 8.0, 0.25, 1.5), 0.1, 1.0)
+	var size := clampf(float(details.get("radius", 0.4)), 0.2, 1.5)
+	# The sheet: spray flung out every way across the line they met along (a disc facing it). The
+	# emitter is turned so its local Y is that line: spread all round and flattened, it throws in its
+	# local XZ plane. Its particles live in its space, so its gravity is turned back to point down.
+	var sheet := _make_dust(at, int(20 + strength * 40.0), 0.08 + strength * 0.1, 3.0 + strength * 6.0 + speed * 0.3, 0.8)
+	var across := axis.cross(Vector3.UP if absf(axis.y) < 0.9 else Vector3.RIGHT).normalized()
+	sheet.basis = Basis(across, axis, across.cross(axis))
+	sheet.direction = Vector3.BACK
+	sheet.spread = 180.0
+	sheet.flatness = 1.0
+	sheet.gravity = sheet.basis.transposed() * Vector3(0.0, -10.0, 0.0)
+	sheet.color = SPRAY_COLOR
+	sheet.damping_min = 0.4
+	sheet.damping_max = 1.2
+	sheet.emission_sphere_radius = size * 0.4
+	sheet.scale_amount_curve = _shrink_curve
+	sheet.global_position = at
+	sheet.finished.connect(sheet.queue_free)
+	sheet.emitting = true
+	# Fine spray thrown up where they met.
+	var mist := _make_dust(at, int(10 + strength * 24.0), 0.04 + strength * 0.05, 2.0 + strength * 4.0, 0.7)
+	mist.color = MIST_COLOR
+	mist.gravity = Vector3(0.0, -8.0, 0.0)
+	mist.spread = 50.0
+	mist.damping_min = 0.6
+	mist.damping_max = 1.4
+	mist.emission_sphere_radius = size * 0.5
+	mist.scale_amount_curve = _shrink_curve
+	mist.global_position = at + Vector3.UP * 0.1
+	mist.finished.connect(mist.queue_free)
+	mist.emitting = true
 
 
 ## A drop of water landing (WaterDrops): a few tiny droplets thrown up.

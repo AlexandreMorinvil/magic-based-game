@@ -184,6 +184,10 @@ func is_active() -> bool:
 	return state != State.IDLE
 
 
+func is_holding() -> bool:
+	return state == State.HOLDING and is_instance_valid(rock) and rock.holder == caster
+
+
 func wants_aim_stance() -> bool:
 	return state != State.IDLE or _follow_through > 0.0
 
@@ -733,8 +737,11 @@ func _throw(intent: CharacterIntent) -> void:
 ## and the held rock, which can sit in the line of sight), backed off by the rock's radius
 ## along the surface so the rock's surface, not its centre, meets the aimed point. Thrown at a
 ## loose rock, it goes for that rock's middle, a little high, so the two meet squarely instead of
-## the throw grazing the ground in front of a rock lying on it.
+## the throw grazing the ground in front of a rock lying on it. For an exact aim
+## (CharacterIntent.aim_exact) the aim point itself.
 func _throw_target(intent: CharacterIntent) -> Vector3:
+	if intent.aim_exact:
+		return intent.aim_point
 	var origin := intent.aim_origin
 	var direction := intent.aim_direction
 	var skip := maxf((caster.get_center() - origin).dot(direction), 0.0)

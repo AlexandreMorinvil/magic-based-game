@@ -224,7 +224,7 @@ func _physics_process(delta: float) -> void:
 	motor.tick(delta)
 	_push_physical_objects(delta)
 	# Magic acts after moving, so whatever it holds follows the character's new position.
-	if magic != null:
+	if magic != null and not magic.dormant:
 		magic.tick(intent, delta)
 	_update_facing(delta)
 	if global_position.y < kill_height:

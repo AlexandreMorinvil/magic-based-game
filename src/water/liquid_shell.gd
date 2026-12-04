@@ -106,6 +106,17 @@ const HIT_LOOKAHEAD := 0.12
 const HIT_COOLDOWN := 0.5
 ## Let go of, it doesn't touch the character who held it for this long (s).
 const RELEASE_CLEAR := 0.3
+## Meeting other water (see take_in() and meet()): water coming in gives its momentum mostly to the
+## points within TAKE_IN_REACH of its radius of where it came in (a dent that wobbles out); arriving
+## at SPLASH_IN_SPEED (m/s) or faster it throws spray back out (up to LiquidBody.SPRAY_SHARE of it at
+## LiquidBody.SPRAY_FULL_SPEED). Two shells meeting faster than CLASH_SPEED knock together and throw
+## up a crown (CROWN_PER_SPEED bodies per m/s, at most CROWN_BODIES); one merging into another drains
+## into it over MERGE_TIME (s).
+const TAKE_IN_REACH := 0.8
+const SPLASH_IN_SPEED := 4.0
+const CLASH_SPEED := 1.5
+const CROWN_PER_SPEED := 0.4
+const MERGE_TIME := 0.3
 
 ## The mesh shared by every shell: rest directions (unit), triangles (counter-clockwise seen from
 ## outside: they enclose a positive volume), the same drawn the way round Godot draws front faces,
@@ -199,6 +210,13 @@ var last_bodies_ms := 0.0
 ## The velocity change (m/s) its water's push back last gave its holder (WaterPush.recoil()): in its
 ## last step while held, or when it was thrown.
 var last_recoil := Vector3.ZERO
+## The shell it is merging into (it met it: see meet()), or null; its water when that began (m³).
+var merge_into: LiquidShell = null
+var _merge_volume := 0.0
+## The ellipsoid its water fills (see _ellipsoid_inverse()), as of its last step.
+var _inverse := Basis.IDENTITY
+## Rocks (instance ids) in its water last step: a rock coming in fast splashes.
+var _wet_rocks: Dictionary[int, bool] = {}
 
 
 func _init() -> void:
@@ -245,6 +263,7 @@ static func create(water_volume: float, center: Vector3, velocity := Vector3.ZER
 	shell._low = center - Vector3.ONE * radius
 	shell._high = center + Vector3.ONE * radius
 	shell.form_center = center
+	shell._inverse = shell._ellipsoid_inverse()
 	return shell
 
 
@@ -331,6 +350,10 @@ func step(delta: float) -> void:
 	var n := _pos.size()
 	if n == 0 or _discarded or delta <= 0.0:
 		return
+	if merge_into != null:
+		_drain_into(delta)
+		if _discarded:
+			return
 	var started := Time.get_ticks_usec()
 	var world := _liquids.get_world() if _liquids != null else null
 	var g := LiquidBody.gravity()
@@ -411,7 +434,8 @@ func step(delta: float) -> void:
 	_high = high
 	_center = center_sum / n
 	_velocity = velocity_sum / n
-	if not held:
+	_inverse = _ellipsoid_inverse()
+	if not held and merge_into == null:
 		if _landed_time < INF:
 			_landed_time += delta
 		if _volume < HANDOFF_VOLUME or _center.y < PhysicalObject.FALL_LIMIT:
@@ -467,6 +491,11 @@ func _collide(world: World, held: bool, delta: float) -> void:
 			for z in columns.y + 1:
 				var at := reach.position + Vector3(reach.size.x * x / maxi(columns.x, 1), 0.0, reach.size.z * z / maxi(columns.y, 1))
 				water_top = maxf(water_top, water.level_at(Vector3(at.x, _low.y, at.z)))
+	# Waves under it: its points coming down into their water touch it as the water on the terrain,
+	# and what drains there goes into that wave.
+	var waves: Array[WaterWave] = []
+	if not held and _liquids != null:
+		waves = _liquids.waves_near(AABB(_low, _high - _low).grow(0.3))
 	var drained := 0.0
 	var drained_at := Vector3.ZERO
 	var drained_velocity := Vector3.ZERO
@@ -522,6 +551,15 @@ func _collide(world: World, held: bool, delta: float) -> void:
 		if kind == 0 and not held and to.y < water_top and to.y < water.level_at(to):
 			kind = 3
 			normal = Vector3.UP
+		# (On the floor under a wave's water too: its water may be only a few cm deep.)
+		if (kind == 0 or kind == 2) and not waves.is_empty():
+			for wave in waves:
+				if to.y < wave.surface_at(to):
+					kind = 3
+					normal = Vector3.UP
+					if feed_wave == null or not is_instance_valid(feed_wave) or feed_wave.is_discarded() or feed_wave.is_lying():
+						feed_wave = wave
+					break
 		_next[i] = to
 		_touch[i] = kind
 		_normal[i] = normal
@@ -686,12 +724,14 @@ func _push_bodies(delta: float) -> void:
 	if holder != null:
 		last_recoil = Vector3.ZERO
 	if _rocks.is_empty() and _characters.is_empty():
+		_wet_rocks.clear()
 		return
 	var world := _liquids.get_world() if _liquids != null else null
 	var mass := _volume * WaterField.DENSITY
 	var inverse := _ellipsoid_inverse()
 	var taken := Vector3.ZERO
 	var given := Vector3.ZERO
+	var wet_now: Dictionary[int, bool] = {}
 	for r in _rocks.size():
 		var object := _rocks[r]
 		var push := _rock_pushes[r]
@@ -701,12 +741,20 @@ func _push_bodies(delta: float) -> void:
 		var wetted := maxf(minf(chord.y, box.end.y) - maxf(chord.x, box.position.y), 0.0)
 		var drag := Vector3.ZERO
 		if wetted > 0.0:
+			# A rock plunging in fast throws its water up where it went in.
+			var id := object.get_instance_id()
+			wet_now[id] = true
+			var plunge := (object.linear_velocity - _velocity).length()
+			if not _wet_rocks.has(id) and plunge >= SPLASH_IN_SPEED:
+				var into := object.global_position - _center
+				_splash_out(object.global_position, into.normalized() if into.length_squared() > 1e-6 else Vector3.UP, plunge, minf(object.get_volume(), 1.0), object.linear_velocity)
 			var width := (box.size.x + box.size.z) * 0.5
 			drag = WaterPush.drag(_velocity, object.linear_velocity, width * wetted, object.mass, delta) * object.mass
 			push += drag + WaterPush.lift(object, wetted / maxf(box.size.y, 0.01), delta)
 		if WaterPush.push_object(object, push):
 			taken += drag
 			last_bodies += 1
+	_wet_rocks = wet_now
 	for character in _characters:
 		if character.is_dead:
 			continue
@@ -809,6 +857,236 @@ func _chord(inverse: Basis, at: Vector3) -> Vector2:
 		return Vector2(0.0, -1.0)
 	var root := sqrt(disc)
 	return Vector2(_center.y + (-b - root) / (2.0 * a), _center.y + (-b + root) / (2.0 * a))
+
+#endregion
+
+#region Meeting other water
+
+## Is `at` inside its water (the ellipsoid it is taken to fill, as of its last step)?
+func contains(at: Vector3) -> bool:
+	if _discarded or _pos.is_empty():
+		return false
+	return (_inverse * (at - _center)).length_squared() < 1.0
+
+
+## Does its water touch `other`'s (another shell)? One's middle, or one of the points of one's
+## surface, is inside the other's water.
+func touches(other: LiquidShell) -> bool:
+	if _discarded or other._discarded or _pos.is_empty() or other._pos.is_empty():
+		return false
+	if contains(other._center) or other.contains(_center):
+		return true
+	for p in _pos:
+		if other.contains(p):
+			return true
+	for p in other._pos:
+		if contains(p):
+			return true
+	return false
+
+
+## Water from outside comes into it (a parcel of a LiquidBody that came into it, see Liquids):
+## `water_volume` m³ at `at`, moving at `velocity`. It joins its water, and its momentum goes to its
+## points: those round where it came in take the most (a dent that wobbles out), and all of them
+## together take all of it. Coming in fast (`spray`), it throws spray back out where it came in, more
+## the faster (see SPLASH_IN_SPEED). Returns the speed (m/s) it came in at.
+func take_in(at: Vector3, water_volume: float, velocity: Vector3, spray := true) -> float:
+	var n := _pos.size()
+	if water_volume <= 0.0 or _discarded or n == 0:
+		return 0.0
+	var relative := velocity - _velocity
+	var out := at - _center
+	var normal := out.normalized() if out.length_squared() > 1e-6 else -relative.normalized()
+	var closing := maxf(-relative.dot(normal), 0.0)
+	var kept := water_volume
+	if spray and closing >= SPLASH_IN_SPEED:
+		kept -= _spray_back(at, normal, closing, water_volume)
+	# All of it ends at the same momentum: (V + kept) × (its velocity + change) = V × its velocity +
+	# kept × the water's velocity.
+	var change := relative * (kept / (_volume + kept))
+	var reach := LiquidBody.radius_of(_volume) * TAKE_IN_REACH
+	var inverse_reach := 1.0 / maxf(reach * reach, 1e-4)
+	var weights := PackedFloat32Array()
+	weights.resize(n)
+	var total := 0.0
+	for i in n:
+		var w := 0.15 + exp(-_pos[i].distance_squared_to(at) * inverse_reach)
+		weights[i] = w
+		total += w
+	var scale := n / total
+	for i in n:
+		_vel[i] += change * (weights[i] * scale)
+	_velocity += change
+	_volume += kept
+	return closing
+
+
+## It meets `other` (another shell: see Liquids). Faster than CLASH_SPEED, their water knocks
+## together: along the line between their middles both come to their common velocity (all the
+## momentum kept, as two masses of water that don't bounce), and the harder they met the more is
+## thrown up where they met (_burst()). Returns the speed (m/s) they met at.
+func meet(other: LiquidShell) -> float:
+	var axis := other._center - _center
+	if axis.length_squared() < 1e-6:
+		axis = _velocity - other._velocity
+	if axis.length_squared() < 1e-8:
+		return 0.0
+	axis = axis.normalized()
+	var closing := (_velocity - other._velocity).dot(axis)
+	if closing < CLASH_SPEED:
+		return maxf(closing, 0.0)
+	var total := _volume + other._volume
+	var common := (_velocity * _volume + other._velocity * other._volume) / total
+	for shell: LiquidShell in [self, other]:
+		for i in shell._vel.size():
+			shell._vel[i] -= axis * (shell._vel[i] - common).dot(axis)
+		shell._velocity -= axis * (shell._velocity - common).dot(axis)
+	# Where they met: between their surfaces along the line between their middles.
+	var reach_a := 1.0 / maxf((_inverse * axis).length(), 1e-4)
+	var reach_b := 1.0 / maxf((other._inverse * axis).length(), 1e-4)
+	var apart := (other._center - _center).dot(axis)
+	var at := _center + axis * clampf((reach_a + apart - reach_b) * 0.5, 0.0, maxf(apart, 0.0))
+	(self if _volume >= other._volume else other)._burst(at, axis, closing, common, minf(_volume, other._volume))
+	return closing
+
+
+## Starts merging into `target` (they met, and it is the one taken in): its water drains into it over
+## MERGE_TIME.
+func merge_with(target: LiquidShell) -> void:
+	if target == self or target == null:
+		return
+	merge_into = target
+	_merge_volume = _volume
+
+
+## Held by another bender, `other` presses into it: its points inside the other's water are put back
+## on the other's surface, and what of their velocity went into the other stops, the other taking that
+## momentum (two benders' water pushing against each other, each holding its own).
+func push_against(other: LiquidShell) -> void:
+	var n := _pos.size()
+	if n == 0 or other._pos.is_empty() or _discarded or other._discarded:
+		return
+	var inverse := other._inverse
+	var axes := inverse.inverse()
+	var normal_map := inverse.transposed()
+	var given := Vector3.ZERO
+	for i in n:
+		var q := inverse * (_pos[i] - other._center)
+		var l2 := q.length_squared()
+		if l2 >= 1.0 or l2 < 1e-8:
+			continue
+		_pos[i] = other._center + axes * (q / sqrt(l2))
+		var normal := (normal_map * q).normalized()
+		var into := (_vel[i] - other._velocity).dot(normal)
+		if into < 0.0:
+			_vel[i] -= normal * into
+			given += normal * into
+	if given == Vector3.ZERO:
+		return
+	# (Each point carries an even share of the water; the other's points share what it takes.)
+	var change := given * (_volume / n) / maxf(other._volume, 1e-3)
+	for i in other._vel.size():
+		other._vel[i] += change
+
+
+## Merging (see merge_with()): its water drains into the shell it merges with, with its momentum, a
+## share each step; once what is left is too little for a shell, all of it goes, and it is gone.
+func _drain_into(delta: float) -> void:
+	var target := merge_into
+	if not is_instance_valid(target) or target.is_discarded():
+		merge_into = null
+		return
+	var moved := minf(_volume, maxf(_merge_volume * delta / MERGE_TIME, 0.0))
+	if _volume - moved < HANDOFF_VOLUME:
+		moved = _volume
+	target.take_in(_center, moved, _velocity, false)
+	_volume -= moved
+	# What is left flows towards the water it drains into.
+	var toward := (target._center - _center).normalized() * minf(_merge_volume, 4.0)
+	for i in _vel.size():
+		_vel[i] += toward * delta
+	if _volume <= 0.0:
+		_volume = 0.0
+		_discarded = true
+		holder = null
+		feed_wave = null
+		merge_into = null
+		queue_free()
+
+
+## Spray thrown back out of it where water came in at `speed` (m/s) (at `at`, its surface facing
+## `normal` there): drops of what came in (`water_volume` m³), up to LiquidBody.SPRAY_SHARE of it,
+## more the faster, flung back out and across its surface. Returns the water sprayed (m³).
+func _spray_back(at: Vector3, normal: Vector3, speed: float, water_volume: float) -> float:
+	var world := _liquids.get_world() if _liquids != null else null
+	var drops: WaterDrops = world.drops if world != null else null
+	if drops == null:
+		return 0.0
+	var share := LiquidBody.SPRAY_SHARE * clampf((speed - SPLASH_IN_SPEED) / (LiquidBody.SPRAY_FULL_SPEED - SPLASH_IN_SPEED), 0.0, 1.0)
+	var each := water_volume * share / LiquidBody.SPRAY_DROPS
+	if each < LiquidBody.MIN_SPRAY_VOLUME:
+		return 0.0
+	var side := normal.cross(Vector3.RIGHT if absf(normal.x) < 0.9 else Vector3.FORWARD).normalized()
+	var other := normal.cross(side)
+	var sprayed := 0.0
+	for d in LiquidBody.SPRAY_DROPS:
+		var turn := randf() * TAU
+		var along := side * cos(turn) + other * sin(turn)
+		var launch := _velocity + (normal * randf_range(0.3, 0.6) + along * randf_range(0.3, 0.7)) * speed
+		if drops.emit(at + normal * 0.15, launch, each):
+			sprayed += each
+	return sprayed
+
+
+## Water hit its water fast at `at` (a rock plunging in, water coming in): spray thrown out of its own
+## water (as for a landing), and a splash, more for `speed` (m/s) and for the `size` (m³) of what came.
+func _splash_out(at: Vector3, normal: Vector3, speed: float, size: float, velocity: Vector3) -> void:
+	var world := _liquids.get_world() if _liquids != null else null
+	var drops: WaterDrops = world.drops if world != null else null
+	if drops != null:
+		var count := clampi(int(speed * 0.8 + size * 6.0), 2, SPRAY_PER_STEP)
+		var side := normal.cross(Vector3.RIGHT if absf(normal.x) < 0.9 else Vector3.FORWARD).normalized()
+		var across := normal.cross(side)
+		for d in count:
+			if _volume < HANDOFF_VOLUME + SPRAY_VOLUME:
+				break
+			var turn := randf() * TAU
+			var launch := _velocity + (normal * randf_range(0.3, 0.7) + (side * cos(turn) + across * sin(turn)) * randf_range(0.3, 0.6)) * speed - velocity * 0.1
+			if drops.emit(at + normal * 0.2, launch, SPRAY_VOLUME):
+				_volume -= SPRAY_VOLUME
+	if _liquids != null:
+		_liquids.splash(at, normal, clampf(size, 0.05, 1.5), speed, true)
+
+
+## Where it met other water at `speed` (m/s), along `axis`: a crown of small bodies of water thrown
+## out from `at`, across the axis and up, carried along at `common` (the velocity they share now), and
+## spray. More for a harder meeting, and for more water (`size`, m³: the smaller of the two). Its own
+## water makes it (it is the bigger of the two).
+func _burst(at: Vector3, axis: Vector3, speed: float, common: Vector3, size: float) -> void:
+	if _liquids == null:
+		return
+	var side := axis.cross(Vector3.UP if absf(axis.y) < 0.9 else Vector3.RIGHT).normalized()
+	var across := axis.cross(side)
+	var bodies := mini(int(speed * CROWN_PER_SPEED * clampf(size / 2.0, 0.4, 1.5)), CROWN_BODIES)
+	for k in bodies:
+		if _volume < HANDOFF_VOLUME + CROWN_VOLUME * 2.0 or not _liquids.has_room_for_body():
+			break
+		var turn := TAU * (k + randf() * 0.6) / maxf(bodies, 1)
+		var out := side * cos(turn) + across * sin(turn)
+		var launch := common + out * speed * randf_range(0.35, 0.65) + Vector3.UP * speed * randf_range(0.2, 0.45)
+		_liquids.spawn(CROWN_VOLUME, at + out * 0.4, launch)
+		_volume -= CROWN_VOLUME
+	var world := _liquids.get_world()
+	var drops: WaterDrops = world.drops if world != null else null
+	if drops != null:
+		for d in mini(int(speed * 1.5), SPRAY_PER_STEP * 2):
+			if _volume < HANDOFF_VOLUME + SPRAY_VOLUME:
+				break
+			var turn := randf() * TAU
+			var out := side * cos(turn) + across * sin(turn)
+			if drops.emit(at + out * 0.3, common + out * speed * randf_range(0.4, 0.9) + Vector3.UP * speed * randf_range(0.1, 0.5), SPRAY_VOLUME):
+				_volume -= SPRAY_VOLUME
+	_liquids.clash(at, axis, size, speed)
 
 #endregion
 

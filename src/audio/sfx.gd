@@ -116,6 +116,10 @@ func _on_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
 				_play(_small_splash, at, lerpf(-12.0, -2.0, strength / 0.35), lerpf(1.25, 0.95, strength / 0.35))
 			else:
 				_play(_big_splash, at, lerpf(-4.0, 3.0, (strength - 0.35) / 0.65), lerpf(1.1, 0.8, (strength - 0.35) / 0.65))
+		&"water_clash":
+			# Two masses of water slapping together: louder and deeper for more water meeting faster.
+			var strength := clampf(float(details.get("volume", 0.2)) * 1.5 * clampf(float(details.get("speed", 4.0)) / 8.0, 0.25, 1.5), 0.0, 1.0)
+			_play(_big_splash if strength >= 0.3 else _small_splash, at, lerpf(-8.0, 4.0, strength), lerpf(1.2, 0.75, strength))
 		&"impact":
 			if details.has("ground") and details.get("material", &"") != Surface.WATER:
 				_knock(at, details)

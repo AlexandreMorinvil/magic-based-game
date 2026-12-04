@@ -35,6 +35,9 @@ var aim_direction := Vector3.FORWARD
 var aim_point := Vector3.ZERO
 var aim_normal := Vector3.UP
 var aim_has_hit := false
+## The aim point is exactly where to throw (an AI's aim, worked out from where its target will be):
+## abilities throw at `aim_point` instead of at what their own ray along the aim meets.
+var aim_exact := false
 ## When true the character faces the aim direction (combat stance) instead of where it moves.
 var face_aim := false
 
@@ -73,6 +76,7 @@ func clear() -> void:
 	slam_pressed = false
 	switch_element_pressed = false
 	face_aim = false
+	aim_exact = false
 	adjust = 0
 	turning = false
 	turn = Vector3.ZERO

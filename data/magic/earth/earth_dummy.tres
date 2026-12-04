@@ -1,0 +1,9 @@
+[gd_resource type="Resource" script_class="ElementDefinition" load_steps=4 format=3]
+
+[ext_resource type="Script" path="res://src/magic/ability_definition.gd" id="1_abdef"]
+[ext_resource type="Resource" path="res://data/magic/earth/rock_manipulation_dummy.tres" id="2_rmdummy"]
+[ext_resource type="Script" path="res://src/magic/elemental/element_definition.gd" id="3_elem"]
+
+[resource]
+script = ExtResource("3_elem")
+abilities = Array[ExtResource("1_abdef")]([ExtResource("2_rmdummy")])

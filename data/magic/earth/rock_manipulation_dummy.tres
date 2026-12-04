@@ -1,0 +1,11 @@
+[gd_resource type="Resource" script_class="RockManipulationDefinition" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://src/magic/elemental/earth/rock_manipulation_definition.gd" id="1_rmdef"]
+
+[resource]
+script = ExtResource("1_rmdef")
+max_chunk_size = 1.7
+id = &"rock"
+display_name = "Rock"
+description = "The training dummy's earth: as the player's, but it can tear out bigger chunks (up to 1.7 m) for its large attacks."
+color = Color(0.86, 0.6, 0.32, 1)

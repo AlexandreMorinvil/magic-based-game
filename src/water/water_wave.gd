@@ -781,6 +781,213 @@ func _sample_floor(i: int, j: int) -> float:
 
 #endregion
 
+#region Meeting other water
+
+## The height (m) of its water's surface over `at` (only its level position counts), or -INF where it
+## has none: a dry cell, outside its window, or while it lies down (its water is going to the water on
+## the terrain then). Water coming down into it lands in it (add_water()).
+func surface_at(at: Vector3) -> float:
+	if _discarded or _lying:
+		return -INF
+	var rel := Vector3(at.x - _origin.x, 0.0, at.z - _origin.z)
+	var i := roundi(rel.dot(_dir) / _cell)
+	var j := roundi(rel.dot(_side) / _cell)
+	if i < 0 or j < 0 or i >= _length or j >= _width:
+		return -INF
+	var c := j * _length + i
+	var h := _h[c]
+	return _floor[c] + h if h > DRY else -INF
+
+
+## The box (world space) round its wet cells, from the lowest ground it has read to the top of its
+## deepest water; empty when it has no water or lies down.
+func get_wet_bounds() -> AABB:
+	if _discarded or _lying or _wet_hi.x < _wet_lo.x:
+		return AABB()
+	var low := _floor_low if _floor_low < INF else 0.0
+	var high := (_floor_high if _floor_high > -INF else low) + _deepest
+	var lo := Vector2(INF, INF)
+	var hi := Vector2(-INF, -INF)
+	for corner: Vector2 in [Vector2(_wet_lo.x - 0.5, _wet_lo.y - 0.5), Vector2(_wet_hi.x + 0.5, _wet_lo.y - 0.5), Vector2(_wet_lo.x - 0.5, _wet_hi.y + 0.5), Vector2(_wet_hi.x + 0.5, _wet_hi.y + 0.5)]:
+		var at := _origin + _dir * (corner.x * _cell) + _side * (corner.y * _cell)
+		lo = lo.min(Vector2(at.x, at.z))
+		hi = hi.max(Vector2(at.x, at.z))
+	return AABB(Vector3(lo.x, low, lo.y), Vector3(hi.x - lo.x, maxf(high - low, 0.01), hi.y - lo.y))
+
+
+## Its water's momentum (kg·m/s, level).
+func get_momentum() -> Vector3:
+	var momentum := Vector3.ZERO
+	if _discarded or _wet_hi.x < _wet_lo.x:
+		return momentum
+	for j in range(_wet_lo.y, _wet_hi.y + 1):
+		for i in range(_wet_lo.x, _wet_hi.x + 1):
+			var h := _h[j * _length + i]
+			if h > DRY:
+				momentum += _cell_velocity(i, j) * h
+	return momentum * (_cell * _cell * WaterField.DENSITY)
+
+
+## Its water's mean velocity (m/s, level).
+func get_velocity() -> Vector3:
+	var mass := get_volume() * WaterField.DENSITY
+	return get_momentum() / mass if mass > 0.0 else Vector3.ZERO
+
+
+## Is its bender still pushing it along (see DRIVE_TIME)?
+func is_driven() -> bool:
+	return _age < _drive_time and not _lying and not _discarded
+
+
+## Its bender stops pushing it (it met other water head on and lost: see Liquids): from now on it
+## runs on freely.
+func stop_driving() -> void:
+	_drive_time = minf(_drive_time, _age)
+
+
+## Is it lying down into the water on the terrain (standing still, giving its water away)?
+func is_lying() -> bool:
+	return _lying
+
+
+## The velocity (m/s, level) of the water in cell (i, j): the mean of its faces'.
+func _cell_velocity(i: int, j: int) -> Vector3:
+	var f := j * (_length + 1) + i
+	var c := j * _length + i
+	return (_dir * (_u[f] + _u[f + 1]) + _side * (_w[c] + _w[c + _length])) * 0.5
+
+
+## Does any of `other`'s water touch its own (stand in a cell of its window that has water, or next to
+## one)? Returns where (world space, at the water's surface), or Vector3.INF if none does. Only the
+## other's cells inside its own wet box are looked at.
+func touch_point(other: WaterWave) -> Vector3:
+	if other == self or _lying or other._lying or _wet_hi.x < _wet_lo.x or other._wet_hi.x < other._wet_lo.x:
+		return Vector3.INF
+	var mine := get_wet_bounds().grow(_cell)
+	var sum := Vector3.ZERO
+	var weight := 0.0
+	for j in range(other._wet_lo.y, other._wet_hi.y + 1):
+		for i in range(other._wet_lo.x, other._wet_hi.x + 1):
+			var c := j * other._length + i
+			var h := other._h[c]
+			if h <= DRY:
+				continue
+			var at := other._cell_position(i, j)
+			if at.x < mine.position.x or at.x > mine.end.x or at.z < mine.position.z or at.z > mine.end.z:
+				continue
+			var rel := at - _origin
+			var ti := roundi(rel.dot(_dir) / _cell)
+			var tj := roundi(rel.dot(_side) / _cell)
+			if ti < 1 or tj < 1 or ti >= _length - 1 or tj >= _width - 1:
+				continue
+			var t := tj * _length + ti
+			if _h[t] > DRY or _h[t - 1] > DRY or _h[t + 1] > DRY or _h[t - _length] > DRY or _h[t + _length] > DRY:
+				at.y = other._floor[c] + h
+				sum += at * h
+				weight += h
+	return sum / weight if weight > 0.0 else Vector3.INF
+
+
+## Takes in the water of `other` (another wave it has met: see Liquids) that lies over the inside of
+## its window: each cell's water goes into the cell under its middle, with its velocity, so two waves
+## meeting run on as one water, whose flows run into each other and heap up where they meet. Water
+## over a wall, or over ground higher than that water, stays in `other`. Returns the water moved (m³).
+func take_from(other: WaterWave) -> float:
+	if other == self or _lying or _discarded or other._wet_hi.x < other._wet_lo.x:
+		return 0.0
+	# Its ground under the other's water is read first (no water goes into a cell not read yet).
+	var under := _cells_under(other.get_wet_bounds())
+	if under[1].x < under[0].x or under[1].y < under[0].y:
+		return 0.0
+	_read_ground(under[0] - Vector2i.ONE * GROUND_REACH, under[1] + Vector2i.ONE * GROUND_REACH)
+	var area_from := other._cell * other._cell
+	var area := _cell * _cell
+	var row_faces := _length + 1
+	var moved := 0.0
+	var lo := Vector2i(_length, _width)
+	var hi := Vector2i(-1, -1)
+	for j in range(other._wet_lo.y, other._wet_hi.y + 1):
+		for i in range(other._wet_lo.x, other._wet_hi.x + 1):
+			var c := j * other._length + i
+			var h := other._h[c]
+			if h <= 0.0:
+				continue
+			var at := other._cell_position(i, j)
+			var rel := at - _origin
+			var ti := roundi(rel.dot(_dir) / _cell)
+			var tj := roundi(rel.dot(_side) / _cell)
+			if ti < 1 or tj < 1 or ti >= _length - 1 or tj >= _width - 1:
+				continue
+			var t := tj * _length + ti
+			if _floor[t] >= WALL or _floor[t] > other._floor[c] + h:
+				continue
+			var volume := h * area_from
+			var before := _h[t]
+			var added := volume / area
+			_h[t] = before + added
+			other._h[c] = 0.0
+			moved += volume
+			var velocity := other._cell_velocity(i, j)
+			var share := added / (before + added)
+			var along := velocity.dot(_dir)
+			var across := velocity.dot(_side)
+			var f := tj * row_faces + ti
+			_u[f] = lerpf(_u[f], along, share)
+			_u[f + 1] = lerpf(_u[f + 1], along, share)
+			_w[t] = lerpf(_w[t], across, share)
+			_w[t + _length] = lerpf(_w[t + _length], across, share)
+			_deepest = maxf(_deepest, before + added)
+			lo = lo.min(Vector2i(ti, tj))
+			hi = hi.max(Vector2i(ti, tj))
+	if moved > 0.0:
+		if _wet_hi.x < _wet_lo.x:
+			_wet_lo = lo
+			_wet_hi = hi
+		else:
+			_wet_lo = _wet_lo.min(lo)
+			_wet_hi = _wet_hi.max(hi)
+		_dirty = true
+	return moved
+
+
+## Takes up to `volume` m³ of its water from the cells within `radius` m of `at` (at most half of
+## what each holds), for the water thrown up where it met other water. Returns what it took (m³).
+func take_near(at: Vector3, volume: float, radius: float) -> float:
+	if volume <= 0.0 or _lying or _discarded:
+		return 0.0
+	var rel := Vector3(at.x - _origin.x, 0.0, at.z - _origin.z)
+	var fi := rel.dot(_dir) / _cell
+	var fj := rel.dot(_side) / _cell
+	var r := maxf(radius / _cell, 1.0)
+	var i0 := clampi(floori(fi - r), 0, _length - 1)
+	var i1 := clampi(ceili(fi + r), 0, _length - 1)
+	var j0 := clampi(floori(fj - r), 0, _width - 1)
+	var j1 := clampi(ceili(fj + r), 0, _width - 1)
+	var available := 0.0
+	for j in range(j0, j1 + 1):
+		for i in range(i0, i1 + 1):
+			if (i - fi) * (i - fi) + (j - fj) * (j - fj) <= r * r:
+				available += maxf(_h[j * _length + i], 0.0) * 0.5
+	available *= _cell * _cell
+	if available <= 0.0:
+		return 0.0
+	var share := minf(volume / available, 1.0) * 0.5
+	var taken := 0.0
+	for j in range(j0, j1 + 1):
+		for i in range(i0, i1 + 1):
+			if (i - fi) * (i - fi) + (j - fj) * (j - fj) > r * r:
+				continue
+			var c := j * _length + i
+			var h := _h[c]
+			if h <= 0.0:
+				continue
+			_h[c] = h - h * share
+			taken += h - _h[c] # (What was really taken, as stored.)
+	_dirty = true
+	return taken * _cell * _cell
+
+#endregion
+
 #region Bodies in its water
 
 ## The bodies in its water this step, before its water moves: rocks big enough take the cells they

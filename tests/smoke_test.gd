@@ -97,7 +97,7 @@ func _run() -> void:
 		_test_crushing, _test_crushing_rocks,
 		_test_rock_breaking, _test_craters, _test_snapping, _test_limits_and_reset,
 		_test_water_at_rest, _test_water_digging, _test_water_cistern, _test_water_flood_sleeps, _test_water_falls, _test_water_tunnel, _test_water_puddles, _test_water_surface, _test_water_push, _test_water_bodies,
-		_test_wading_and_swimming, _test_water_taken, _test_liquid_body, _test_water_on_walls, _test_water_bending, _test_water_carried, _test_hollow_rocks, _test_dented_rock_closed, _test_dent_never_goes_through, _test_pitted_platform, _test_water_bed_extraction, _test_water_reset,
+		_test_wading_and_swimming, _test_water_taken, _test_liquid_body, _test_water_on_walls, _test_water_bending, _test_water_meets_water, _test_dummy_bending, _test_water_carried, _test_hollow_rocks, _test_dented_rock_closed, _test_dent_never_goes_through, _test_pitted_platform, _test_water_bed_extraction, _test_water_reset,
 		_test_hud_and_pause,
 	]
 	for test in tests:
@@ -3008,6 +3008,157 @@ func _test_water_bending() -> void:
 ## Water (m³) in `body` while `bending` still holds it, 0 once it doesn't (let go, landed, gone).
 func _held_volume(bending: WaterBendingAbility, body: LiquidBody) -> float:
 	return body.get_volume() if is_instance_valid(body) and bending.body == body else 0.0
+
+
+## Water meeting water doesn't pass through: two bodies thrown at each other knock together and
+## splash; two masses of giant water knock together and the smaller drains into the bigger; a body
+## thrown into held giant water goes into it; two waves running at each other meet and one takes
+## the other's water in; a body coming down into a wave lands in it. Not a drop is lost or made.
+func _test_water_meets_water() -> void:
+	var world: World = main.world
+	var liquids := world.liquids
+	var clashes := [0]
+	var count_clash := func(kind: StringName, _at: Vector3, _details: Dictionary) -> void:
+		if kind == &"water_clash":
+			clashes[0] += 1
+	world.effect_requested.connect(count_clash)
+	var middle := Vector3(0.0, 3.0, 7.0)
+	# Two bodies.
+	world.reset_arena()
+	await _frames(5)
+	var a := liquids.spawn(0.3, middle + Vector3(-3.0, 0.0, 0.0), Vector3(9.0, 1.0, 0.0))
+	var b := liquids.spawn(0.3, middle + Vector3(3.0, 0.0, 0.0), Vector3(-9.0, 1.0, 0.0))
+	var total := world.total_water_volume()
+	var furthest := Vector2(-INF, INF)
+	for i in 30:
+		await physics_frame
+		if is_instance_valid(a) and not a.is_discarded():
+			furthest.x = maxf(furthest.x, a.get_center().x)
+		if is_instance_valid(b) and not b.is_discarded():
+			furthest.y = minf(furthest.y, b.get_center().x)
+	_check("bodies of water thrown at each other knock together and splash, not through each other", furthest.x < 1.2 and furthest.y > -1.2 and clashes[0] > 0, "they reached x %.2f and %.2f, %d splashes" % [furthest.x, furthest.y, clashes[0]])
+	await _wait_for_water_to_settle(world, 6.0)
+	_check("bodies meeting lose and make no water", absf(world.total_water_volume() - total) < 1e-4, "%.5f -> %.5f m³" % [total, world.total_water_volume()])
+	# Two masses of giant water.
+	world.reset_arena()
+	await _frames(5)
+	clashes[0] = 0
+	var big := LiquidShell.create(3.0, middle + Vector3(-4.0, 0.5, 0.0), Vector3(8.0, 2.0, 0.0))
+	var small := LiquidShell.create(2.0, middle + Vector3(4.0, 0.5, 0.0), Vector3(-8.0, 2.0, 0.0))
+	liquids.add_big(big)
+	liquids.add_big(small)
+	total = world.total_water_volume()
+	var crossed := false
+	for i in 45:
+		await physics_frame
+		if is_instance_valid(big) and is_instance_valid(small) and not big.is_discarded() and not small.is_discarded() and small.merge_into == null:
+			crossed = crossed or big.get_center().x > small.get_center().x
+	_check("giant water thrown at giant water knocks together, splashes, and the smaller drains into the bigger", not crossed and clashes[0] > 0 and (not is_instance_valid(small) or small.is_discarded()), "crossed %s, %d splashes" % [crossed, clashes[0]])
+	await _wait_for_water_to_settle(world, 8.0)
+	_check("giant water meeting loses and makes no water", absf(world.total_water_volume() - total) < 1e-4, "%.5f -> %.5f m³" % [total, world.total_water_volume()])
+	# A body thrown into held giant water.
+	world.reset_arena()
+	await _frames(5)
+	var held := LiquidShell.create(3.0, middle)
+	liquids.add_big(held)
+	held.grab(dummy) # (Held where it is: nobody moves it.)
+	await _frames(20)
+	var taken := liquids.taken_into_shells
+	var thrown := liquids.spawn(0.25, middle + Vector3(-5.0, 0.3, 0.0), Vector3(14.0, 0.5, 0.0))
+	var came_out := false
+	for i in 40:
+		await physics_frame
+		# (A parcel grazing its edge may go past: what counts is the water.)
+		came_out = came_out or (is_instance_valid(thrown) and not thrown.is_discarded() and thrown.get_volume() > 0.05 and thrown.get_center().x > middle.x + 1.6)
+	_check("a body thrown into held giant water goes into it, not through it", liquids.taken_into_shells - taken > 0.15 and not came_out, "%.3f m³ taken in" % (liquids.taken_into_shells - taken))
+	held.release(Vector3.ZERO)
+	# Two waves running at each other, then a body coming down into one.
+	world.reset_arena()
+	await _frames(5)
+	clashes[0] = 0
+	var waves: Array[WaterWave] = []
+	for k in 2:
+		var side := -1.0 if k == 0 else 1.0
+		var at := Vector3(side * 8.0, 0.0, 7.0)
+		var ground := world.water.top_at(at)
+		var direction := Vector3(-side, 0.0, 0.0)
+		var wave := WaterWave.create(world.water, Vector3(at.x, ground, at.z), direction)
+		liquids.add_big(wave)
+		var feeding := LiquidShell.create(8.0 if k == 0 else 5.0, Vector3(at.x, ground + 2.0, at.z))
+		liquids.add_big(feeding)
+		feeding.feed_wave = wave
+		feeding.release(direction * WaterWave.SPEED + Vector3.DOWN * 4.0)
+		waves.append(wave)
+	var meetings := liquids.clashes
+	await _frames(40)
+	var landed := liquids.landed_in_waves
+	var along := waves[0].get_velocity()
+	liquids.spawn(0.3, waves[0].get_center() + Vector3(0.0, 3.0, 0.0), Vector3(along.x, -3.0, along.z))
+	total = world.total_water_volume()
+	await _frames(160)
+	var left := minf(waves[0].get_volume() if is_instance_valid(waves[0]) else 0.0, waves[1].get_volume() if is_instance_valid(waves[1]) else 0.0)
+	_check("a body coming down into a wave lands in it", liquids.landed_in_waves - landed > 0.15, "%.3f m³" % (liquids.landed_in_waves - landed))
+	_check("waves running at each other meet: one takes the other's water in, and water is thrown up", liquids.clashes > meetings and left < 0.5 and clashes[0] > 0, "%.2f m³ left in the smaller, %d splashes" % [left, clashes[0]])
+	await _wait_for_water_to_settle(world, 12.0)
+	_check("waves meeting lose and make no water", absf(world.total_water_volume() - total) < 1e-4, "%.5f -> %.5f m³" % [total, world.total_water_volume()])
+	world.effect_requested.disconnect(count_clash)
+	world.reset_arena()
+	await _frames(5)
+
+
+## Waits until no water is in the air or held as giant water or a wave (or `seconds` pass).
+func _wait_for_water_to_settle(world: World, seconds: float) -> void:
+	var waited := 0.0
+	while waited < seconds and (world.liquids.body_count() > 0 or not world.liquids.get_big().is_empty() or world.drops.count() > 0):
+		await _frames(10)
+		waited += 10.0 / 60.0
+
+
+## The training dummy set to bend (from the pause menu) wakes its magic and throws at the player
+## standing still: earth from where it stands, water from the edge of the pond (it moves there), and
+## its throws hit. Set to stand still, it goes back to its post and its magic sleeps again. Not a drop
+## is lost.
+func _test_dummy_bending() -> void:
+	var world: World = main.world
+	world.reset_arena()
+	await _frames(5)
+	await _teleport(home, 0.0)
+	var dummy_magic := dummy.magic as ElementalMagic
+	var post := dummy.spawn_position
+	var total := world.total_water_volume()
+	var hits := [0]
+	var count_hit := func(_hit: Hit) -> void: hits[0] += 1
+	player.damaged.connect(count_hit)
+	var thrown := [0]
+	var count_throw := func(kind: StringName, _at: Vector3, _details: Dictionary) -> void:
+		if kind == &"rock_thrown" or kind == &"water_thrown":
+			thrown[0] += 1
+	world.effect_requested.connect(count_throw)
+	_check("the dummy's magic sleeps until it is set to bend", dummy_magic != null and dummy_magic.dormant)
+	for setting: Array in [[TrainingDummyController.Attacks.EARTH, "earth"], [TrainingDummyController.Attacks.WATER, "water"]]:
+		hits[0] = 0
+		thrown[0] = 0
+		hud.choose_dummy_attacks(setting[0], TrainingDummyController.Sizes.SMALL)
+		await _frames(5)
+		var at := dummy.global_position
+		# (Long enough for a second attack if something knocks it about during the first.)
+		for i in 480:
+			await physics_frame
+			if player.is_dead:
+				player.reset_to_spawn()
+			if i == 200:
+				await _shot("50_dummy_throws_%s.png" % setting[1])
+		_check("the dummy set to throw %s throws it at the player and hits" % setting[1], thrown[0] >= 1 and hits[0] >= 1, "%d thrown, %d hits in 8 s (standing at %s)" % [thrown[0], hits[0], at])
+	_check("for water the dummy stands by the pond", dummy.global_position.distance_to(Vector3(Arena.POND_CENTER.x, 0.0, Arena.POND_CENTER.y)) < 12.0, "at %s" % dummy.global_position)
+	hud.choose_dummy_attacks(TrainingDummyController.Attacks.OFF, TrainingDummyController.Sizes.SMALL)
+	await _frames(5)
+	_check("set to stand still, the dummy goes back to its post and its magic sleeps", dummy.global_position.distance_to(post) < 0.3 and dummy_magic.dormant, "at %s" % dummy.global_position)
+	player.damaged.disconnect(count_hit)
+	world.effect_requested.disconnect(count_throw)
+	await _wait_for_water_to_settle(world, 8.0)
+	_check("the dummy's attacks lose and make no water", absf(world.total_water_volume() - total) < 1e-4, "%.5f -> %.5f m³" % [total, world.total_water_volume()])
+	world.reset_arena()
+	await _frames(5)
 
 
 ## The stone cistern cut free takes its water with it. Lifted level, the water stays in it; tipped

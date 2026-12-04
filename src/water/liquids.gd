@@ -38,6 +38,16 @@ const SPLASH_MIN_SPEED := 3.0
 const SPLAT_VOLUME := 0.02
 ## Most bodies (characters, rocks) one shell or wave feels at once (see bodies_in()).
 const MAX_BIG_CONTACTS := 16
+## Most things (rocks, characters, structures) a body of water looks at near it in a step (things_in()).
+const MAX_NEAR := 8
+## Two masses of water meeting at WaterWave clash speeds throw up, from the water where they met, up to
+## WAVE_CROWN_BODIES bodies of CROWN_VOLUME (m³) (WAVE_CROWN_PER_SPEED per m/s they met at) and twice
+## as many drops.
+const WAVE_CROWN_BODIES := 10
+const WAVE_CROWN_PER_SPEED := 0.7
+const CROWN_VOLUME := 0.08
+## Clashes of water (water_clash effects) at most this many a second.
+const CLASH_EFFECTS_PER_SECOND := 4.0
 
 var _bodies: Array[LiquidBody] = []
 ## PROTOTYPE (prototype/mesh-water): big water drawn as meshes, stepped after the bodies: held or
@@ -55,8 +65,16 @@ var _bodies_shape: BoxShape3D
 var _obstacle_ray: PhysicsRayQueryParameters3D
 var _drop_budget := 0.0
 var _splash_budget := 0.0
+var _clash_budget := 0.0
+## Waves that met another and are being taken in by it (the one taken in → the one taking it in).
+var _wave_links: Dictionary[WaterWave, WaterWave] = {}
 ## Time (ms) the last physics step of all the bodies took (for measuring their cost).
 var last_step_ms := 0.0
+## Water meeting water so far (for checks and the debug view): clashes of bodies, of shells, of waves,
+## and water in the air taken into a shell or landed in a wave.
+var clashes := 0
+var taken_into_shells := 0.0
+var landed_in_waves := 0.0
 
 
 func _init() -> void:
@@ -163,13 +181,16 @@ func clear() -> void:
 		if is_instance_valid(node):
 			node.call(&"discard")
 	_big.clear()
+	_wave_links.clear()
 
 
 func _physics_process(delta: float) -> void:
 	_drop_budget = minf(_drop_budget + DROP_EFFECTS_PER_SECOND * delta, 3.0)
 	_splash_budget = minf(_splash_budget + SPLASH_EFFECTS_PER_SECOND * delta, 1.0)
+	_clash_budget = minf(_clash_budget + CLASH_EFFECTS_PER_SECOND * delta, 2.0)
 	_space = get_world_3d().direct_space_state
 	_step_big(delta)
+	_meet_big()
 	if _bodies.is_empty():
 		last_step_ms = 0.0
 		return
@@ -180,6 +201,7 @@ func _physics_process(delta: float) -> void:
 		if is_instance_valid(body) and not body.is_discarded():
 			body.step(delta)
 	_prune()
+	_bodies_into_shells()
 	_merge_touching()
 	_keep_budget()
 	last_step_ms = (Time.get_ticks_usec() - started) / 1000.0
@@ -227,15 +249,45 @@ func cast_obstacle(from: Vector3, to: Vector3) -> Dictionary:
 	return _space.intersect_ray(_obstacle_ray)
 
 
-## Is anything a body can land on or hit (a rock, a character, a structure) in `box`, apart from
-## `exclude`? Then its parcels look further, with a ray each (cast()).
-func anything_in(box: AABB, exclude: Array[RID]) -> bool:
+## What a body can land on or hit (rocks, characters, structures) in `box`, apart from `exclude`: at
+## most MAX_NEAR of them. When there is anything, its parcels look further, with a ray each (cast()),
+## and the rocks among them that move push its parcels out of their way.
+func things_in(box: AABB, exclude: Array[RID]) -> Array[Object]:
+	var found: Array[Object] = []
 	if _space == null:
-		return false
+		return found
 	_box_shape.size = box.size
 	_box.transform = Transform3D(Basis.IDENTITY, box.get_center())
 	_box.exclude = exclude
-	return not _space.intersect_shape(_box, 1).is_empty()
+	for result in _space.intersect_shape(_box, MAX_NEAR):
+		var thing: Object = result["collider"]
+		if thing != null and not found.has(thing):
+			found.append(thing)
+	return found
+
+
+## The waves (WaterWave) whose water may be in `box`: free water coming down into one lands in it.
+func waves_near(box: AABB) -> Array[WaterWave]:
+	var found: Array[WaterWave] = []
+	for node in _big:
+		var wave := node as WaterWave
+		if wave == null or not is_instance_valid(wave) or wave.is_discarded() or wave.is_lying():
+			continue
+		if wave.get_wet_bounds().intersects(box):
+			found.append(wave)
+	return found
+
+
+## Two masses of water met at `at`, along `axis`, closing at `speed` (m/s), the smaller of them
+## `water_volume` m³: a water_clash effect (spray thrown out across the axis, a burst, a slap of
+## water), at most CLASH_EFFECTS_PER_SECOND. (The water thrown up is simulated by whoever met.)
+func clash(at: Vector3, axis: Vector3, water_volume: float, speed: float) -> void:
+	clashes += 1
+	if _world == null or speed < SPLASH_MIN_SPEED or _clash_budget < 1.0:
+		return
+	_clash_budget -= 1.0
+	_world.emit_effect(&"water_clash", at, {"volume": water_volume, "speed": speed, "mass": water_volume * WaterField.DENSITY,
+		"radius": 0.62 * pow(maxf(water_volume, 0.0), 1.0 / 3.0), "normal": axis})
 
 
 ## What a parcel moving from `from` to `to` hits (apart from `exclude`): intersect_ray()'s result.
@@ -290,11 +342,15 @@ func add_touching(at: Vector3, velocity: Vector3, water_volume: float) -> Liquid
 
 
 ## A parcel carrying `water_volume` m³ (of `radius` m, moving at `speed` m/s) landed at `at`: into
-## the hollow of `rock` as much as fits (if it landed on one), the rest into the water lying on
-## the terrain there, pushing that water the way the parcel was moving (`velocity`, m/s: see
-## WaterField.add()).
-func deposit(at: Vector3, water_volume: float, radius: float, speed: float, rock: Rock = null, velocity := Vector3.ZERO) -> void:
+## `wave`'s water if it came down into a wave, or into the hollow of `rock` as much as fits (if it
+## landed on one), the rest into the water lying on the terrain there, pushing that water the way the
+## parcel was moving (`velocity`, m/s: see WaterField.add()).
+func deposit(at: Vector3, water_volume: float, radius: float, speed: float, rock: Rock = null, velocity := Vector3.ZERO, wave: WaterWave = null) -> void:
 	var amount := water_volume
+	if wave != null and is_instance_valid(wave) and not wave.is_discarded():
+		wave.add_water(at, amount, maxf(radius * LANDING_SPREAD, WaterWave.CELL), velocity)
+		landed_in_waves += amount
+		amount = 0.0
 	if rock != null:
 		var pocket := WaterPocket.attach(rock)
 		if pocket != null:
@@ -314,10 +370,161 @@ func deposit(at: Vector3, water_volume: float, radius: float, speed: float, rock
 
 #endregion
 
+#region Water meeting water
+
+## Big water meeting big water, after it moved:
+## - Shells that touch knock together (LiquidShell.meet()); then the one held, or else the bigger,
+##   takes the other in (it drains into it). Held by two different benders, they press against each
+##   other instead, each keeping its own.
+## - Waves whose water touches become one water: the one pushing harder against the other takes the
+##   other's water in as it comes into its window (WaterWave.take_from()), the other stops being
+##   driven, and so does the winner unless it pushed at least twice as hard. Water is thrown up where
+##   they met, more the harder.
+func _meet_big() -> void:
+	if not _wave_links.is_empty():
+		for taken: WaterWave in _wave_links.keys():
+			var taker: WaterWave = _wave_links[taken]
+			if not is_instance_valid(taken) or taken.is_discarded() or taken.is_lying() or not is_instance_valid(taker) or taker.is_discarded() or taker.is_lying():
+				_wave_links.erase(taken)
+				continue
+			taker.take_from(taken)
+	if _big.size() < 2:
+		return
+	var shells: Array[LiquidShell] = []
+	var waves: Array[WaterWave] = []
+	for node in _big:
+		if not is_instance_valid(node) or node.is_queued_for_deletion() or node.call(&"is_discarded"):
+			continue
+		if node is LiquidShell:
+			shells.append(node as LiquidShell)
+		elif node is WaterWave and not (node as WaterWave).is_lying():
+			waves.append(node as WaterWave)
+	for a in shells.size():
+		for b in range(a + 1, shells.size()):
+			_meet_shells(shells[a], shells[b])
+	for a in waves.size():
+		for b in range(a + 1, waves.size()):
+			_meet_waves(waves[a], waves[b])
+
+
+## Two shells (see _meet_big()): when they touch, they knock together, then press against each other
+## (held by two benders) or one starts draining into the other.
+func _meet_shells(first: LiquidShell, second: LiquidShell) -> void:
+	if first.is_discarded() or second.is_discarded() or first.merge_into == second or second.merge_into == first:
+		return
+	if not first.get_bounds().intersects(second.get_bounds()) or not first.touches(second):
+		return
+	first.meet(second)
+	if first.holder != null and second.holder != null and first.holder != second.holder:
+		first.push_against(second)
+		second.push_against(first)
+		return
+	if first.merge_into != null or second.merge_into != null:
+		return # (One of them is already draining into a third.)
+	var first_takes := first.holder != null if (first.holder != null) != (second.holder != null) else first.get_volume() >= second.get_volume()
+	if first_takes:
+		second.merge_with(first)
+	else:
+		first.merge_with(second)
+
+
+## Two waves (see _meet_big()): when their water first touches, the one pushing harder starts taking
+## the other's water in (_wave_links), drives are stopped, and water is thrown up where they met.
+func _meet_waves(first: WaterWave, second: WaterWave) -> void:
+	if _wave_links.get(first) == second or _wave_links.get(second) == first:
+		return
+	if _wave_links.has(first) or _wave_links.has(second):
+		return # (Already being taken in by a third.)
+	if not first.get_wet_bounds().intersects(second.get_wet_bounds()):
+		return
+	var at := first.touch_point(second)
+	if not at.is_finite():
+		return
+	var axis := second.get_center() - first.get_center()
+	axis.y = 0.0
+	axis = axis.normalized() if axis.length_squared() > 1e-6 else Vector3.FORWARD
+	var first_momentum := first.get_momentum()
+	var second_momentum := second.get_momentum()
+	var first_push := maxf(first_momentum.dot(axis), 0.0)
+	var second_push := maxf(-second_momentum.dot(axis), 0.0)
+	var first_mass := first.get_volume() * WaterField.DENSITY
+	var second_mass := second.get_volume() * WaterField.DENSITY
+	var closing := 0.0
+	if first_mass > 0.0 and second_mass > 0.0:
+		closing = (first_momentum / first_mass - second_momentum / second_mass).dot(axis)
+	var taker := first if first_push >= second_push else second
+	var taken := second if taker == first else first
+	taken.stop_driving()
+	if minf(first_push, second_push) * 2.0 > maxf(first_push, second_push):
+		taker.stop_driving() # (Neither pushed twice as hard: both lose their drive.)
+	_wave_links[taken] = taker
+	taker.take_from(taken)
+	clashes += 1
+	if closing >= LiquidBody.CLASH_SPEED:
+		_wave_burst(taker, at, axis, closing, minf(first.get_volume(), second.get_volume()))
+
+
+## Water thrown up where two waves met at `at` (along `axis`, at `speed` m/s): bodies of water and
+## drops, taken out of `wave`'s water there, flung up and out across the line they met along.
+func _wave_burst(wave: WaterWave, at: Vector3, axis: Vector3, speed: float, size: float) -> void:
+	var side := Vector3(-axis.z, 0.0, axis.x)
+	var bodies := mini(int(speed * WAVE_CROWN_PER_SPEED * clampf(size / 6.0, 0.4, 1.5)), WAVE_CROWN_BODIES)
+	var drops := _world.drops if _world != null else null
+	var wanted := bodies * CROWN_VOLUME + bodies * 2 * WaterWave.SPRAY_VOLUME
+	var water := wave.take_near(at, wanted, 1.6)
+	var per_body := CROWN_VOLUME * water / wanted if wanted > 0.0 else 0.0
+	var per_drop := WaterWave.SPRAY_VOLUME * water / wanted if wanted > 0.0 else 0.0
+	var left := water
+	for k in bodies:
+		if per_body <= 0.0 or not has_room_for_body():
+			break
+		var across := side * randf_range(-1.0, 1.0) + axis * randf_range(-0.3, 0.3)
+		spawn(per_body, at + across * 0.6 + Vector3.UP * 0.4, across * speed * randf_range(0.3, 0.6) + Vector3.UP * speed * randf_range(0.5, 0.9))
+		left -= per_body
+	if drops != null:
+		for k in bodies * 2:
+			if per_drop <= 0.0:
+				break
+			var across := side * randf_range(-1.0, 1.0) + axis * randf_range(-0.4, 0.4)
+			if drops.emit(at + across * 0.5 + Vector3.UP * 0.3, across * speed * randf_range(0.3, 0.8) + Vector3.UP * speed * randf_range(0.6, 1.1), per_drop):
+				left -= per_drop
+	if left > 1e-9:
+		wave.add_water(at, left, 1.0, Vector3.ZERO) # (What found no room goes back.)
+	clash(at + Vector3.UP * 0.3, axis, size, speed)
+
+
+## Water in the air that comes into a shell's water goes into it (LiquidBody.give_to()), and splashes
+## where it came in fast.
+func _bodies_into_shells() -> void:
+	var any := false
+	for node in _big:
+		var shell := node as LiquidShell
+		if shell == null or not is_instance_valid(shell) or shell.is_discarded() or shell.merge_into != null:
+			continue
+		var box := shell.get_bounds()
+		for body in _bodies:
+			if body.get_parcel_count() == 0 or not box.intersects(body.get_bounds()):
+				continue
+			var center := body.get_center()
+			var given := body.give_to(shell)
+			if given.x <= 0.0:
+				continue
+			any = true
+			taken_into_shells += given.x
+			var speed := given.y / given.x
+			var normal := (center - shell.get_center()).normalized()
+			if speed >= LiquidShell.SPLASH_IN_SPEED:
+				clash(center, -normal, given.x, speed)
+	if any:
+		_prune()
+
+#endregion
+
 #region Merging and the budget
 
-## Bodies whose parcels touch become one: the one held, or else the one a pour feeds, or else the
-## bigger one, takes in the other.
+## Bodies whose parcels touch knock together (LiquidBody.collide(): fast ones splash) and become one:
+## the one held, or else the one a pour feeds, or else the bigger one, takes in the other. Held by two
+## different benders, they don't merge: they press against each other (LiquidBody.repel()).
 func _merge_touching() -> void:
 	var merged := false
 	for a in _bodies.size():
@@ -329,6 +536,10 @@ func _merge_touching() -> void:
 			if second.get_parcel_count() == 0 or not first.get_bounds().intersects(second.get_bounds()):
 				continue
 			if not first.touches(second):
+				continue
+			first.collide(second)
+			if first.holder != null and second.holder != null and first.holder != second.holder:
+				first.repel(second)
 				continue
 			if _takes_in(second, first):
 				second.absorb(first)

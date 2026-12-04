@@ -26,6 +26,10 @@ signal abilities_changed
 	set(value):
 		mastery = clampi(value, 1, MAX_MASTERY)
 
+## A dormant system is not ticked (see GameCharacter): its wielder doesn't use magic for now (the
+## training dummy, until it is set to attack).
+@export var dormant := false
+
 ## Runtime abilities this system provides now (filled by subclasses).
 var abilities: Array[Ability] = []
 ## The character wielding this magic.

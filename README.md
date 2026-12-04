@@ -40,7 +40,8 @@ sprint, climbing over ledges, a second jump in the air, a glide, and a slam down
 | Water bending | Switch between earth and water (Tab); draw water out of a pond (or from around you), hold it in a control field that sags and drips when weak and sheds its edge when shaken, take hold of water in the air, throw it | Done (to tune) |
 | Movement | Dash and dodge, sprint, ledges, air jump, glide, slam, stamina; bending on the move | Done |
 | Breaking | Rocks crack, dent, split and shatter under blows depending on their matter, size, shape and earlier cracks; craters in the ground; columns and outcrops snap; nothing lost; reusable by any magic | Done |
-| 3. Complete milestone | Earth wall, pillar, turret mode, HUD and feedback polish, sound hooks, web export | Next |
+| Dummy bending | The training dummy throws rocks and water at you (small, large or both; a pause-menu setting); water meeting water splashes and merges instead of passing through | Done (to tune) |
+| 3. Complete milestone | Earth wall, pillar, HUD and feedback polish, sound hooks, web export | Next |
 
 ## Running the game
 
@@ -50,7 +51,8 @@ sprint, climbing over ledges, a second jump in the air, a glide, and a slam down
 4. **Click inside the game window** to capture the mouse and start playing. **Esc** pauses and frees the mouse.
 
 The pause screen lists the controls and has a mouse sensitivity slider and an invert-Y option (saved
-between sessions in `user://settings.cfg`).
+between sessions in `user://settings.cfg`), and sets what the training dummy does (see "The training
+dummy fights back" below).
 
 ## Controls
 
@@ -321,6 +323,31 @@ Tab switches back to). F3 shows the water in the air and what it costs.
 7. **Stand in the pond** and aim up, away from the water: you draw it from around you.
 8. **Tab back to earth**: held water is let go, and the rock ability is as you left it.
 
+### The training dummy fights back
+
+Press Esc: under the controls, "Training dummy" sets what it does (Stands still, the default; Throws
+earth; Throws water; Earth and water) and "Its attacks" how big they are (Small, Large, Small and
+large). It bends with the same abilities you do, pressing the same buttons, so everything it throws
+is the real thing: it costs it energy, it can be caught out of the air and it lands as matter.
+
+1. **Earth.** It tears a chunk out of the ground in front of it, raises it, aims where you will be
+   (it leads a running target, a little off each time) and throws it. Small chunks come every two
+   seconds or so; large ones (about 1.7 m) slower, and they hit much harder. Dodge them (the dash),
+   or grab one out of the air and throw it back.
+2. **Water.** It moves to a post on the pond's shore first ("it moved to the water's edge"),
+   then draws water and throws it. Small throws are a 0.35 m³ ball; large ones a big body of water
+   (about 5 m³) held up over the pond, sometimes thrown as a wave that runs across the water at you.
+   Set it back to "Stands still" (or to "Throws earth") and it goes back to its post in the middle.
+3. **Water against water.** Hold a ball of water and let the dummy's throw hit it: they don't pass
+   through each other. They splash, harder the faster they meet, and what is left merges; a thrown
+   body hitting the ball you hold is taken in by it. Two big bodies held by different benders (press G,
+   the giant water prototype, and hold one while the dummy throws large water) push against each other; two waves meeting splash up a crown and become one; water thrown into a wave
+   lands in it. Throw a rock through a ball of water: the rock goes through, the water splashes.
+4. **Hit it back.** Its attacks stop when it is knocked off balance (stagger it with a rock or a slam),
+   and it starts again once it has stood up.
+5. **Reset** with R: the water it drew goes back, and it keeps the attacks you chose. Repeated large
+   water attacks slowly drain the pond until then.
+
 ## Tuning
 
 Most values are exported, so they can be changed in the Inspector:
@@ -399,6 +426,12 @@ Most values are exported, so they can be changed in the Inspector:
 - **Camera:** distance, shoulder offset, field of view, smoothing, pitch limits, and how it shows speed (the
   wider view in a sprint and a dash, the step back, the dip on landing): the `CameraRig` node.
 - **Spawn points:** move or rotate the `Player` and `TrainingDummy` nodes in `scenes/main.tscn`.
+- **The dummy's attacks:** the `TrainingDummyController` node in `scenes/characters/training_dummy.tscn`
+  (how often it throws, small and large rock sizes and water volumes, how far it leads you and how much
+  it misses, how often a large water attack is a wave, how long it aims and charges). Its rock
+  ability is `data/magic/earth/rock_manipulation_dummy.tres` (the same as yours, with bigger chunks).
+  How water meeting water splashes: `_meet_big()` and `clash()` in `src/water/liquids.gd`, the sheet
+  of spray `_clash()` in `vfx.gd`.
 
 ## Automated smoke test
 
@@ -427,7 +460,10 @@ pond goes down, the cistern's plug pulled out (a hole under the top of its wall)
 channel into the pond, a rock splashing in, sinking slowly, taking as much room in the water as it fills
 and the pond calming down again, what a disturbed pond and a flood cost, wading and swimming with the
 camera kept above the water, a body of water taken out, held, thrown, breaking up, merging and landing back
-in a puddle, a chunk pulled
+in a puddle, water meeting water (two thrown bodies, two big held bodies, a body thrown into a held one,
+two waves, a body thrown into a wave) splashing and merging instead of passing through, the dummy's
+bending (it stays still by default, throws earth and water that reach and hit the player, and goes back
+to its post when stopped), a chunk pulled
 out of the pond's bed bursting out with a splash, not a drop lost or made at any point, and the reset
 putting all the water back. And hollow rocks: solid lumps keeping one collision hull, a bowl and the
 cistern colliding as convex parts, the inside corner of an L-shaped rock left open, a stone dropped into the cistern landing on its floor and someone
@@ -471,7 +507,8 @@ scenes/
   main.tscn                    Main → World (Arena, Characters, Spawned), CameraRig, Effects, TargetMarker, Hud
   characters/player.tscn       Player: body, collision, Visual, PlayerInput, Magic (earth)
   characters/training_dummy.tscn
-data/magic/earth/              earth.tres (element), rock_manipulation.tres (ability tuning)
+data/magic/earth/              earth.tres (element), rock_manipulation.tres (ability tuning); earth_dummy.tres
+                               and rock_manipulation_dummy.tres (the dummy's, with bigger chunks)
 data/movement/                 player.tres, training_dummy.tres (how each character moves)
 src/
   core/                        main.gd (pause, mouse capture, keys), world.gd (spawning, limits, settling,
@@ -490,7 +527,8 @@ src/
                                hollow)
   characters/                  game_character.gd (health, hits, knockback, facing), character_intent.gd,
                                intent_button.gd, character_controller.gd, player_input.gd, character_visual.gd,
-                               training_dummy_controller.gd, training_dummy_visual.gd
+                               training_dummy_controller.gd (stands still or bends at the player),
+                               training_dummy_visual.gd
     movement/                  character_motor.gd (run, sprint, jumps, dash, walls, ledges, glide, slam,
                                stamina), movement_definition.gd (all their values)
   magic/                       magic_system.gd, ability.gd, ability_definition.gd (generic magic contract)
@@ -501,7 +539,8 @@ src/
                                fracture.gd (cutting matter into fragments, denting it), impact.gd (a blow
                                to matter), matter_mechanics.gd (how matter stands up to blows)
   camera/camera_rig.gd         Third-person orbit camera, wall collision, aim ray
-  ui/                          hud.gd (bars, abilities, hints, controls, pause screen), crosshair.gd
+  ui/                          hud.gd (bars, abilities, hints, controls, pause screen with the dummy's
+                               attacks), crosshair.gd
   visuals/                     vfx.gd, target_marker.gd, health_bar_3d.gd, rock_mesh.gd, game_materials.gd
   audio/sfx.gd                 Placeholder sounds synthesised in code (the boom of a chunk torn out or a rock
                                cut free, the rumble of rock straining against the ground, splashes, the whoosh
@@ -608,4 +647,8 @@ Earth and the rest:
 - The distant mesas and the plain outside the cliffs are backdrop, out of reach.
 - When the player backs into a wall, the camera moves close and the character can fill much of the screen.
 - Your own thrown rock can hurt you if it bounces back after its first third of a second of flight.
-- K (hit yourself) is a testing aid and will be removed once the dummy can attack (turret mode, Stage 3).
+- K (hit yourself) is a testing aid; the dummy can now attack (pause menu), so it can go once that has been tried.
+- The dummy's attacks are a turret: it stays at its post, doesn't dodge and never fights hand to hand.
+  Knocking it off balance during an attack can leave that attack unthrown until the next one.
+- The dummy's water post is the first deep enough water found near it (the pond in this arena); with no
+  water within 50 m it throws earth only.

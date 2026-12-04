@@ -58,6 +58,7 @@ func _ready() -> void:
 	hud.resume_requested.connect(resume)
 	hud.settings_changed.connect(_on_settings_changed)
 	hud.sprint_mode_changed.connect(_on_sprint_mode_changed)
+	hud.dummy_attacks_changed.connect(_on_dummy_attacks_changed)
 	player.damaged.connect(_on_player_damaged)
 	player.landed.connect(_on_player_landed)
 	world.reset_performed.connect(_on_world_reset)
@@ -239,6 +240,16 @@ func _on_settings_changed(sensitivity: float, invert_y: bool) -> void:
 func _on_sprint_mode_changed(mode: int) -> void:
 	if _player_input != null:
 		_player_input.sprint_mode = mode as PlayerInput.SprintMode
+
+
+## The training dummies attack with what was chosen in the pause overlay (see
+## TrainingDummyController.set_attacks()).
+func _on_dummy_attacks_changed(attacks: int, sizes: int) -> void:
+	for child in world.characters.get_children():
+		var character := child as GameCharacter
+		if character != null and character.controller is TrainingDummyController:
+			var note := (character.controller as TrainingDummyController).set_attacks(attacks as TrainingDummyController.Attacks, sizes as TrainingDummyController.Sizes)
+			hud.show_message(note, 3.0)
 
 
 func _load_settings() -> void:

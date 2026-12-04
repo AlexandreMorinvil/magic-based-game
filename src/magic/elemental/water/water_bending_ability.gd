@@ -76,10 +76,19 @@ const GIANT_SHAPING := 60.0
 const GIANT_MAX_FORM_SPEED := 9.0
 const GIANT_LEAD := 2.0
 const GIANT_GAP := 2.5
+## Water (m³) a click draws as giant water (changed with the mouse wheel).
 var giant_volume := 60.0
+## Giant water for this caster only, whatever `giant` says: -1 follows `giant` (the G key), 0 is
+## off, 1 is on. (The training dummy's large water attacks turn it on for the dummy alone.)
+var giant_override := -1
 ## The giant water held.
 var shell: LiquidShell
 var _giant_distance := 0.0
+
+
+## Is giant water on for this caster (see `giant` and `giant_override`)?
+func is_giant() -> bool:
+	return giant if giant_override < 0 else giant_override > 0
 
 
 func _init(ability_definition: AbilityDefinition, owner_magic: MagicSystem) -> void:
@@ -100,7 +109,7 @@ func tick(intent: CharacterIntent, delta: float) -> void:
 	match state:
 		State.IDLE:
 			if intent.adjust != 0:
-				if giant:
+				if is_giant():
 					giant_volume = clampf(giant_volume + intent.adjust * GIANT_VOLUME_STEP, GIANT_MIN_VOLUME, GIANT_MAX_VOLUME)
 				else:
 					draw_volume = clampf(draw_volume + intent.adjust * data.draw_volume_step, data.min_draw_volume, get_capacity())
@@ -145,6 +154,12 @@ func is_active() -> bool:
 	return state != State.IDLE
 
 
+func is_holding() -> bool:
+	if state == State.HOLDING_SHELL:
+		return is_instance_valid(shell) and shell.holder == caster and _rise_time >= data.rise_time * 2.0
+	return state == State.HOLDING and is_instance_valid(body) and body.holder == caster and _rise_time >= data.rise_time
+
+
 func wants_aim_stance() -> bool:
 	return state != State.IDLE or _follow_through > 0.0
 
@@ -170,7 +185,7 @@ func get_hint() -> String:
 		&"water":
 			if not _target.get("valid", false):
 				return String(_target.get("reason", ""))
-			return "{primary} draw %s of water%s · {adjust} how much" % [_format_volume(_target.get("volume", draw_volume)), " (giant)" if giant else ""]
+			return "{primary} draw %s of water%s · {adjust} how much" % [_format_volume(_target.get("volume", draw_volume)), " (giant)" if is_giant() else ""]
 		&"water_body":
 			if not _target.get("valid", false):
 				return String(_target.get("reason", ""))
@@ -203,8 +218,8 @@ func get_focus_point() -> Variant:
 
 
 func get_status_text() -> String:
-	if giant:
-		return "giant water (prototype): draws up to %s" % _format_volume(giant_volume)
+	if is_giant():
+		return "is_giant() water (prototype): draws up to %s" % _format_volume(giant_volume)
 	return "holds up to %s" % _format_volume(get_capacity())
 
 #endregion
@@ -233,7 +248,7 @@ func _draw(point: Vector3) -> bool:
 	var water := world.water
 	if water == null:
 		return false
-	if giant:
+	if is_giant():
 		return _draw_giant(point)
 	var wanted := minf(draw_volume, get_capacity())
 	var cost := data.draw_cost + data.draw_cost_per_m3 * wanted
@@ -360,8 +375,11 @@ func _throw(intent: CharacterIntent) -> void:
 	_clear_state()
 
 
-## Where the thrown water's middle should pass: what the crosshair is on (ignoring the caster).
+## Where the thrown water's middle should pass: what the crosshair is on (ignoring the caster), or
+## the aim point itself for an exact aim (CharacterIntent.aim_exact).
 func _throw_target(intent: CharacterIntent) -> Vector3:
+	if intent.aim_exact:
+		return intent.aim_point
 	var origin := intent.aim_origin
 	var direction := intent.aim_direction
 	var skip := maxf((caster.get_center() - origin).dot(direction), 0.0)
@@ -477,7 +495,7 @@ func _flat_aim(intent: CharacterIntent) -> Vector3:
 	return flat.normalized()
 
 
-## Where giant water is held: in front of the caster, its near side GIANT_GAP away, its bottom
+## Where is_giant() water is held: in front of the caster, its near side GIANT_GAP away, its bottom
 ## just off the ground (aiming up lifts it); charging a throw draws it back.
 func _giant_hold_point(intent: CharacterIntent, flat: Vector3) -> Vector3:
 	var half := LiquidShell.form_half_size(shell.form, shell.get_volume())
@@ -559,16 +577,16 @@ func _update_target(intent: CharacterIntent) -> void:
 	else:
 		_target = {"kind": &"water", "valid": false, "reason": "Aim at water (a pond, a puddle), or stand in it, to draw it out"}
 		return
-	var wanted := giant_volume if giant else minf(draw_volume, get_capacity())
-	var around := Vector3.ONE * (GIANT_DRAW_RADIUS if giant else data.draw_radius)
+	var wanted := giant_volume if is_giant() else minf(draw_volume, get_capacity())
+	var around := Vector3.ONE * (GIANT_DRAW_RADIUS if is_giant() else data.draw_radius)
 	var available := water.volume_in(AABB(point - around, around * 2.0))
 	var amount := minf(wanted, available)
 	var reason := ""
 	if Vector2(point.x - caster.global_position.x, point.z - caster.global_position.z).length() > data.draw_range:
 		reason = "Too far"
-	elif amount < (GIANT_MIN_VOLUME if giant else data.min_draw_volume):
+	elif amount < (GIANT_MIN_VOLUME if is_giant() else data.min_draw_volume):
 		reason = "Not enough water here"
-	elif not giant and not magic.can_pay(data.draw_cost + data.draw_cost_per_m3 * amount):
+	elif not is_giant() and not magic.can_pay(data.draw_cost + data.draw_cost_per_m3 * amount):
 		reason = "Not enough energy"
 	_target = {"kind": &"water", "position": point, "normal": Vector3.UP, "radius": data.draw_radius * 0.6, "outline": &"circle",
 		"volume": amount, "valid": reason == "", "reason": reason}

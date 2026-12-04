@@ -39,6 +39,12 @@ func is_active() -> bool:
 	return false
 
 
+## True while it holds something ready to be thrown (a rock, water): the trigger would now wind up a
+## throw. (An AI caster waits for this before it aims its throw.)
+func is_holding() -> bool:
+	return false
+
+
 ## Whether the caster should turn to face where it aims.
 func wants_aim_stance() -> bool:
 	return is_active()

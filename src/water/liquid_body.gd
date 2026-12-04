@@ -136,8 +136,9 @@ const SPLASH_DEPTH := 0.15
 const THROW_SPREAD := 0.15
 const THROW_JITTER := 0.03
 ## Water running out of a rock doesn't touch that rock for this long (s) after it left it. Water
-## coming away from its holder (thrown, or a piece breaking off) goes through them for RELEASE_CLEAR
-## (s).
+## thrown (or a piece breaking off water in flight) goes through its former holder for RELEASE_CLEAR
+## (s); water spilling from water still held goes through its holder until it lands (a bender's own
+## drips and shed edge never knock it).
 const SOURCE_CLEAR := 0.5
 const RELEASE_CLEAR := 0.3
 ## Fed by a pour (feed()) within this long (s), it is still the pour's stream.
@@ -157,6 +158,15 @@ const HIT_COOLDOWN := 0.5
 ## the target's centre in the next HIT_LOOKAHEAD (s): the whole slug, not the first parcel.
 const HIT_REACH := 0.9
 const HIT_LOOKAHEAD := 0.12
+## Water meeting water (collide()): two bodies closing faster than CLASH_SPEED (m/s) knock together;
+## CLASH_SPREAD of the speed they met with is thrown out across the line between them (a sheet), and
+## the CLASH_SPRAYING parcels of each nearest where they met throw spray.
+const CLASH_SPEED := 1.5
+const CLASH_SPREAD := 0.55
+const CLASH_SPRAYING := 3
+## A rock (or other physical object) moving faster than this (m/s) near the water pushes the parcels
+## it comes into out of its way.
+const MOVER_SPEED := 1.0
 ## Drawn as one surface, each parcel is a sphere SURFACE_SCALE times its radius, and two parcels'
 ## surfaces blend into one up to BLEND times their mean radius apart. A body smaller on screen than
 ## SMOOTH_SIZE (its half size over its distance from the camera, about a share of the screen's
@@ -499,6 +509,9 @@ func absorb(other: LiquidBody) -> void:
 		_hit_cooldowns[id] = maxf(_hit_cooldowns.get(id, 0.0), other._hit_cooldowns[id])
 	if not is_instance_valid(poured_from) and is_instance_valid(other.poured_from):
 		poured_from = other.poured_from
+	if _ignored == null and other._ignored != null:
+		_ignored = other._ignored
+		_ignore_time = other._ignore_time
 	_since_fed = minf(_since_fed, other._since_fed)
 	_impact_volume += other._impact_volume
 	_impact_at += other._impact_at
@@ -527,6 +540,138 @@ func touches(other: LiquidBody) -> bool:
 			if p.distance_squared_to(other._pos[j]) < r * r:
 				return true
 	return false
+
+
+## Water meeting water: it and `other` (another body whose parcels touch its own, see Liquids) don't
+## go through each other. Closing faster than CLASH_SPEED, they knock together: along the line between
+## their middles both come to the velocity they share (all the momentum is kept: water doesn't bounce
+## off water), and CLASH_SPREAD of the speed they met with is thrown out across that line, from where
+## they met, most for the water nearest it (it carries no momentum of its own: what it adds is taken
+## back evenly). So fast water splashes out in a sheet that tears into pieces, and slow water flows
+## into one. The water nearest where they met also throws spray (as hitting a wall does), and they
+## make a splash (Liquids.clash()). Returns the speed (m/s) they met at.
+func collide(other: LiquidBody) -> float:
+	var ma := get_volume()
+	var mb := other.get_volume()
+	if ma <= 0.0 or mb <= 0.0:
+		return 0.0
+	var ca := get_center()
+	var cb := other.get_center()
+	var va := get_velocity()
+	var vb := other.get_velocity()
+	var axis := cb - ca
+	if axis.length_squared() < 1e-6:
+		axis = va - vb
+	if axis.length_squared() < 1e-8:
+		return 0.0
+	axis = axis.normalized()
+	var closing := (va - vb).dot(axis)
+	if closing < CLASH_SPEED:
+		return maxf(closing, 0.0)
+	var total := ma + mb
+	var common := (va * ma + vb * mb) / total
+	var ra := radius_of(ma)
+	var rb := radius_of(mb)
+	var meet := ca + (cb - ca) * (ra / (ra + rb))
+	var depth := ra + rb
+	var sheet := closing * CLASH_SPREAD
+	var side := axis.cross(Vector3.UP if absf(axis.y) < 0.9 else Vector3.RIGHT).normalized()
+	var across := axis.cross(side)
+	var added := Vector3.ZERO
+	for body: LiquidBody in [self, other]:
+		for k in body._pos.size():
+			var v := body._vel[k]
+			v -= axis * (v - common).dot(axis)
+			var offset := body._pos[k] - meet
+			var out := offset - axis * offset.dot(axis)
+			if out.length_squared() < 1e-4:
+				var turn := randf() * TAU
+				out = side * cos(turn) + across * sin(turn)
+			var near := clampf(1.0 - absf(offset.dot(axis)) / depth, 0.3, 1.0)
+			var push := out.normalized() * (sheet * near * randf_range(0.75, 1.0))
+			body._vel[k] = v + push
+			added += push * body._vol[k]
+	var shift := added / total
+	for body: LiquidBody in [self, other]:
+		for k in body._vel.size():
+			body._vel[k] -= shift
+	# Spray off the water nearest where they met, flung across the line between them.
+	for body: LiquidBody in [self, other]:
+		var facing := axis if body == self else -axis
+		var order: Array[int] = []
+		for k in body._pos.size():
+			order.append(k)
+		order.sort_custom(func(a: int, b: int) -> bool: return body._pos[a].distance_squared_to(meet) < body._pos[b].distance_squared_to(meet))
+		for n in mini(CLASH_SPRAYING, order.size()):
+			var k := order[n]
+			body._spray(k, body._pos[k], facing, closing, common, meet)
+	if _liquids != null:
+		_liquids.clash(meet, axis, minf(ma, mb), closing)
+	return closing
+
+
+## Held by two different benders, it and `other` don't merge: each holds its own. Where their parcels
+## overlap they are pushed apart (each by the other's share of the water), and the speed at which
+## they close on each other stops, shared between them so the momentum is kept: the two waters press
+## against each other.
+func repel(other: LiquidBody) -> void:
+	var reach := other.get_bounds().grow(_largest_radius)
+	for i in _pos.size():
+		var p := _pos[i]
+		if not reach.has_point(p):
+			continue
+		var vi := _vel[i]
+		var mi := _vol[i]
+		for j in other._pos.size():
+			var apart := other._pos[j] - p
+			var sum := (_rad[i] + other._rad[j]) * REST
+			var d2 := apart.length_squared()
+			if d2 >= sum * sum:
+				continue
+			var d := sqrt(d2)
+			var normal := apart / d if d > 1e-5 else (other.get_center() - get_center()).normalized()
+			var mj := other._vol[j]
+			var share := mj / (mi + mj)
+			var overlap := sum - d
+			p -= normal * (overlap * share)
+			other._pos[j] += normal * (overlap * (1.0 - share))
+			var closing := (vi - other._vel[j]).dot(normal)
+			if closing > 0.0:
+				vi -= normal * (closing * share)
+				other._vel[j] += normal * (closing * (1.0 - share))
+		_pos[i] = p
+		_vel[i] = vi
+
+
+## Its parcels inside `shell`'s water go into it (LiquidShell.take_in()) and leave this body, unless
+## they are on their way out of it (the crown a landing throws up). Returns the water that went (x,
+## m³) and that water times the speed it went in at (y).
+func give_to(shell: LiquidShell) -> Vector2:
+	var n := _pos.size()
+	if n == 0 or shell == null:
+		return Vector2.ZERO
+	_landed.resize(n)
+	_landed.fill(0)
+	var middle := shell.get_center()
+	var moving := shell.get_velocity()
+	var given := Vector2.ZERO
+	for k in n:
+		var p := _pos[k]
+		if not shell.contains(p):
+			continue
+		var relative := _vel[k] - moving
+		if relative.dot(p - middle) > 0.0 and relative.length_squared() > 1.0:
+			continue
+		var speed := shell.take_in(p, _vol[k], _vel[k])
+		given += Vector2(_vol[k], _vol[k] * speed)
+		_landed[k] = 1
+		_vol[k] = 0.0
+	if given.x > 0.0:
+		_remove_landed()
+		_update_bounds()
+	else:
+		_landed.clear()
+	return given
 
 
 ## Forgets its water without giving it back (the arena is being reset: the water lying on the
@@ -697,7 +842,19 @@ func _move_and_land(delta: float) -> void:
 	var exclude: Array[RID] = []
 	if _ignored != null and is_instance_valid(_ignored):
 		exclude.append(_ignored.get_rid())
-	var rays := _liquids.anything_in(swept, exclude)
+	var near := _liquids.things_in(swept, exclude)
+	var rays := not near.is_empty()
+	# Rocks moving near it: one that comes into a parcel pushes it out of its way (found from where the
+	# parcel was, seen from the rock, a step ago).
+	var movers: Array[PhysicalObject] = []
+	for thing in near:
+		var object := thing as PhysicalObject
+		if object != null and not object.is_emerging() and object.linear_velocity.length_squared() > MOVER_SPEED * MOVER_SPEED:
+			movers.append(object)
+	# What its water gives the rocks it touches (momentum, kg·m/s), given them after its parcels moved.
+	var pushes: Dictionary[PhysicalObject, Vector3] = {}
+	# Free water coming down into a wave's water lands in it.
+	var waves: Array[WaterWave] = _liquids.waves_near(swept) if holder == null else ([] as Array[WaterWave])
 	var source_exclude: Array[RID] = []
 	source_exclude.append_array(exclude)
 	if poured_from != null and is_instance_valid(poured_from):
@@ -729,7 +886,20 @@ func _move_and_land(delta: float) -> void:
 			var reach := velocity.normalized() * touch if velocity.length_squared() > 1e-6 else Vector3.ZERO
 			# Sliding along something, it also feels for it (it moves along it, not into it).
 			var probe := to + reach - last_normal * touch
-			var hit := _liquids.cast(from, probe, source_exclude if _born[i] > clear_after else exclude)
+			var ignoring := source_exclude if _born[i] > clear_after else exclude
+			var hit := _liquids.cast(from, probe, ignoring)
+			var rammed := false
+			if hit.is_empty():
+				for object in movers:
+					if not WaterPush.bounds_of(object).grow(r + 0.05).has_point(to):
+						continue
+					var coming := object.linear_velocity
+					var ahead := from + coming * delta + coming.normalized() * touch
+					var met := _liquids.cast(ahead, to, ignoring)
+					if not met.is_empty() and met["collider"] == object:
+						hit = met
+						rammed = true
+						break
 			if not hit.is_empty():
 				var collider: Object = hit["collider"]
 				if collider != null and collider.has_method(&"receive_hit") and collider != holder:
@@ -737,13 +907,34 @@ func _move_and_land(delta: float) -> void:
 				var point: Vector3 = hit["position"]
 				var normal: Vector3 = hit["normal"]
 				var rock := collider as Rock
-				if holder == null and rock != null and rock != poured_from and _liquids.catches(rock, point, r):
+				if holder == null and rock != null and rock != poured_from and not rammed and _liquids.catches(rock, point, r):
 					_land(i, point - reach, collider)
 					continue
 				if middle == Vector3.INF:
 					middle = get_center()
 				to = point + normal * touch
-				velocity = _touch(i, velocity, normal, _surface_velocity(collider, point), middle, delta)
+				var before := velocity
+				var surface := _surface_velocity(collider, point)
+				velocity = _touch(i, velocity, normal, surface, middle, delta)
+				var object := collider as PhysicalObject
+				if object != null:
+					pushes[object] = pushes.get(object, Vector3.ZERO) + (before - velocity) * (_vol[i] * WaterField.DENSITY)
+				if rammed and last_normal == Vector3.ZERO and holder != null:
+					# Held water smashed into by a rock splashes off it too (free water does below).
+					_add_impact(to, normal, _vol[i], _hit_speed, false)
+					_spray(i, to, normal, _hit_speed, surface, middle)
+		# Into a wave's water (before the ground under it: its water may be only a few cm deep).
+		if not waves.is_empty():
+			var into: WaterWave = null
+			for wave in waves:
+				if to.y - touch < wave.surface_at(to):
+					into = wave
+					break
+			if into != null:
+				_add_impact(to, Vector3.UP, _vol[i], velocity.length(), true)
+				_vel[i] = velocity
+				_land(i, to, null, into)
+				continue
 		var clear := _clear[i] - travel
 		if (clear <= 0.0 or last_normal != Vector3.ZERO) and grid != null:
 			var density := grid.sample(to)
@@ -792,6 +983,8 @@ func _move_and_land(delta: float) -> void:
 	if low.x <= high.x:
 		_low = low
 		_high = high
+	for object in pushes:
+		WaterPush.push_object(object, pushes[object])
 
 
 ## Parcel k, moving at `velocity`, touches a surface facing `normal` and moving at `surface_velocity`
@@ -907,13 +1100,14 @@ func _gather_splash(delta: float) -> void:
 	_impact_time = 0.0
 
 
-## Parcel k landed at `at` (on `collider`, or on the terrain or its water when null).
-func _land(k: int, at: Vector3, collider: Object) -> void:
+## Parcel k landed at `at` (on `collider`, or in `wave`'s water, or on the terrain or its water when
+## both are null).
+func _land(k: int, at: Vector3, collider: Object, wave: WaterWave = null) -> void:
 	_landed[k] = 1
 	var rock := collider as Rock
 	if rock != null and rock == poured_from:
 		rock = null
-	_liquids.deposit(at, _vol[k], _rad[k], _vel[k].length(), rock, _vel[k])
+	_liquids.deposit(at, _vol[k], _rad[k], _vel[k].length(), rock, _vel[k], wave)
 	_vol[k] = 0.0
 
 
@@ -965,9 +1159,11 @@ func _split() -> void:
 		var piece := LiquidBody.new()
 		piece.poured_from = poured_from if is_instance_valid(poured_from) else null
 		piece._hit_cooldowns = _hit_cooldowns.duplicate()
-		# Coming away from its holder's hands, it goes through them for a moment, not for ever.
+		# Thrown water goes through its former holder's hands for a moment, not for ever; water
+		# spilling from water still held (and what it breaks into) goes through its holder until it
+		# lands.
 		piece._ignored = _ignored
-		piece._ignore_time = minf(_ignore_time, RELEASE_CLEAR)
+		piece._ignore_time = INF if is_inf(_ignore_time) else minf(_ignore_time, RELEASE_CLEAR)
 		for k in members:
 			piece._append(_pos[k], _vel[k], _vol[k], _born[k])
 			var last := piece._prev.size() - 1

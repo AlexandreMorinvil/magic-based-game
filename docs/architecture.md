@@ -156,8 +156,14 @@ Ability (abstract, runtime, one per caster)  ◀─ create_ability() ─  water_
   assigned to a character's `Magic` node.
 - **Abilities are input-agnostic.** They read logical buttons from the intent. Their hint texts
   use `{primary}` / `{secondary}` / `{adjust}` placeholders, which the HUD replaces with the keys
-  actually bound. The dummy's turret mode (Stage 3) will drive the same rock ability through an
-  AI controller pressing `primary`.
+  actually bound. The training dummy bends this way: `TrainingDummyController` (its attacks are
+  a pause-menu setting) presses `switch_element`, `primary`, `secondary` and `wave` on its own
+  `ElementalMagic` (earth with bigger chunks, `earth_dummy.tres`, and water), so its throws cost
+  energy, can be caught and land as matter like the player's. A few small hooks let an AI drive
+  an ability without a crosshair: `MagicSystem.dormant` (not ticked while it stands still),
+  `CharacterIntent.aim_exact` (throw at `aim_point` itself, not along the view ray),
+  `Ability.is_holding()` (raised and ready to throw) and `WaterBendingAbility.giant_override` (a
+  large body of water for this caster, whatever the prototype key says).
 
 ## Terrain: the arena is matter
 
@@ -387,6 +393,22 @@ VoxelTerrain ──changed(box)──▶ WaterField ◀── bodies (World): ro
   and the edge flies off; the splitting `LiquidBody` already does makes those pieces free bodies,
   and the held one keeps its largest group. Holding drains energy per m³ per second. Throwing is
   `release()` with a launch velocity solved to the crosshair.
+- **Water meeting water.** No two waters pass through each other, and every meeting keeps the total.
+  Two bodies whose parcels touch first `collide()`: along the line they meet on, their parcels come
+  to a common speed (momentum kept), the water nearest the meeting throws spray, and `Liquids.clash()`
+  sends a `water_clash` effect sized by the smaller water and the closing speed (a sheet of spray
+  across the line, mist, a slap; `Vfx._clash()`, `Sfx`). Then they merge, unless each is held by a
+  different bender: those `repel()` (pushed apart, closing speed stopped) and each keeps its own.
+  The big-water prototype does the same in `Liquids._meet_big()`: two `LiquidShell`s that touch
+  `meet()` (knock together, a burst thrown up where they met), then `push_against()` each other when
+  held by two benders, or one drains into the other (`merge_with()`: the held one takes, else the
+  bigger). Two moving `WaterWave`s that touch: the one with more momentum takes the other's water
+  over the next steps (`take_from()`, followed through `_wave_links`), the taken one stops being
+  driven (both, if neither is twice the other), and a fast meeting throws up a crown of bodies and
+  drops taken from the water there (`_wave_burst()`). Bodies flying into a shell go into it
+  (`give_to()`); a body or shell landing in a wave lands in its water (`deposit(..., wave)`, checked
+  before the ground under it, since a wave's water may be only a few centimetres deep). Rocks go
+  through water and splash it (the existing hits on bodies and shells).
 - **One smooth surface.** Each body is drawn as one surface (`liquid_body.gdshader`): a box around
   it whose pixels each follow their line of sight in (sphere tracing) through a smooth minimum of its
   parcels (metaballs), passed as a uniform array of up to 32. Parcels at their rest distance read as

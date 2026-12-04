@@ -1,10 +1,14 @@
-[gd_scene load_steps=7 format=3]
+[gd_scene load_steps=11 format=3]
 
 [ext_resource type="Script" path="res://src/characters/game_character.gd" id="1_character"]
 [ext_resource type="Script" path="res://src/characters/training_dummy_visual.gd" id="2_visual"]
 [ext_resource type="Script" path="res://src/characters/training_dummy_controller.gd" id="3_controller"]
 [ext_resource type="Script" path="res://src/visuals/health_bar_3d.gd" id="4_bar"]
 [ext_resource type="Resource" path="res://data/movement/training_dummy.tres" id="5_movement"]
+[ext_resource type="Script" path="res://src/magic/elemental/elemental_magic.gd" id="6_magic"]
+[ext_resource type="Resource" path="res://data/magic/earth/earth_dummy.tres" id="7_earth"]
+[ext_resource type="Resource" path="res://data/magic/water/water.tres" id="8_water"]
+[ext_resource type="Script" path="res://src/magic/elemental/element_definition.gd" id="9_element"]
 
 [sub_resource type="CapsuleShape3D" id="CapsuleShape3D_body"]
 radius = 0.45
@@ -29,6 +33,12 @@ script = ExtResource("2_visual")
 
 [node name="Controller" type="Node" parent="."]
 script = ExtResource("3_controller")
+
+[node name="Magic" type="Node" parent="."]
+script = ExtResource("6_magic")
+element = ExtResource("7_earth")
+elements = Array[ExtResource("9_element")]([ExtResource("7_earth"), ExtResource("8_water")])
+dormant = true
 
 [node name="HealthBar" type="MeshInstance3D" parent="."]
 script = ExtResource("4_bar")

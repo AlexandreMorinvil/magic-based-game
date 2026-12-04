@@ -2,7 +2,8 @@ class_name Hud
 extends CanvasLayer
 ## Heads-up display and menus, built from code: crosshair (with charge arc), health, stamina
 ## and magic resource bars, abilities with their keys, a context hint, controls panel, debug info,
-## messages, and the pause overlay (click to play, mouse and sprint settings).
+## messages, and the pause overlay (click to play, mouse and sprint settings, the training dummy's
+## attacks).
 ## Presentation only: it reads the world and the player and reports clicks to Main. Magic is
 ## shown through MagicSystem's generic queries, so other kinds of magic need no HUD changes.
 
@@ -10,6 +11,8 @@ signal resume_requested
 signal settings_changed(sensitivity: float, invert_y: bool)
 ## The sprint setting was changed: a PlayerInput.SprintMode.
 signal sprint_mode_changed(mode: int)
+## The training dummy's attacks were changed: a TrainingDummyController.Attacks and Sizes.
+signal dummy_attacks_changed(attacks: int, sizes: int)
 
 const ACCENT := Color(0.96, 0.63, 0.26)
 const TEXT_COLOR := Color(0.95, 0.94, 0.91)
@@ -53,6 +56,9 @@ var _sensitivity_value: Label
 var _invert_check: CheckBox
 ## One toggle button per PlayerInput.SprintMode, in its order.
 var _sprint_buttons: Array[Button] = []
+## One toggle button per TrainingDummyController.Attacks, and per TrainingDummyController.Sizes.
+var _dummy_attack_buttons: Array[Button] = []
+var _dummy_size_buttons: Array[Button] = []
 var _controls_scroll: ScrollContainer
 
 
@@ -312,6 +318,7 @@ func _build_overlay() -> void:
 	column.add_child(_invert_check)
 
 	column.add_child(_make_sprint_row())
+	column.add_child(_make_dummy_rows())
 	column.add_child(HSeparator.new())
 
 	# The controls list is longer than a small window: it scrolls (with the wheel), and its height
@@ -327,7 +334,7 @@ func _build_overlay() -> void:
 
 func _fit_controls_scroll() -> void:
 	var height := get_viewport().get_visible_rect().size.y
-	_controls_scroll.custom_minimum_size.y = clampf(height - 400.0, 160.0, 900.0)
+	_controls_scroll.custom_minimum_size.y = clampf(height - 470.0, 160.0, 900.0)
 
 
 ## The sprint setting: only by holding the dash key, or also by double-tapping a direction.
@@ -354,6 +361,55 @@ func _make_sprint_row() -> HBoxContainer:
 		row.add_child(button)
 		_sprint_buttons.append(button)
 	return row
+
+
+## The training dummy's attacks: what it throws (nothing, earth, water or both) and how big.
+func _make_dummy_rows() -> VBoxContainer:
+	var rows := VBoxContainer.new()
+	rows.mouse_filter = Control.MOUSE_FILTER_PASS
+	rows.add_theme_constant_override("separation", 6)
+	var choices := [["Training dummy", ["Stands still", "Throws earth", "Throws water", "Earth and water"], _dummy_attack_buttons],
+		["Its attacks", ["Small", "Large", "Small and large"], _dummy_size_buttons]]
+	for choice: Array in choices:
+		var row := HBoxContainer.new()
+		row.mouse_filter = Control.MOUSE_FILTER_PASS
+		row.add_theme_constant_override("separation", 12)
+		var label := Label.new()
+		label.text = choice[0]
+		row.add_child(label)
+		var group := ButtonGroup.new()
+		var buttons: Array[Button] = choice[2]
+		var texts: Array = choice[1]
+		for i in texts.size():
+			var button := Button.new()
+			button.text = texts[i]
+			button.toggle_mode = true
+			button.button_group = group
+			button.focus_mode = Control.FOCUS_NONE
+			button.button_pressed = i == 0
+			button.toggled.connect(func(on: bool) -> void:
+				if on:
+					dummy_attacks_changed.emit(_chosen(_dummy_attack_buttons), _chosen(_dummy_size_buttons)))
+			row.add_child(button)
+			buttons.append(button)
+		rows.add_child(row)
+	return rows
+
+
+## Chooses the training dummy's attacks as clicks on their buttons would (for checks), and tells
+## Main (dummy_attacks_changed) even when they were already chosen.
+func choose_dummy_attacks(attacks: int, sizes: int) -> void:
+	_dummy_attack_buttons[attacks].set_pressed_no_signal(true)
+	_dummy_size_buttons[sizes].set_pressed_no_signal(true)
+	dummy_attacks_changed.emit(attacks, sizes)
+
+
+## Which of a row of toggle buttons is down (its index).
+func _chosen(buttons: Array[Button]) -> int:
+	for i in buttons.size():
+		if buttons[i].button_pressed:
+			return i
+	return 0
 
 
 ## Bottom centre: the context hint above the list of abilities and their keys.
