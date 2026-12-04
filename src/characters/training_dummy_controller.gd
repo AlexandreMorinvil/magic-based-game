@@ -6,9 +6,10 @@ extends CharacterController
 ## It can also bend (set_attacks(), from the pause menu): it then stands as a turret and attacks
 ## its target with its own magic (the dummy's ElementalMagic, dormant until then), through the same
 ## logical buttons a player uses. One attack: it aims at the ground near it and tears a chunk of
-## earth out, or at water and draws some out (as giant water for a large attack); it waits until it
-## holds it, aims where its target will be when it gets there, charges and throws (or sends large
-## water down as a wave running at its target). Earth, water or both in turn; small, large or both.
+## earth out, or at water and draws some out (picking its water technique as a player does: Drops
+## for a small attack, Ball or Wave for a large one); it waits until it holds it, aims where its
+## target will be when it gets there, charges and throws (or sends large water down as a wave
+## running at its target). Earth, water or both in turn; small, large or both.
 ## A hit that staggers it makes it lose what it holds. It draws water only within reach of it, so
 ## for water it moves its post to the shore of the water nearest its target.
 
@@ -40,7 +41,7 @@ const SHORE_DEPTH := 0.1
 ## Width (m) of the chunk of earth it tears out for a small and for a large attack.
 @export var small_rock_size := 0.7
 @export var large_rock_size := 1.7
-## Water (m³) it draws for a small attack, and for a large one (held as giant water).
+## Water (m³) it draws for a small attack, and for a large one (held as one surface: Ball or Wave).
 @export var small_water_volume := 0.35
 @export var large_water_volume := 5.0
 ## Share of its large water attacks sent as a wave along the ground instead of thrown.
@@ -56,11 +57,11 @@ const SHORE_DEPTH := 0.1
 @export var raise_timeout := 3.0
 ## Height of its eyes above its feet (m): where it aims from.
 @export var eye_height := 1.7
-## How high above its target's feet (m) it throws rock, water, and giant water (so it meets its
+## How high above its target's feet (m) it throws rock, water, and large water (so it meets its
 ## body, not the ground in front of it).
 @export var rock_aim_height := 0.7
 @export var water_aim_height := 0.9
-@export var giant_aim_height := 0.5
+@export var large_water_aim_height := 0.5
 
 ## What it faces and attacks. Set by Main (the player).
 var target: Node3D
@@ -185,6 +186,8 @@ func _bend(intent: CharacterIntent, character: GameCharacter, delta: float) -> v
 				_step_time = 0.0
 			elif ability != null:
 				_prepare(ability)
+				if _water:
+					intent.technique = _water_technique()
 				if not _source.is_finite():
 					_source = _water_spot(character) if _water else _earth_spot(character)
 					if not _source.is_finite():
@@ -215,7 +218,7 @@ func _bend(intent: CharacterIntent, character: GameCharacter, delta: float) -> v
 				_rest_for(attack_interval) # Lost it (taken, broken, out of energy).
 			elif _as_wave:
 				if _step_time >= aim_time * 2.0:
-					intent.button(&"wave").set_state(true, true, false)
+					primary = true # (Wave picked: a click sends it.)
 					_rest_for(large_attack_interval)
 			elif _step_time < aim_time + charge_time:
 				primary = _step_time >= aim_time
@@ -250,17 +253,23 @@ func _begin_attack() -> void:
 	_enter(Step.GATHER)
 
 
-## Sets the ability in hand up for this attack: the size of the chunk, or how much water and
-## whether it is giant water.
+## Sets the ability in hand up for this attack: the size of the chunk, or how much water.
 func _prepare(ability: Ability) -> void:
 	var rocks := ability as RockManipulationAbility
 	if rocks != null:
 		rocks.chunk_size = clampf(large_rock_size if _large else small_rock_size, rocks.data.min_chunk_size, rocks.data.max_chunk_size)
 	var water := ability as WaterBendingAbility
 	if water != null:
-		water.giant_override = 1 if _large else 0
-		water.giant_volume = large_water_volume
+		water.shell_volume = large_water_volume
 		water.draw_volume = minf(small_water_volume, water.get_capacity())
+
+
+## The water technique for this attack (picked through its intent, as the number keys do for a
+## player): Drops for a small attack, Ball for a large throw, Wave for a large wave.
+func _water_technique() -> StringName:
+	if not _large:
+		return WaterBendingAbility.DROPS
+	return WaterBendingAbility.WAVE if _as_wave else WaterBendingAbility.BALL
 
 
 ## What it aimed at can't be taken: another spot, or, after a few, a small attack instead of a
@@ -337,7 +346,7 @@ func _aim(intent: CharacterIntent, character: GameCharacter, point: Vector3, exa
 func _aim_height() -> float:
 	if not _water:
 		return rock_aim_height
-	return giant_aim_height if _large else water_aim_height
+	return large_water_aim_height if _large else water_aim_height
 
 
 ## Where to throw so it meets its target: where its target's feet will be after the flight (at
@@ -372,7 +381,7 @@ func _throw_speed(ability: Ability) -> float:
 		if _as_wave:
 			return WaterWave.SPEED
 		var charge := clampf(charge_time / water.data.charge_time, 0.0, 1.0)
-		var speed := WaterBendingAbility.GIANT_THROW_SPEED if water.state == WaterBendingAbility.State.HOLDING_SHELL else water.data.throw_speed
+		var speed := WaterBendingAbility.SHELL_THROW_SPEED if water.state == WaterBendingAbility.State.HOLDING_SHELL else water.data.throw_speed
 		return speed * lerpf(1.0, water.data.charge_speed_multiplier, charge)
 	return 15.0
 
@@ -436,7 +445,7 @@ func _find_water_post(character: GameCharacter) -> Vector3:
 			if level != -INF and water.depth_at(Vector3(at.x, level - 0.02, at.z)) >= 0.4:
 				deep.append(Vector4(at.x, level, at.z, distance))
 	deep.sort_custom(func(a: Vector4, b: Vector4) -> bool: return a.w < b.w)
-	# (Within a few metres of it: a box as wide as giant water draws from would reach a pond from a
+	# (Within a few metres of it: a box as wide as a shell draws from would reach a pond from a
 	# puddle beside it.)
 	var wanted := large_water_volume + 2.0
 	var reach := Vector3(3.5, 3.0, 3.5)

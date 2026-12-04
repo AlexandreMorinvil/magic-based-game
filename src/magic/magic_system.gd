@@ -86,6 +86,17 @@ func get_ability_entries() -> Array[Dictionary]:
 	return entries
 
 
+## The technique in use (see TechniqueDefinition), or &"" when the magic in hand has none.
+func get_technique() -> StringName:
+	return &""
+
+
+## The hotbar for the HUD: one dictionary per slot, slot 1 first, with "name" ("" for an empty
+## slot), "selected" (bool) and "color". Empty when the magic has no techniques at all.
+func get_hotbar() -> Array[Dictionary]:
+	return []
+
+
 ## The ability in use, or null.
 func get_active_ability() -> Ability:
 	for ability in abilities:

@@ -8,7 +8,7 @@ extends RefCounted
 
 ## Logical buttons for magic. What each one does is decided by the character's magic system
 ## (from its data), so the same intent works for any kind of magic.
-const BUTTON_NAMES: Array[StringName] = [&"primary", &"secondary", &"form", &"wave"]
+const BUTTON_NAMES: Array[StringName] = [&"primary", &"secondary"]
 
 ## Desired movement on the ground: x = right, y = forward, length <= 1.
 var move := Vector2.ZERO
@@ -27,6 +27,12 @@ var jump_held := false
 var slam_pressed := false
 ## True only on the tick the switch button went down: the magic changes element (ElementalMagic).
 var switch_element_pressed := false
+## Only on the tick a hotbar slot was picked (the number keys): its index (0 is slot 1), else -1.
+## The magic makes that slot's technique (ElementDefinition.techniques) the one in use.
+var technique_slot := -1
+## Only on the tick a technique is picked by its id (an AI controller): e.g. &"wall", else &"".
+## Ignored when the element in hand has no technique of that id.
+var technique := &""
 
 ## Aim ray, usually from the camera through the crosshair.
 var aim_origin := Vector3.ZERO
@@ -75,6 +81,8 @@ func clear() -> void:
 	jump_held = false
 	slam_pressed = false
 	switch_element_pressed = false
+	technique_slot = -1
+	technique = &""
 	face_aim = false
 	aim_exact = false
 	adjust = 0

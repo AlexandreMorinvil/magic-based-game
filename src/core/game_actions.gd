@@ -25,19 +25,15 @@ const MANIPULATE_PULL := &"manipulate_pull"
 const SWITCH_ELEMENT := &"switch_element"
 ## Held: the mouse turns the held object instead of the view, and the wheel rolls it.
 const TURN_HELD := &"turn_held"
-## PROTOTYPE (prototype/mesh-water): giant water on and off; held giant water: ball or wall; send it
-## as a wave.
-const DEBUG_GIANT_WATER := &"debug_giant_water"
-const DEBUG_WATER_FORM := &"debug_water_form"
-const DEBUG_WATER_WAVE := &"debug_water_wave"
+## The hotbar: one action per slot (the number keys 1 to 9), slot 1 first. A press picks that slot's
+## technique of the element in hand (CharacterIntent.technique_slot).
+const HOTBAR_SLOTS: Array[StringName] = [&"hotbar_1", &"hotbar_2", &"hotbar_3", &"hotbar_4", &"hotbar_5", &"hotbar_6", &"hotbar_7", &"hotbar_8", &"hotbar_9"]
 
 ## Which Input Map action drives each logical intent button (see CharacterIntent).
 ## Magic systems only know the logical names; this is the only place they meet real keys.
 const INTENT_BUTTON_ACTIONS: Dictionary[StringName, StringName] = {
 	&"primary": ABILITY_PRIMARY,
 	&"secondary": ABILITY_SECONDARY,
-	&"form": DEBUG_WATER_FORM,
-	&"wave": DEBUG_WATER_WAVE,
 }
 
 ## Rows of the controls panel: [description, keys]. `keys` is either an Array of actions
@@ -52,6 +48,7 @@ const CONTROL_ROWS := [
 	["Slam down from the air", [SLAM]],
 	["Look and aim", "Mouse"],
 	["Switch element: earth / water", [SWITCH_ELEMENT]],
+	["Pick a technique of the element in hand (the hotbar)", "1 - 9"],
 	["Rock: click to tear a chunk of earth out (hold: tear and throw)", [ABILITY_PRIMARY]],
 	["Rock: hold on a rock sticking out to cut it free whole", [ABILITY_PRIMARY]],
 	["Rock: raise or lower the cut (while cutting free)", [MANIPULATE_PUSH, MANIPULATE_PULL]],
@@ -61,18 +58,18 @@ const CONTROL_ROWS := [
 	["Rock: drop it", [ABILITY_SECONDARY]],
 	["Rock: push away / pull closer (while holding)", [MANIPULATE_PUSH, MANIPULATE_PULL]],
 	["Rock: hold and move the mouse to turn it, wheel to roll it · tap to square it up", [TURN_HELD]],
-	["Water: click on water (or standing in it) to draw it out", [ABILITY_PRIMARY]],
+	["Water: click on water (or standing in it) to draw it out, as the technique picked", [ABILITY_PRIMARY]],
 	["Water: how much to draw (while aiming at water)", [MANIPULATE_PUSH, MANIPULATE_PULL]],
-	["Water: click on water in the air to take hold of it", [ABILITY_PRIMARY]],
-	["Water: click to throw (hold to charge) · let go of it", [ABILITY_PRIMARY, ABILITY_SECONDARY]],
+	["Water: Ball / Wall held: click to throw (hold to charge) · let go of it", [ABILITY_PRIMARY, ABILITY_SECONDARY]],
+	["Water: Wave held: click to send it down as a wave along your aim", [ABILITY_PRIMARY]],
+	["Water: pick Ball or Wall while holding to reshape the water held", "1 - 9"],
+	["Water: Drops (for now): click on water in the air to take hold of it", [ABILITY_PRIMARY]],
 	["Water: push away / pull closer (while holding)", [MANIPULATE_PUSH, MANIPULATE_PULL]],
 	["Reset the arena", [RESET_ARENA]],
 	["Show or hide controls", [TOGGLE_HELP]],
 	["Debug info (FPS, speed)", [TOGGLE_DEBUG]],
 	["Test: hit yourself (knockback)", [DEBUG_SELF_HIT]],
 	["Test: change the earth mastery level", [DEBUG_MASTERY]],
-	["Prototype: giant water on / off (draw a whole pond as one surface)", [DEBUG_GIANT_WATER]],
-	["Prototype: giant water held: ball / wall · send it as a wave", [DEBUG_WATER_FORM, DEBUG_WATER_WAVE]],
 	["Pause and free the mouse", [PAUSE]],
 ]
 

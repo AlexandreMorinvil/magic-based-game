@@ -44,8 +44,8 @@ func _run() -> void:
 	await _tap(&"switch_element")
 	await _frames(2)
 	bending = magic.abilities[0] as WaterBendingAbility
-	WaterBendingAbility.giant = true
-	_check("water bending, giant", bending != null)
+	await _pick_technique(WaterBendingAbility.BALL)
+	_check("water bending", bending != null)
 	dummy_home = dummy.spawn_position
 	dummy_home_yaw = dummy.spawn_yaw
 	var old_scenes := only.is_empty() or not step2.any(func(word: String) -> bool: return only.has(word))
@@ -76,13 +76,14 @@ func _run() -> void:
 		await _scene_recoil(60.0, false)
 		await _scene_recoil(10.0, false)
 		await _scene_recoil(60.0, true)
-		bending.giant_volume = 60.0
+		bending.shell_volume = 60.0
 	print("DONE failures=", failures)
 	quit(1 if failures > 0 else 0)
 
 
-## Draws the pond (as much as giant_volume) from its shore, facing the arena's middle afterwards.
+## Draws the pond (as much as shell_volume) from its shore, facing the arena's middle afterwards.
 func _draw_pond() -> LiquidShell:
+	await _pick_technique(WaterBendingAbility.BALL)
 	world.reset_arena()
 	await _frames(5)
 	magic.mastery = 4
@@ -97,14 +98,14 @@ func _draw_pond() -> LiquidShell:
 	var before := world.total_water_volume()
 	await _click()
 	var shell := bending.shell
-	_check("a click draws the pond into one surface", shell != null and shell.get_volume() > minf(20.0, bending.giant_volume * 0.9), "%.1f m³" % (shell.get_volume() if shell != null else 0.0))
+	_check("a click draws the pond into one surface", shell != null and shell.get_volume() > minf(20.0, bending.shell_volume * 0.9), "%.1f m³" % (shell.get_volume() if shell != null else 0.0))
 	_check("drawing loses nothing", absf(world.total_water_volume() - before) < 1e-3, "%.4f -> %.4f" % [before, world.total_water_volume()])
 	return shell
 
 
 ## Today's water for comparison: 1 m³ of parcels held, from the same views.
 func _scene_parcels() -> void:
-	WaterBendingAbility.giant = false
+	await _pick_technique(WaterBendingAbility.DROPS)
 	world.reset_arena()
 	await _frames(5)
 	magic.mastery = 4
@@ -130,7 +131,7 @@ func _scene_parcels() -> void:
 	await _aim_at(player.get_center() + out_dir * 10.0 + Vector3.DOWN * 1.2)
 	await _click()
 	await _watch("parcels_03_thrown", stand + out_dir * 6.0, 8.0, [6, 14, 24])
-	WaterBendingAbility.giant = true
+	await _pick_technique(WaterBendingAbility.BALL)
 
 
 func _scene_ball() -> void:
@@ -189,8 +190,8 @@ func _scene_wall() -> void:
 		return
 	await _aim_at(player.get_center() + out_dir * 30.0 + Vector3.UP * 0.5)
 	await _frames(60)
-	await _press(&"debug_water_form")
-	_check("V turns it into a wall", shell.form == LiquidShell.Form.WALL)
+	await _pick_technique(WaterBendingAbility.WALL)
+	_check("picking Wall turns it into a wall", shell.form == LiquidShell.Form.WALL)
 	var costs := []
 	for i in 30:
 		await physics_frame
@@ -219,10 +220,11 @@ func _scene_wave() -> void:
 		return
 	await _aim_at(player.get_center() + out_dir * 30.0 + Vector3.UP * 0.5)
 	await _frames(60)
-	await _press(&"debug_water_form")
+	await _pick_technique(WaterBendingAbility.WALL)
 	await _frames(120)
 	var before := world.total_water_volume()
-	await _press(&"debug_water_wave")
+	await _pick_technique(WaterBendingAbility.WAVE)
+	await _click()
 	var waves := world.liquids.get_big().filter(func(n: Node3D) -> bool: return n is WaterWave)
 	_check("B sends it down as a wave", waves.size() == 1 and shell.feed_wave != null)
 	if waves.is_empty():
@@ -280,10 +282,11 @@ func _scene_lie_cost() -> void:
 		return
 	await _aim_at(player.get_center() + out_dir * 30.0 + Vector3.UP * 0.5)
 	await _frames(60)
-	await _press(&"debug_water_form")
+	await _pick_technique(WaterBendingAbility.WALL)
 	await _frames(120)
 	var before := world.total_water_volume()
-	await _press(&"debug_water_wave")
+	await _pick_technique(WaterBendingAbility.WAVE)
+	await _click()
 	var waves := world.liquids.get_big().filter(func(n: Node3D) -> bool: return n is WaterWave)
 	if waves.is_empty():
 		return
@@ -337,9 +340,10 @@ func _scene_lie() -> void:
 		return
 	await _aim_at(player.get_center() + out_dir * 30.0 + Vector3.UP * 0.5)
 	await _frames(60)
-	await _press(&"debug_water_form")
+	await _pick_technique(WaterBendingAbility.WALL)
 	await _frames(120)
-	await _press(&"debug_water_wave")
+	await _pick_technique(WaterBendingAbility.WAVE)
+	await _click()
 	var waves := world.liquids.get_big().filter(func(n: Node3D) -> bool: return n is WaterWave)
 	if waves.is_empty():
 		return
@@ -385,7 +389,7 @@ func _restore_dummy() -> void:
 func _hold_wall() -> void:
 	await _aim_at(player.get_center() + out_dir * 30.0 + Vector3.UP * 0.5)
 	await _frames(60)
-	await _press(&"debug_water_form")
+	await _pick_technique(WaterBendingAbility.WALL)
 	await _frames(120)
 
 
@@ -422,7 +426,8 @@ func _scene_sweep(distance: float) -> void:
 	var hits: Array[Hit] = []
 	var listener := func(hit: Hit) -> void: hits.append(hit)
 	dummy.damaged.connect(listener)
-	await _press(&"debug_water_wave")
+	await _pick_technique(WaterBendingAbility.WAVE)
+	await _click()
 	var wave := _wave_of(shell)
 	_check("B sends a wave", wave != null)
 	var camera := _make_camera(post + _side(out_dir) * 11.0 + Vector3.UP * 3.0 - out_dir * 1.0, post)
@@ -520,7 +525,8 @@ func _scene_rocks() -> void:
 	var p0 := pebble.global_position
 	var c0 := chunk.global_position
 	var before := world.total_water_volume()
-	await _press(&"debug_water_wave")
+	await _pick_technique(WaterBendingAbility.WAVE)
+	await _click()
 	var wave := _wave_of(shell)
 	var focus := b0
 	var camera := _make_camera(focus + side * 9.0 + Vector3.UP * 5.0 - out_dir * 4.0, focus + out_dir * 1.0)
@@ -604,7 +610,7 @@ func _scene_press() -> void:
 	await _frames(60)
 	var b0 := boulder.global_position
 	var before := world.total_water_volume()
-	bending._giant_distance = 2.5 # (As the mouse wheel would: pushed further out, onto the boulder.)
+	bending._shell_distance = 2.5 # (As the mouse wheel would: pushed further out, onto the boulder.)
 	var inside_most := 0
 	var touching_most := 0
 	var drift := 0.0
@@ -649,7 +655,7 @@ func _scene_press() -> void:
 ## off as a wave if `as_wave`): its water should push the bender back, braced and capped
 ## (WaterPush.recoil()), the more the more water.
 func _scene_recoil(volume: float, as_wave: bool) -> void:
-	bending.giant_volume = volume
+	bending.shell_volume = volume
 	var shell: LiquidShell = await _draw_pond()
 	if shell == null:
 		return
@@ -663,7 +669,8 @@ func _scene_recoil(volume: float, as_wave: bool) -> void:
 	var p0 := player.global_position
 	var before := world.total_water_volume()
 	if as_wave:
-		await _press(&"debug_water_wave")
+		await _pick_technique(WaterBendingAbility.WAVE)
+		await _click()
 	else:
 		await _click()
 	var recoil := shell.last_recoil
@@ -681,7 +688,7 @@ func _scene_recoil(volume: float, as_wave: bool) -> void:
 			staggered += 1
 		drift = maxf(drift, absf(world.total_water_volume() - before))
 	var label := "wave" if as_wave else "throw"
-	var expected := minf(drawn * WaterField.DENSITY * (WaterWave.SPEED if as_wave else WaterBendingAbility.GIANT_THROW_SPEED) / (player.mass + WaterPush.BRACE_MASS), WaterPush.MAX_RECOIL)
+	var expected := minf(drawn * WaterField.DENSITY * (WaterWave.SPEED if as_wave else WaterBendingAbility.SHELL_THROW_SPEED) / (player.mass + WaterPush.BRACE_MASS), WaterPush.MAX_RECOIL)
 	print("recoil, %s of %.1f m³: pushed back %.2f m/s (about %.2f expected), fastest back %.2f m/s, skidded back %.2f m, staggered %d frames, water drift %.6f m³" % [label, drawn, -recoil.dot(out_dir), expected, back_speed, back_most, staggered, drift])
 	_check("a %s of %.0f m³ pushes the bender back" % [label, drawn], -recoil.dot(out_dir) > 0.5 * expected, "%.2f m/s" % -recoil.dot(out_dir))
 	if expected > GameCharacter.PUSH_STAGGER_SPEED:

@@ -97,6 +97,9 @@ func update_intent(intent: CharacterIntent, character: GameCharacter, delta: flo
 	intent.jump_pressed = Input.is_action_just_pressed(GameActions.JUMP)
 	intent.jump_held = Input.is_action_pressed(GameActions.JUMP)
 	intent.switch_element_pressed = Input.is_action_just_pressed(GameActions.SWITCH_ELEMENT)
+	for slot in GameActions.HOTBAR_SLOTS.size():
+		if Input.is_action_just_pressed(GameActions.HOTBAR_SLOTS[slot]):
+			intent.technique_slot = slot
 	for button_name in GameActions.INTENT_BUTTON_ACTIONS:
 		var action := GameActions.INTENT_BUTTON_ACTIONS[button_name]
 		var state := intent.button(button_name)

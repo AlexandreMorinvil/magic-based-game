@@ -71,6 +71,7 @@ use physical key positions, so they stay in the same place on AZERTY and other l
 | **Slam** down from the air | C |
 | Look and aim | Mouse |
 | **Switch element** (earth ↔ water; the HUD shows which, and what Tab switches to) | Tab |
+| **Pick a technique** of the element in hand (the hotbar under the abilities; water: 1 Ball, 2 Wall, 3 Wave, 4 Drops; earth has none yet) | 1 - 9 |
 | **Rock: tear a chunk of earth out** of the floor, a wall, a cliff, a column... (click: it comes out at once) | Left mouse |
 | **Rock: tear out and throw in one motion** (keep holding on plain earth, let go to throw) | Left mouse (hold) |
 | **Rock: size of the chunk** (while aiming at earth) | Mouse wheel |
@@ -304,9 +305,14 @@ it costs per frame.
 ### Water bending
 
 Press **Tab** to switch to water (the bar turns blue, the HUD says "Water", and "Tab Earth" shows what
-Tab switches back to). F3 shows the water in the air and what it costs.
+Tab switches back to). F3 shows the water in the air and what it costs. The number keys pick a
+technique in the hotbar under the abilities: **1 Ball** and **2 Wall** draw the amount the wheel sets
+(1 to 80 m³) as one mass, held as a ball or as a wall standing on the ground (picking the other one
+while holding reshapes it), and a click throws it; **3 Wave** draws it as a ball, and a click sends it
+down as a wave running along your aim; **4 Drops** is today's small water (the steps below), until
+shells take it over.
 
-1. **Draw.** Walk to the pond and aim at its surface: a ring shows where the water will come from, and
+1. **Draw** (press 4, Drops). Walk to the pond and aim at its surface: a ring shows where the water will come from, and
    the hint how much (the wheel changes it: 0.06 m³ up to what your mastery lets you hold, 0.35 m³ at
    mastery 2). Click: the water is taken out of the pond (a dip, then waves) and rises out of the surface
    to a ball in front of you.
@@ -344,10 +350,10 @@ is the real thing: it costs it energy, it can be caught out of the air and it la
    Set it back to "Stands still" (or to "Throws earth") and it goes back to its post in the middle.
 3. **Water against water.** Hold a ball of water and let the dummy's throw hit it: they don't pass
    through each other. They splash, harder the faster they meet, and what is left merges; a thrown
-   body hitting the ball you hold is taken in by it. Two big bodies held by different benders (press G,
-   the giant water prototype, and hold one while the dummy throws large water) push against each other; two waves meeting splash up a crown and become one; water thrown into a wave
+   body hitting the ball you hold is taken in by it. Two big bodies held by different benders (press 1,
+   Ball, and hold one while the dummy throws large water) push against each other; two waves meeting splash up a crown and become one; water thrown into a wave
    lands in it. Throw a rock through a ball of water: the rock goes through, the water splashes.
-4. **A wall of water.** Press G, draw giant water from the pond and press V: it becomes a wall
+4. **A wall of water.** Press 2 (Wall) and draw water from the pond: it becomes a wall
    standing on the ground in front of you. Whatever water the dummy throws at it goes into it, none
    gets through or under it: its small throws (even fast ones, even the drops they break into), its
    large ones (stopped at the wall's face wherever they strike it, they splat there and drain in) and

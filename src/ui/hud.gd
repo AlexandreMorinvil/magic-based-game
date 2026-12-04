@@ -1,7 +1,8 @@
 class_name Hud
 extends CanvasLayer
 ## Heads-up display and menus, built from code: crosshair (with charge arc), health, stamina
-## and magic resource bars, abilities with their keys, a context hint, controls panel, debug info,
+## and magic resource bars, abilities with their keys, the hotbar of techniques, a context hint,
+## controls panel, debug info,
 ## messages, and the pause overlay (click to play, mouse and sprint settings, the training dummy's
 ## attacks).
 ## Presentation only: it reads the world and the player and reports clicks to Main. Magic is
@@ -21,6 +22,9 @@ const PANEL_COLOR := Color(0.07, 0.08, 0.11, 0.84)
 const STAMINA_COLOR := Color(0.55, 0.85, 0.42)
 const STAMINA_REFUSED_COLOR := Color(0.95, 0.3, 0.25)
 const MARGIN := 20
+## The hotbar shows at least this many slots (empty ones too), and its slots' size (pixels).
+const HOTBAR_MIN_SLOTS := 6
+const HOTBAR_SLOT_SIZE := Vector2(84.0, 46.0)
 
 var _world: World
 var _player: GameCharacter
@@ -43,6 +47,12 @@ var _ability_labels: Array[Label] = []
 ## What switching element would change to, and its key, at the end of the ability row.
 var _switch_label: Label
 var _ability_hint: Label
+## The hotbar (MagicSystem.get_hotbar()): a row of slots under the abilities, each with its key, the
+## technique's name and its frame (outlined in the element's colour when picked).
+var _hotbar_row: HBoxContainer
+var _hotbar_names: Array[Label] = []
+var _hotbar_keys: Array[Label] = []
+var _hotbar_frames: Array[StyleBoxFlat] = []
 ## Mastery level and what it allows, under the magic resource bars.
 var _status_label: Label
 var _help_panel: PanelContainer
@@ -412,7 +422,8 @@ func _chosen(buttons: Array[Button]) -> int:
 	return 0
 
 
-## Bottom centre: the context hint above the list of abilities and their keys.
+## Bottom centre: the context hint above the list of abilities and their keys, and the hotbar under
+## them.
 func _build_ability_area() -> void:
 	var column := VBoxContainer.new()
 	column.name = "Abilities"
@@ -426,6 +437,11 @@ func _build_ability_area() -> void:
 	_ability_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	_ability_row.add_theme_constant_override("separation", 10)
 	column.add_child(_ability_row)
+	_hotbar_row = HBoxContainer.new()
+	_hotbar_row.name = "Hotbar"
+	_hotbar_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	_hotbar_row.add_theme_constant_override("separation", 6)
+	column.add_child(_hotbar_row)
 	_root.add_child(column)
 	column.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM, Control.PRESET_MODE_MINSIZE, MARGIN)
 	column.grow_horizontal = Control.GROW_DIRECTION_BOTH
@@ -478,7 +494,51 @@ func _build_ability_labels() -> void:
 		_switch_label.add_theme_color_override("font_color", MUTED_TEXT)
 		_switch_label.add_theme_stylebox_override("normal", _flat_box(Color(0.0, 0.0, 0.0, 0.3), 6, 10.0, 5.0))
 		_ability_row.add_child(_switch_label)
+	_build_hotbar()
 	_update_magic_display()
+
+
+## A slot per technique of the element in hand (at least HOTBAR_MIN_SLOTS, at most one per hotbar
+## key): its key at the top left, its name in the middle.
+func _build_hotbar() -> void:
+	for slot in _hotbar_row.get_children():
+		slot.queue_free()
+	_hotbar_names.clear()
+	_hotbar_keys.clear()
+	_hotbar_frames.clear()
+	var count := mini(maxi(HOTBAR_MIN_SLOTS, _player.magic.get_hotbar().size()), GameActions.HOTBAR_SLOTS.size())
+	for i in count:
+		var frame := _flat_box(Color(0.0, 0.0, 0.0, 0.45), 6, 8.0, 3.0)
+		var slot := PanelContainer.new()
+		slot.custom_minimum_size = HOTBAR_SLOT_SIZE
+		slot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		slot.add_theme_stylebox_override("panel", frame)
+		var column := VBoxContainer.new()
+		column.add_theme_constant_override("separation", 0)
+		slot.add_child(column)
+		var key := Label.new()
+		key.text = GameActions.first_key_name(GameActions.HOTBAR_SLOTS[i])
+		key.add_theme_font_size_override("font_size", 12)
+		column.add_child(key)
+		var title := Label.new()
+		title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		title.add_theme_font_size_override("font_size", 15)
+		column.add_child(title)
+		_hotbar_row.add_child(slot)
+		_hotbar_names.append(title)
+		_hotbar_keys.append(key)
+		_hotbar_frames.append(frame)
+
+
+## The hotbar's slots, for checks: each slot's technique name ("" when empty), with "*" in front
+## of the one picked.
+func get_hotbar_texts() -> PackedStringArray:
+	var texts := PackedStringArray()
+	var slots := _player.magic.get_hotbar() if _player != null and _player.magic != null else ([] as Array[Dictionary])
+	for i in _hotbar_names.size():
+		var picked: bool = i < slots.size() and slots[i].get("selected", false)
+		texts.append(("*" if picked else "") + _hotbar_names[i].text)
+	return texts
 
 
 ## The magic's abilities changed (an element switch): list them again, and say so.
@@ -516,6 +576,19 @@ func _update_magic_display() -> void:
 		_ability_labels[i].text = "%s · %s  %s" % [magic.get_display_name(), entry.get("name", ""), keys]
 		var active: bool = entry.get("active", false)
 		_ability_labels[i].add_theme_color_override("font_color", entry.get("color", ACCENT) if active else TEXT_COLOR)
+	var slots := magic.get_hotbar()
+	for i in _hotbar_names.size():
+		var slot: Dictionary = slots[i] if i < slots.size() else {}
+		var title: String = slot.get("name", "")
+		var picked: bool = slot.get("selected", false)
+		var color: Color = slot.get("color", ACCENT)
+		_hotbar_names[i].text = title
+		_hotbar_names[i].add_theme_color_override("font_color", color.lightened(0.25) if picked else TEXT_COLOR)
+		_hotbar_keys[i].add_theme_color_override("font_color", MUTED_TEXT if title != "" else Color(MUTED_TEXT, 0.45))
+		var frame := _hotbar_frames[i]
+		frame.bg_color = Color(0.0, 0.0, 0.0, 0.62 if picked else (0.42 if title != "" else 0.2))
+		frame.border_color = color
+		frame.set_border_width_all(2 if picked else 0)
 	_ability_hint.text = GameActions.fill_key_names(magic.get_hint())
 	_crosshair.charge = magic.get_charge()
 

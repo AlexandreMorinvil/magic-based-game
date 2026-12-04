@@ -99,10 +99,6 @@ func _unhandled_input(event: InputEvent) -> void:
 			_debug_hit_player()
 	elif event.is_action_pressed(GameActions.DEBUG_MASTERY):
 		_debug_next_mastery()
-	elif event.is_action_pressed(GameActions.DEBUG_GIANT_WATER):
-		# PROTOTYPE (prototype/mesh-water).
-		WaterBendingAbility.giant = not WaterBendingAbility.giant
-		hud.show_message("Giant water (prototype): %s" % ("on: draw a whole pond (Tab to water)" if WaterBendingAbility.giant else "off"), 2.5)
 
 
 func _notification(what: int) -> void:

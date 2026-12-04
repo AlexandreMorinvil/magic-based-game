@@ -2,6 +2,18 @@ class_name WaterBendingAbility
 extends Ability
 ## Water ability "Water Bending".
 ##
+## What a click does depends on the technique picked in the hotbar (MagicSystem.get_technique(), the
+## number keys; see data/magic/water/water.tres):
+## - Ball and Wall: a click on water draws `shell_volume` m³ (the mouse wheel sets it) out of it as
+##   one surface (LiquidShell) held in front of the caster, as a ball or as a wall standing on the
+##   ground (aiming up lifts it); a click throws it (hold to charge). Picking the other one while
+##   holding reshapes the water held.
+## - Wave: drawn and held the same way (as a ball), but a click sends it down in front of the
+##   caster as a wave running along the aim (WaterWave).
+## - Drops (for now, until shells take small water over): the water is a body of parcels, as below.
+## Shells take no energy and have no capacity limit yet (mastery and energy come later).
+##
+## Drops:
 ## - Draw: aim at water (a pond, the cistern, a puddle, the water held in a rock's hollow) and
 ##   click. The water is taken out of its surface there (WaterField.take(), WaterPocket.take()) and
 ##   rises out of it as a body of water (LiquidBody) that comes to the caster. Standing in water, the caster draws it from around them when not aiming
@@ -21,6 +33,12 @@ extends Ability
 ## - `secondary` lets go of it: it falls.
 
 enum State { IDLE, HOLDING, HOLDING_SHELL }
+
+## The techniques it knows (TechniqueDefinition ids in data/magic/water/water.tres).
+const BALL := &"ball"
+const WALL := &"wall"
+const WAVE := &"wave"
+const DROPS := &"drops"
 
 const AIM_RAY_LENGTH := 150.0
 ## How long the arms keep pointing at the target after a throw (s).
@@ -59,26 +77,23 @@ var _follow_through_point := Vector3.ZERO
 var _last_center := Vector3.ZERO
 var _ray := PhysicsRayQueryParameters3D.new()
 
-## PROTOTYPE (branch prototype/mesh-water): giant water. On (G, for every caster), a click on water
-## draws up to `giant_volume` m³ (a whole pond) from GIANT_DRAW_RADIUS around the aim, and holds it as
-## one surface (LiquidShell) in front of the caster: {form} switches it between a ball and a wall,
-## {primary} throws it, {wave} sends it down as a wave running along the aim (WaterWave), {secondary}
-## lets go. No energy, no capacity limit: it is only there to see big water.
-static var giant := false
-const GIANT_DRAW_RADIUS := 7.5
-const GIANT_MIN_VOLUME := 2.0
-const GIANT_MAX_VOLUME := 80.0
-const GIANT_VOLUME_STEP := 5.0
-const GIANT_THROW_SPEED := 13.0
-## The control holding giant water (see LiquidShell's form_* variables), how fast its form moves at
-## most (m/s), how far it leads the water (m), and the gap (m) between the caster and the water.
-const GIANT_GRIP := 45.0
-const GIANT_STIFFNESS := 14.0
-const GIANT_DAMPING := 4.5
-const GIANT_SHAPING := 60.0
-const GIANT_MAX_FORM_SPEED := 9.0
-const GIANT_LEAD := 2.0
-const GIANT_GAP := 2.5
+## Water held as one surface (Ball, Wall, Wave): it is drawn from up to SHELL_DRAW_RADIUS (m) round
+## the aim; a click draws between SHELL_MIN_VOLUME and SHELL_MAX_VOLUME (m³), each wheel notch
+## multiplying or dividing the amount by SHELL_VOLUME_STEP; thrown at SHELL_THROW_SPEED (m/s).
+const SHELL_DRAW_RADIUS := 7.5
+const SHELL_MIN_VOLUME := 1.0
+const SHELL_MAX_VOLUME := 80.0
+const SHELL_VOLUME_STEP := 1.25
+const SHELL_THROW_SPEED := 13.0
+## The control holding a shell (see LiquidShell's form_* variables), how fast its form moves at most
+## (m/s), how far it leads the water (m), and the gap (m) between the caster and the water.
+const SHELL_GRIP := 45.0
+const SHELL_STIFFNESS := 14.0
+const SHELL_DAMPING := 4.5
+const SHELL_SHAPING := 60.0
+const SHELL_MAX_FORM_SPEED := 9.0
+const SHELL_LEAD := 2.0
+const SHELL_GAP := 2.5
 ## A wall stands on what lies under it (the ground, or the water's surface: WaterField.top_at()),
 ## WALL_SINK (m) into it so its stirring never lifts it off, so that nothing runs or flies under it:
 ## the lowest of WALL_GROUND_SAMPLES points across its width, but at most WALL_GROUND_DROP (m) below
@@ -93,21 +108,25 @@ const WALL_LIFT_DEAD_ZONE := 0.2
 ## WALL_FOOT_LIFT (m) off, and it comes and goes over WALL_FOOT_TIME (s).
 const WALL_FOOT_LIFT := 0.4
 const WALL_FOOT_TIME := 0.3
-## Water (m³) a click draws as giant water (changed with the mouse wheel).
-var giant_volume := 60.0
-## Giant water for this caster only, whatever `giant` says: -1 follows `giant` (the G key), 0 is
-## off, 1 is on. (The training dummy's large water attacks turn it on for the dummy alone.)
-var giant_override := -1
-## The giant water held.
+## Water (m³) a click draws as a shell (Ball, Wall, Wave; changed with the mouse wheel).
+var shell_volume := 20.0
+## The shell held.
 var shell: LiquidShell
-var _giant_distance := 0.0
-## How far (m) the wall held is lifted off the ground (see _giant_hold_point()).
+## How far (m) the mouse wheel has pushed the shell held out (or pulled it in, below 0).
+var _shell_distance := 0.0
+## How far (m) the wall held is lifted off the ground (see _shell_hold_point()).
 var _wall_lift := 0.0
 
 
-## Is giant water on for this caster (see `giant` and `giant_override`)?
-func is_giant() -> bool:
-	return giant if giant_override < 0 else giant_override > 0
+## The technique picked (BALL, WALL, WAVE or DROPS): DROPS when none is.
+func get_technique() -> StringName:
+	var picked := magic.get_technique()
+	return picked if picked in [BALL, WALL, WAVE] else DROPS
+
+
+## Does a click on water draw it as one surface (a shell), not as parcels?
+func draws_shell() -> bool:
+	return get_technique() != DROPS
 
 
 func _init(ability_definition: AbilityDefinition, owner_magic: MagicSystem) -> void:
@@ -128,8 +147,8 @@ func tick(intent: CharacterIntent, delta: float) -> void:
 	match state:
 		State.IDLE:
 			if intent.adjust != 0:
-				if is_giant():
-					giant_volume = clampf(giant_volume + intent.adjust * GIANT_VOLUME_STEP, GIANT_MIN_VOLUME, GIANT_MAX_VOLUME)
+				if draws_shell():
+					shell_volume = clampf(shell_volume * pow(SHELL_VOLUME_STEP, intent.adjust), SHELL_MIN_VOLUME, SHELL_MAX_VOLUME)
 				else:
 					draw_volume = clampf(draw_volume + intent.adjust * data.draw_volume_step, data.min_draw_volume, get_capacity())
 			_update_target(intent)
@@ -195,7 +214,9 @@ func get_hint() -> String:
 	if state == State.HOLDING_SHELL:
 		if _charging:
 			return "Release {primary} to throw"
-		return "{primary} throw · {secondary} let go · {form} ball / wall · {wave} send it as a wave · {adjust} push / pull"
+		if get_technique() == WAVE:
+			return "{primary} send it down as a wave · {secondary} let go · {adjust} push / pull"
+		return "{primary} throw (hold to charge) · {secondary} let go · {adjust} push / pull"
 	if state == State.HOLDING:
 		if _charging:
 			return "Release {primary} to throw"
@@ -204,7 +225,8 @@ func get_hint() -> String:
 		&"water":
 			if not _target.get("valid", false):
 				return String(_target.get("reason", ""))
-			return "{primary} draw %s of water%s · {adjust} how much" % [_format_volume(_target.get("volume", draw_volume)), " (giant)" if is_giant() else ""]
+			var shape: String = {BALL: " into a ball", WALL: " into a wall", WAVE: " to send as a wave"}.get(get_technique(), "")
+			return "{primary} draw %s of water%s · {adjust} how much" % [_format_volume(_target.get("volume", draw_volume)), shape]
 		&"water_body":
 			if not _target.get("valid", false):
 				return String(_target.get("reason", ""))
@@ -223,7 +245,7 @@ func get_target_preview() -> Dictionary:
 
 
 func get_charge() -> float:
-	return _charge_amount() if state == State.HOLDING and _charging else -1.0
+	return _charge_amount() if state != State.IDLE and _charging else -1.0
 
 
 func get_focus_point() -> Variant:
@@ -237,8 +259,8 @@ func get_focus_point() -> Variant:
 
 
 func get_status_text() -> String:
-	if is_giant():
-		return "is_giant() water (prototype): draws up to %s" % _format_volume(giant_volume)
+	if draws_shell():
+		return "draws %s at a click" % _format_volume(shell_volume)
 	return "holds up to %s" % _format_volume(get_capacity())
 
 #endregion
@@ -267,8 +289,8 @@ func _draw(point: Vector3) -> bool:
 	var water := world.water
 	if water == null:
 		return false
-	if is_giant():
-		return _draw_giant(point)
+	if draws_shell():
+		return _draw_shell(point)
 	var wanted := minf(draw_volume, get_capacity())
 	var cost := data.draw_cost + data.draw_cost_per_m3 * wanted
 	if not magic.can_pay(cost):
@@ -458,20 +480,23 @@ func _clear_state() -> void:
 
 #endregion
 
-#region Giant water (prototype)
+#region Water held as one surface (Ball, Wall, Wave)
 
-func _draw_giant(point: Vector3) -> bool:
-	var taken := _take_water(point, GIANT_DRAW_RADIUS, giant_volume)
-	if taken < GIANT_MIN_VOLUME * 0.5:
+## Takes `shell_volume` m³ out of the surface round `point` and makes it rise as one surface, in the
+## form of the technique picked. False if there was too little to take.
+func _draw_shell(point: Vector3) -> bool:
+	var taken := _take_water(point, SHELL_DRAW_RADIUS, shell_volume)
+	if taken < SHELL_MIN_VOLUME * 0.5:
 		if taken > 0.0:
-			_give_back(point, taken, GIANT_DRAW_RADIUS)
+			_give_back(point, taken, SHELL_DRAW_RADIUS)
 		return false
 	var start := point + Vector3.UP * (LiquidBody.radius_of(taken) + 0.2)
 	shell = LiquidShell.create(taken, start)
+	shell.form = LiquidShell.Form.WALL if get_technique() == WALL else LiquidShell.Form.BALL
 	world.liquids.add_big(shell)
 	shell.grab(caster)
 	state = State.HOLDING_SHELL
-	_giant_distance = 0.0
+	_shell_distance = 0.0
 	_rise_time = 0.0
 	_rise_from = start
 	_last_center = start
@@ -491,16 +516,19 @@ func _tick_holding_shell(intent: CharacterIntent, trigger: IntentButton, seconda
 		world.emit_effect(&"water_released", shell.get_center(), {"volume": shell.get_volume()})
 		_clear_state()
 		return
-	var form_button := intent.button(&"form")
-	if form_button != null and form_button.pressed:
-		shell.form = LiquidShell.Form.WALL if shell.form == LiquidShell.Form.BALL else LiquidShell.Form.BALL
-	var wave_button := intent.button(&"wave")
-	if wave_button != null and wave_button.pressed:
-		_send_wave(intent)
-		return
+	# Picking Ball or Wall reshapes the water held; Wave and Drops keep its form.
+	var technique := get_technique()
+	if technique == BALL:
+		shell.form = LiquidShell.Form.BALL
+	elif technique == WALL:
+		shell.form = LiquidShell.Form.WALL
 	if intent.adjust != 0:
-		_giant_distance = clampf(_giant_distance + intent.adjust * data.hold_distance_step, -1.0, 8.0)
-	if trigger.pressed and not _charging and not _await_release:
+		_shell_distance = clampf(_shell_distance + intent.adjust * data.hold_distance_step, -1.0, 8.0)
+	if technique == WAVE and not _charging:
+		if trigger.pressed and not _await_release:
+			_send_wave(intent)
+			return
+	elif trigger.pressed and not _charging and not _await_release:
 		_charging = true
 		_charge_time = 0.0
 	if _charging:
@@ -509,7 +537,7 @@ func _tick_holding_shell(intent: CharacterIntent, trigger: IntentButton, seconda
 			_throw_shell(intent)
 			return
 	var flat := _flat_aim(intent)
-	var center := _giant_hold_point(intent, flat)
+	var center := _shell_hold_point(intent, flat)
 	var rise := data.rise_time * 2.0
 	if _rise_time < rise:
 		# Rising out of the surface: up first, then over to the caster.
@@ -524,16 +552,16 @@ func _tick_holding_shell(intent: CharacterIntent, trigger: IntentButton, seconda
 	shell.grounded = move_toward(shell.grounded, footing, delta / WALL_FOOT_TIME)
 	var wanted_velocity := Vector3.ZERO
 	if _last_center.is_finite():
-		wanted_velocity = ((center - _last_center) / maxf(delta, 1e-4)).limit_length(GIANT_MAX_FORM_SPEED)
+		wanted_velocity = ((center - _last_center) / maxf(delta, 1e-4)).limit_length(SHELL_MAX_FORM_SPEED)
 	_last_center = center
 	var middle := shell.get_center()
-	shell.form_center = middle + (center - middle).limit_length(GIANT_LEAD)
+	shell.form_center = middle + (center - middle).limit_length(SHELL_LEAD)
 	shell.form_velocity = wanted_velocity
 	shell.form_basis = Basis(Vector3.UP.cross(flat).normalized(), Vector3.UP, flat)
-	shell.grip = GIANT_GRIP
-	shell.stiffness = GIANT_STIFFNESS
-	shell.damping = GIANT_DAMPING
-	shell.shaping = GIANT_SHAPING
+	shell.grip = SHELL_GRIP
+	shell.stiffness = SHELL_STIFFNESS
+	shell.damping = SHELL_DAMPING
+	shell.shaping = SHELL_SHAPING
 
 
 ## The aim, made level (the way the caster faces when it is straight up or down).
@@ -545,13 +573,13 @@ func _flat_aim(intent: CharacterIntent) -> Vector3:
 	return flat.normalized()
 
 
-## Where is_giant() water is held: in front of the caster, its near side GIANT_GAP away; a ball's
-## bottom just off the ground, a wall standing on the ground (see WALL_SINK); aiming up lifts it.
+## Where a shell is held: in front of the caster, its near side SHELL_GAP away; a ball's bottom
+## just off the ground, a wall standing on the ground (see WALL_SINK); aiming up lifts it.
 ## Charging a throw draws it back.
-func _giant_hold_point(intent: CharacterIntent, flat: Vector3) -> Vector3:
+func _shell_hold_point(intent: CharacterIntent, flat: Vector3) -> Vector3:
 	var half := LiquidShell.form_half_size(shell.form, shell.get_volume())
 	var feet := caster.global_position
-	var distance := half.z + GIANT_GAP + _giant_distance - 1.0 * _charge_amount()
+	var distance := half.z + SHELL_GAP + _shell_distance - 1.0 * _charge_amount()
 	var point := feet + flat * distance
 	if shell.form == LiquidShell.Form.WALL:
 		var ground := _ground_under(point, Vector3.UP.cross(flat).normalized() * half.x, feet.y)
@@ -581,7 +609,7 @@ func _ground_under(point: Vector3, across: Vector3, fallback: float) -> float:
 
 func _throw_shell(intent: CharacterIntent) -> void:
 	var charge := _charge_amount()
-	var speed := GIANT_THROW_SPEED * lerpf(1.0, data.charge_speed_multiplier, charge)
+	var speed := SHELL_THROW_SPEED * lerpf(1.0, data.charge_speed_multiplier, charge)
 	var from := shell.get_center()
 	var target := _throw_target(intent)
 	if (target - from).dot(intent.aim_direction) < 2.0:
@@ -593,7 +621,7 @@ func _throw_shell(intent: CharacterIntent) -> void:
 	_clear_state()
 
 
-## Sends the giant water down in front of the caster as a wave running along the aim: it falls onto
+## Sends the shell held down in front of the caster as a wave running along the aim: it falls onto
 ## the ground there and pours into the wave (LiquidShell.feed_wave).
 func _send_wave(intent: CharacterIntent) -> void:
 	var flat := _flat_aim(intent)
@@ -658,16 +686,17 @@ func _update_target(intent: CharacterIntent) -> void:
 	else:
 		_target = {"kind": &"water", "valid": false, "reason": "Aim at water (a pond, a puddle, a stone tank), or stand in it, to draw it out"}
 		return
-	var wanted := giant_volume if is_giant() else minf(draw_volume, get_capacity())
-	var around := Vector3.ONE * (GIANT_DRAW_RADIUS if is_giant() else data.draw_radius)
+	var shelled := draws_shell()
+	var wanted := shell_volume if shelled else minf(draw_volume, get_capacity())
+	var around := Vector3.ONE * (SHELL_DRAW_RADIUS if shelled else data.draw_radius)
 	var available := pocket.volume if pocket != null else water.volume_in(AABB(point - around, around * 2.0))
 	var amount := minf(wanted, available)
 	var reason := ""
 	if Vector2(point.x - caster.global_position.x, point.z - caster.global_position.z).length() > data.draw_range:
 		reason = "Too far"
-	elif amount < (GIANT_MIN_VOLUME if is_giant() else data.min_draw_volume):
+	elif amount < (SHELL_MIN_VOLUME if shelled else data.min_draw_volume):
 		reason = "Not enough water here"
-	elif not is_giant() and not magic.can_pay(data.draw_cost + data.draw_cost_per_m3 * amount):
+	elif not shelled and not magic.can_pay(data.draw_cost + data.draw_cost_per_m3 * amount):
 		reason = "Not enough energy"
 	_target = {"kind": &"water", "position": point, "normal": Vector3.UP, "radius": data.draw_radius * 0.6, "outline": &"circle",
 		"volume": amount, "valid": reason == "", "reason": reason, "pocket": pocket}

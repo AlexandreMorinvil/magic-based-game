@@ -2887,6 +2887,7 @@ func _test_water_bending() -> void:
 	await _teleport(Vector3(stand.x, 0.0, stand.y), 0.0)
 	# Switching to water.
 	var earth_label := hud.get_ability_texts()
+	var earth_hotbar := hud.get_hotbar_texts()
 	await _tap(&"switch_element")
 	await _frames(2)
 	var bending := magic.abilities[0] as WaterBendingAbility
@@ -2894,6 +2895,14 @@ func _test_water_bending() -> void:
 	_check("Tab switches to water: the abilities and the HUD change", bending != null and magic.get_display_name() == "Water" and labels.size() == 1 and labels[0].begins_with("Water") and earth_label.size() == 1 and earth_label[0].begins_with("Earth") and hud._switch_label != null and hud._switch_label.text.ends_with("Earth"), "%s, HUD %s (was %s)" % [magic.get_display_name(), labels, earth_label])
 	if bending == null:
 		return
+	# The hotbar: earth's is empty, water's lists its techniques, Ball picked first; a number key
+	# picks another.
+	var water_hotbar := hud.get_hotbar_texts()
+	await _press(GameActions.HOTBAR_SLOTS[1])
+	var wall_hotbar := hud.get_hotbar_texts()
+	var wall_picked := bending.get_technique() == WaterBendingAbility.WALL and bending.draws_shell()
+	await _pick_technique(WaterBendingAbility.DROPS)
+	_check("the hotbar: earth's empty, water's techniques, a number key picks one", "".join(earth_hotbar) == "" and earth_hotbar.size() >= 4 and water_hotbar.slice(0, 4) == PackedStringArray(["*Ball", "Wall", "Wave", "Drops"]) and wall_hotbar.slice(0, 2) == PackedStringArray(["Ball", "*Wall"]) and wall_picked and bending.get_technique() == WaterBendingAbility.DROPS and not bending.draws_shell(), "earth %s, water %s, after 2: %s" % [earth_hotbar, water_hotbar, wall_hotbar])
 	magic.mastery = 2
 	magic.energy = magic.max_energy
 	# Drawing water out of the pond.
@@ -3029,6 +3038,8 @@ func _test_water_bending() -> void:
 	await _frames(2)
 	labels = hud.get_ability_texts()
 	_check("Tab switches back to earth: the same rock ability, the held water let go", magic.abilities[0] == rock_ability and magic.get_display_name() == "Earth" and labels.size() == 1 and labels[0].begins_with("Earth") and bending.body == null and bending.state == WaterBendingAbility.State.IDLE, "%s, HUD %s" % [magic.get_display_name(), labels])
+	await _press(GameActions.HOTBAR_SLOTS[0]) # (Earth has no techniques: nothing to pick.)
+	_check("back on earth the hotbar is empty, and water keeps the technique it had", "".join(hud.get_hotbar_texts()) == "" and magic.get_technique() == &"" and bending.get_technique() == WaterBendingAbility.DROPS, "%s, water's: %s" % [hud.get_hotbar_texts(), bending.get_technique()])
 	await _frames(120)
 	_check("not a drop lost or made through it all", world.liquids.body_count() == 0 and absf(world.total_water_volume() - before) < 1e-5, "%.6f -> %.6f m³" % [before, world.total_water_volume()])
 	rig.pitch = 0.0
@@ -3161,7 +3172,7 @@ func _test_wall_of_water() -> void:
 	var volume := 20.0
 	var half := LiquidShell.form_half_size(LiquidShell.Form.WALL, volume)
 	var flat := Vector3(0.0, 0.0, -1.0)
-	var start := home + flat * (half.z + WaterBendingAbility.GIANT_GAP) + Vector3.UP * (half.y + 0.5)
+	var start := home + flat * (half.z + WaterBendingAbility.SHELL_GAP) + Vector3.UP * (half.y + 0.5)
 	var wall := LiquidShell.create(volume, start)
 	liquids.add_big(wall)
 	wall.grab(player)
@@ -3314,10 +3325,11 @@ func _test_dummy_bending() -> void:
 			thrown[0] += 1
 	world.effect_requested.connect(count_throw)
 	_check("the dummy's magic sleeps until it is set to bend", dummy_magic != null and dummy_magic.dormant)
-	for setting: Array in [[TrainingDummyController.Attacks.EARTH, "earth"], [TrainingDummyController.Attacks.WATER, "water"]]:
+	# (Large water is thrown as a ball or sent as a wave, which never hurts: only throws are counted.)
+	for setting: Array in [[TrainingDummyController.Attacks.EARTH, "earth", TrainingDummyController.Sizes.SMALL], [TrainingDummyController.Attacks.WATER, "water", TrainingDummyController.Sizes.SMALL], [TrainingDummyController.Attacks.WATER, "large water", TrainingDummyController.Sizes.LARGE]]:
 		hits[0] = 0
 		thrown[0] = 0
-		hud.choose_dummy_attacks(setting[0], TrainingDummyController.Sizes.SMALL)
+		hud.choose_dummy_attacks(setting[0], setting[2])
 		await _frames(5)
 		var at := dummy.global_position
 		# (Long enough for a second attack if something knocks it about during the first.)
@@ -3326,8 +3338,9 @@ func _test_dummy_bending() -> void:
 			if player.is_dead:
 				player.reset_to_spawn()
 			if i == 200:
-				await _shot("50_dummy_throws_%s.png" % setting[1])
-		_check("the dummy set to throw %s throws it at the player and hits" % setting[1], thrown[0] >= 1 and hits[0] >= 1, "%d thrown, %d hits in 8 s (standing at %s)" % [thrown[0], hits[0], at])
+				await _shot("50_dummy_throws_%s.png" % setting[1].replace(" ", "_"))
+		var large: bool = setting[2] == TrainingDummyController.Sizes.LARGE
+		_check("the dummy set to throw %s throws it at the player%s" % [setting[1], "" if large else " and hits"], thrown[0] >= 1 and (large or hits[0] >= 1), "%d thrown, %d hits in 8 s (standing at %s)" % [thrown[0], hits[0], at])
 	_check("for water the dummy stands by the pond", dummy.global_position.distance_to(Vector3(Arena.POND_CENTER.x, 0.0, Arena.POND_CENTER.y)) < 12.0, "at %s" % dummy.global_position)
 	hud.choose_dummy_attacks(TrainingDummyController.Attacks.OFF, TrainingDummyController.Sizes.SMALL)
 	await _frames(5)
@@ -3533,6 +3546,7 @@ func _test_tank_water() -> void:
 	await _teleport(Vector3(middle.x + 1.75, Arena.CISTERN_TOP + 0.05, middle.z), PI * 0.5)
 	await _tap(&"switch_element")
 	await _frames(2)
+	await _pick_technique(WaterBendingAbility.DROPS)
 	var bending := magic.abilities[0] as WaterBendingAbility
 	if bending != null:
 		magic.energy = magic.max_energy
@@ -4096,6 +4110,16 @@ func _throw_at_dummy(size: float, charge_frames: int, shot_name := "") -> Dictio
 			await _frames(4)
 			await _shot(shot_name)
 	return {"damage": dummy.max_health - dummy.health, "knockback": knockback}
+
+
+## Picks the technique `id` of the element in hand with its hotbar key, as a player would (nothing
+## when the element has no such technique).
+func _pick_technique(id: StringName) -> void:
+	var techniques := magic.element.techniques
+	for slot in techniques.size():
+		if techniques[slot] != null and techniques[slot].id == id:
+			await _press(GameActions.HOTBAR_SLOTS[slot])
+			return
 
 
 ## Clicks the ability button (pressed for one physics frame). When it returns, the game has

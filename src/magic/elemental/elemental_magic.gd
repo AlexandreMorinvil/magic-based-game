@@ -7,6 +7,9 @@ extends MagicSystem
 ## was doing stops, and the next element's abilities take over. Each element's abilities are made
 ## once and kept, so switching back finds them as they were left (the earth's chunk size...).
 ## Energy and mastery are shared by all the elements.
+## Each element has its techniques (its hotbar, ElementDefinition.techniques): the number keys pick
+## one (CharacterIntent.technique_slot), an AI picks one by its id (CharacterIntent.technique), and
+## the element's abilities read the one picked (get_technique()). Each element remembers its own.
 
 ## The element wielded at the start.
 @export var element: ElementDefinition
@@ -24,6 +27,8 @@ var energy := 100.0
 var _regen_wait := 0.0
 ## The abilities made for each element so far, by element id.
 var _abilities_by_element: Dictionary[StringName, Array] = {}
+## The technique picked for each element, by element id (until one is picked: its first).
+var _technique_by_element: Dictionary[StringName, StringName] = {}
 
 
 func _ready() -> void:
@@ -41,6 +46,10 @@ func _ready() -> void:
 func tick(intent: CharacterIntent, delta: float) -> void:
 	if intent.switch_element_pressed:
 		switch_element()
+	if intent.technique_slot >= 0:
+		pick_slot(intent.technique_slot)
+	if intent.technique != &"":
+		set_technique(intent.technique)
 	if _regen_wait > 0.0:
 		_regen_wait -= delta
 	else:
@@ -74,6 +83,50 @@ func set_element(next: ElementDefinition) -> void:
 	for ability in abilities:
 		ability.cancel()
 	_wield(next)
+
+
+## Picks the technique in hotbar slot `slot` (0 is slot 1) of the element in hand. False if that
+## slot is empty or there is no such slot.
+func pick_slot(slot: int) -> bool:
+	if element == null or slot < 0 or slot >= element.techniques.size() or element.techniques[slot] == null:
+		return false
+	return set_technique(element.techniques[slot].id)
+
+
+## Picks the technique `id` of the element in hand. False if it has no technique of that id.
+func set_technique(id: StringName) -> bool:
+	if element == null:
+		return false
+	for technique in element.techniques:
+		if technique != null and technique.id == id:
+			_technique_by_element[element.id] = id
+			return true
+	return false
+
+
+func get_technique() -> StringName:
+	if element == null:
+		return &""
+	if _technique_by_element.has(element.id):
+		return _technique_by_element[element.id]
+	for technique in element.techniques:
+		if technique != null:
+			return technique.id
+	return &""
+
+
+func get_hotbar() -> Array[Dictionary]:
+	var slots: Array[Dictionary] = []
+	if element == null:
+		return slots
+	var picked := get_technique()
+	for technique in element.techniques:
+		slots.append({
+			"name": technique.display_name if technique != null else "",
+			"selected": technique != null and technique.id == picked,
+			"color": element.color,
+		})
+	return slots
 
 
 func can_pay(cost: float) -> bool:
