@@ -299,7 +299,10 @@ it costs per frame.
    watch the level rise and the waves run from wall to wall. Tab to water and you can draw water out
    of it.
 6. **The rock pool**, north-east, past the tor: a small, shallow one.
-7. **Nothing is lost.** Whatever you do, the total in F3 doesn't change: water that leaves a pond is in
+7. **The lake**, north, along the cliffs behind the jump steps, with a round end east of them: about
+   550 m³, 4.4 m deep in the middle, its surface 0.7 m below the floor. Wade in off its gentle bank and
+   swim once it gets deep (your head stays out). It is where the biggest water bending draws from.
+8. **Nothing is lost.** Whatever you do, the total in F3 doesn't change: water that leaves a pond is in
    a hole, the channel or a puddle. R puts every drop back where it was.
 
 ### Water bending
@@ -313,8 +316,11 @@ reshapes it), and a click throws it; **3 Wave** draws it as a ball, and a click 
 wave running along your aim.
 
 1. **Draw** (press 1, Ball). Walk to the pond and aim at its surface: a ring shows where the water will
-   come from, and the hint how much (the wheel changes it). Click: the water is taken out of the pond
-   (a dip, then waves) and rises out of the surface to a ball in front of you.
+   come from, and the hint how much (the wheel changes it). Click: the water flows up out of the pond
+   into a ball growing over the surface, the pond dropping round it, and then rises to you. It takes
+   about 1 s for a small throw and up to 3 s for 150 m³ (try it at the lake, at mastery 4: M). Right
+   mouse part way lets go of what has come up (the rest stays in the pond); a hit part way ends the
+   draw and you hold what has come up.
 2. **Hold.** A small ball (under 3 m³) is held along your aim; the wheel pushes it away or pulls it
    closer. Bigger water stands in front of you. Held still, it stays a round, gently wobbling ball.
    Walk, run and turn with it: it follows and keeps together.

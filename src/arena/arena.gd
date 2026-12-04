@@ -11,7 +11,8 @@ extends Node3D
 ## free and break, and the changes last until reset(). The ground is layered: soil on top, stone
 ## under it, and bedrock at the bottom that nothing can remove.
 ## Water lies on it (a WaterField): a pond in the south-west, a stone cistern held shut by a plug
-## of earth above a dry channel that runs down to the pond, and a rock pool in the north-east.
+## of earth above a dry channel that runs down to the pond, a rock pool in the north-east, and a
+## deep lake along the north cliffs, deep enough to swim in, with water for the biggest bending.
 ## The water follows the terrain as it changes: dig beside the pond and it pours into the hole.
 ## Things created during a fight (rocks, pieces that broke off) are spawned into World/Spawned.
 ## Characters spawn wherever they are placed in main.tscn; keep the centre and the south side
@@ -70,6 +71,22 @@ const POOL_CENTER := Vector2(24.5, -10.5)
 const POOL_RADIUS := 2.3
 const POOL_LEVEL := -0.15
 const POOL_DEPTH := 0.7
+## The lake, north, between the cliffs and the jump steps: a long basin (centre, radii) and a round
+## lobe east of the steps (centre, radii), joined, with one water level (m) and greatest depth (m).
+## About 580 m³ of water, so the strongest bender can draw a full ball (150 m³) and leave plenty.
+const LAKE_CENTER := Vector2(10.5, -24.0)
+const LAKE_RADII := Vector2(12.0, 4.2)
+const LAKE_EAST_CENTER := Vector2(23.5, -21.8)
+const LAKE_EAST_RADII := Vector2(4.6, 5.6)
+## Its water lies well below the floor (with a wide, gentle bank up to it), so that water landing in
+## it (a big ball let go over it) mostly stays in it instead of flooding the floor; its bed stays
+## above the bedrock.
+const LAKE_LEVEL := -0.7
+const LAKE_DEPTH := 4.4
+const LAKE_BANK := 2.0
+## Width (m) of the lake's slope from its shore down to its greatest depth (the pond's is at most
+## 3.8 m): a wide shelf to wade, then deep water to swim.
+const LAKE_SLOPE := 5.0
 
 ## Seed of the cliff layout. Change it for a different look.
 @export var layout_seed := 7:
@@ -454,8 +471,8 @@ func _cliff_blocks() -> Array[Dictionary]:
 
 #region Water
 
-## The water lying on the terrain, filling the pond (and the end of the channel), the cistern and
-## the pool, and what draws it.
+## The water lying on the terrain, filling the pond (and the end of the channel), the cistern, the
+## pool and the lake, and what draws it.
 func _build_water() -> void:
 	water = WaterField.new()
 	water.name = "Water"
@@ -464,6 +481,7 @@ func _build_water() -> void:
 	water.fill(Vector3(POND_CENTER.x, 0.0, POND_CENTER.y), POND_LEVEL)
 	water.fill(Vector3(CISTERN_CENTER.x, 0.0, CISTERN_CENTER.y), CISTERN_LEVEL)
 	water.fill(Vector3(POOL_CENTER.x, 0.0, POOL_CENTER.y), POOL_LEVEL)
+	water.fill(Vector3(LAKE_CENTER.x, 0.0, LAKE_CENTER.y), LAKE_LEVEL)
 	water.mark_initial()
 	var surface := WaterSurface.new()
 	surface.name = "WaterSurface"
@@ -471,7 +489,7 @@ func _build_water() -> void:
 	surface.setup(water)
 
 
-## Hollows in the floor for water: the pond, the channel down to it and the rock pool.
+## Hollows in the floor for water: the pond, the channel down to it, the rock pool and the lake.
 func _add_basins(grid: VoxelGrid) -> void:
 	_water_noise = FastNoiseLite.new()
 	_water_noise.seed = layout_seed + 3
@@ -483,6 +501,9 @@ func _add_basins(grid: VoxelGrid) -> void:
 	_lower_ground(grid, Rect2(low, high - low), _channel_height)
 	var pool_reach := POOL_RADIUS + 1.5
 	_lower_ground(grid, Rect2(POOL_CENTER - Vector2.ONE * pool_reach, Vector2.ONE * pool_reach * 2.0), _pool_height)
+	var lake_low := (LAKE_CENTER - LAKE_RADII).min(LAKE_EAST_CENTER - LAKE_EAST_RADII) - Vector2.ONE * 2.0
+	var lake_high := (LAKE_CENTER + LAKE_RADII).max(LAKE_EAST_CENTER + LAKE_EAST_RADII) + Vector2.ONE * 2.0
+	_lower_ground(grid, Rect2(lake_low, lake_high - lake_low), _lake_height)
 
 
 ## Lowers the floor inside `area` (x, z) to the height `height` gives (a function of x and z, m);
@@ -520,11 +541,18 @@ func _pool_height(x: float, z: float) -> float:
 	return _basin_height(Vector2(x, z), POOL_CENTER, Vector2(POOL_RADIUS, POOL_RADIUS * 0.85), 0.6, POOL_LEVEL, POOL_DEPTH, 0.9, 0.1)
 
 
+## The lake's two basins joined: the lower ground of the two.
+func _lake_height(x: float, z: float) -> float:
+	var p := Vector2(x, z)
+	return minf(_basin_height(p, LAKE_CENTER, LAKE_RADII, 0.0, LAKE_LEVEL, LAKE_DEPTH, LAKE_BANK, 0.07, LAKE_SLOPE),
+		_basin_height(p, LAKE_EAST_CENTER, LAKE_EAST_RADII, 0.0, LAKE_LEVEL, LAKE_DEPTH, LAKE_BANK, 0.07, LAKE_SLOPE))
+
+
 ## Height of the ground at `p` in an oval basin whose shoreline (where the ground meets `level`) has
 ## the given radii, wavering by `waver` (share of the radius). Under the water the bed slopes gently
-## from the shore and flattens out `deepest` m below the level; out of it, a bank `bank` m wide
-## rises to the floor.
-func _basin_height(p: Vector2, center: Vector2, radii: Vector2, yaw: float, level: float, deepest: float, bank: float, waver: float) -> float:
+## from the shore and flattens out `deepest` m below the level, at most `slope` m from the shore; out
+## of it, a bank `bank` m wide rises to the floor.
+func _basin_height(p: Vector2, center: Vector2, radii: Vector2, yaw: float, level: float, deepest: float, bank: float, waver: float, slope := 3.8) -> float:
 	var local := (p - center).rotated(-yaw)
 	var rho := (local / radii).length()
 	var distance := local.length()
@@ -538,7 +566,7 @@ func _basin_height(p: Vector2, center: Vector2, radii: Vector2, yaw: float, leve
 			return FLOOR_LEVEL
 		return level + (FLOOR_LEVEL - level) * (1.5 * u - 0.5 * u * u * u)
 	# The bed falls at a gentle 0.3 from the shore, steepest half-way, and is flat at the bottom.
-	var flat := clampf(reach * 0.7, 1.0, 3.8)
+	var flat := clampf(reach * 0.7, 1.0, slope)
 	var a := minf(0.3, 1.4 * deepest / flat)
 	var c := (a * flat - 2.0 * deepest) / (flat * flat * flat)
 	var b := (-a - 3.0 * c * flat * flat) / (2.0 * flat)

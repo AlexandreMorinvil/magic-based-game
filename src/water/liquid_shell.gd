@@ -1327,6 +1327,26 @@ func take_in(at: Vector3, water_volume: float, velocity: Vector3, spray := true)
 	return closing
 
 
+## Takes `water_volume` m³ more into it, coming in at `at` with `velocity` (m/s), without spray (water
+## drawn up into it out of a pond: see WaterBendingAbility). It swells from `at` keeping its shape (its
+## points moved out from there to hold the new volume exactly: the volume constraint alone, fed this
+## fast, bulges it unevenly). Held, its mesh is made finer once it is big enough for it (level_for()).
+func grow(at: Vector3, water_volume: float, velocity: Vector3) -> void:
+	var before := _volume
+	take_in(at, water_volume, velocity, false)
+	if before > 0.0 and _volume > before:
+		var k := pow(_volume / before, 1.0 / 3.0)
+		for i in _pos.size():
+			_pos[i] = at + (_pos[i] - at) * k
+			_prev[i] = at + (_prev[i] - at) * k
+		_center = at + (_center - at) * k
+		_low = at + (_low - at) * k
+		_high = at + (_high - at) * k
+		_dirty = true
+	if holder != null:
+		_set_level(level_for(_volume, true))
+
+
 ## It meets `other` (another shell: see Liquids). Faster than CLASH_SPEED, their water knocks
 ## together: along the way their surfaces face where they touch (contact()) both come to their common
 ## velocity (all the momentum kept, as two masses of water that don't bounce), and the harder they met

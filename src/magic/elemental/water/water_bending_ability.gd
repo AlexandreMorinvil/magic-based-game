@@ -22,8 +22,11 @@ extends Ability
 ## strength comes from the caster's mastery, falls with the load (the share of what they can hold),
 ## and falls when their energy runs low. Moved much faster than the control can follow, it slips:
 ## the control weakens and the water lags behind (it never sheds: held water loses nothing).
-## Energy: drawing, taking hold and charging a throw cost a little, whatever the water (prices per m³
-## and for holding come with the energy table: handover 11 step 3).
+## Drawing takes time (get_draw_time(): about 1 s for a small throw, 3 s for 150 m³): the water
+## comes up out of the surface and grows over it while the surface drops, then rises to the caster.
+## Letting go, throwing or sending it early keeps what has come up; a hit, a dry source or walking off
+## ends the draw, and the caster holds what has come up.
+## Energy: drawing, taking hold and charging a throw cost a little, whatever the water.
 
 enum State { IDLE, HOLDING }
 
@@ -51,6 +54,20 @@ const MIN_VOLUME := 0.1
 const VOLUME_STEP := 1.25
 const DRAW_RADIUS_VOLUME := 0.25
 const MAX_DRAW_RADIUS := 7.5
+## Drawing takes time: the water flows up out of the surface over DRAW_TIME_SMALL (s) for the least
+## amount, longer with the square root of the amount, up to DRAW_TIME_FULL (s) for DRAW_TIME_VOLUME
+## (m³). It comes up slowly at first and fastest half-way (a smoothstep of the time).
+const DRAW_TIME_SMALL := 0.8
+const DRAW_TIME_FULL := 3.0
+const DRAW_TIME_VOLUME := 150.0
+## While it is drawn, the water hangs over where it comes from, its bottom DRAW_DIP (m) in the
+## surface, growing as it comes up.
+const DRAW_DIP := 0.15
+## The draw stops (and the caster holds what has come up) when the source has given less than half
+## of what was asked for DRAW_STALL_TIME (s) (it ran dry), or when the caster is more than
+## DRAW_LEASH (m) beyond their draw_range from it.
+const DRAW_STALL_TIME := 0.3
+const DRAW_LEASH := 3.0
 ## Below AIMED_HOLD_VOLUME (m³) a ball is held along the aim, as a ball in the hand (data's
 ## control_* values, hold_distance); from it, it stands in front of the caster, its near side
 ## SHELL_GAP (m) away, held by the SHELL_* values: the most acceleration it gives the water (m/s²,
@@ -114,6 +131,25 @@ var _ray := PhysicsRayQueryParameters3D.new()
 var _shell_distance := 0.0
 ## How far (m) the wall held is lifted off the ground (see _stand_point()).
 var _wall_lift := 0.0
+## The water still coming up out of the surface (see _tick_draw()): is it, where from (a point on
+## the surface, the water held in a rock it comes from if any, else the field's cells round the point
+## it is taken from), how much
+## was wanted, how much the first take was, how much has come up, for how long (s) and over how long
+## it comes up (s), how long (s) the source has been giving too little, and the caster's health when
+## it started (a hit stops it).
+var _drawing := false
+var _draw_from := Vector3.ZERO
+var _draw_pocket: WaterPocket = null
+var _draw_plan: WaterField.DrawPlan = null
+var _draw_wanted := 0.0
+var _draw_first := 0.0
+var _draw_got := 0.0
+var _draw_time := 0.0
+var _draw_duration := 1.0
+var _draw_stall := 0.0
+var _draw_health := 0.0
+## Time (ms) the last tick of a draw took to take its water from the source (for measuring).
+var last_draw_ms := 0.0
 
 
 func _init(ability_definition: AbilityDefinition, owner_magic: MagicSystem) -> void:
@@ -206,6 +242,8 @@ func get_hint() -> String:
 	if state == State.HOLDING:
 		if _charging:
 			return "Release {primary} to throw"
+		if is_drawing():
+			return "Drawing %s of %s · {secondary} let go" % [_short_volume(_draw_got), _short_volume(_draw_wanted)]
 		if get_technique() == WAVE:
 			return "{primary} send it down as a wave · {secondary} let go · {adjust} push / pull"
 		return "{primary} throw (hold to charge) · {secondary} let go · {adjust} push / pull"
@@ -267,31 +305,98 @@ func _start() -> void:
 	world.emit_effect(&"ability_failed", caster.get_center(), {"reason": _target.get("reason", "")})
 
 
-## Takes `draw_volume` m³ out of the surface round `point` and makes it rise out of it as one surface,
-## in the form of the technique picked. False if there was too little to take or not enough energy.
+## Starts drawing `draw_volume` m³ out of the surface round `point`, in the form of the technique
+## picked: the first of it comes up at once, the rest flows up into it over a time that grows with the
+## amount (see _tick_draw()), and then it rises to the caster. False if there was too little to take
+## or not enough energy.
 func _draw(point: Vector3) -> bool:
 	if world.water == null or not magic.can_pay(data.draw_cost):
 		return false
 	var wanted := minf(draw_volume, get_capacity())
 	var radius := _draw_radius(wanted)
-	var taken := _take_water(point, radius, wanted)
+	var taken := _take_water(point, radius, minf(wanted, MIN_VOLUME))
 	if taken < MIN_VOLUME * 0.5:
 		if taken > 0.0:
 			_give_back(point, taken, radius) # Too little to hold: it stays where it was.
 		return false
 	magic.pay(data.draw_cost)
-	# It comes up out of the surface: its lowest water just above it.
-	var start := point + Vector3.UP * (LiquidBody.radius_of(taken) + 0.1)
+	var form := LiquidShell.Form.WALL if get_technique() == WALL else LiquidShell.Form.BALL
+	var start := _draw_hang_point(point, form, taken)
 	var drawn := LiquidShell.create(taken, start)
-	drawn.form = LiquidShell.Form.WALL if get_technique() == WALL else LiquidShell.Form.BALL
+	drawn.form = form
 	world.liquids.add_big(drawn)
 	_hold(drawn, true)
+	_drawing = true
+	_draw_from = point
+	_draw_pocket = _target_pocket()
+	_draw_plan = world.water.plan_draw(point, radius) if _draw_pocket == null else null
+	_draw_wanted = wanted
+	_draw_first = taken
+	_draw_got = taken
+	_draw_time = 0.0
+	_draw_duration = get_draw_time(wanted)
+	_draw_stall = 0.0
+	_draw_health = caster.health
 	_rise_from = start
 	_last_center = start
 	_await_release = true
-	world.emit_effect(&"water_drop", point, {"volume": taken, "speed": 2.0})
-	world.emit_effect(&"water_drawn", point, {"volume": taken, "source": caster.get_instance_id()})
+	world.emit_effect(&"water_drop", point, {"volume": wanted, "speed": 2.0})
+	world.emit_effect(&"water_drawn", point, {"volume": wanted, "source": caster.get_instance_id()})
 	return true
+
+
+## How long (s) drawing `water_volume` m³ takes.
+func get_draw_time(water_volume: float) -> float:
+	return lerpf(DRAW_TIME_SMALL, DRAW_TIME_FULL, sqrt(clampf((water_volume - MIN_VOLUME) / (DRAW_TIME_VOLUME - MIN_VOLUME), 0.0, 1.0)))
+
+
+## Is water still coming up out of the surface into the water held?
+func is_drawing() -> bool:
+	return _drawing and state == State.HOLDING
+
+
+## Where the middle of `water_volume` m³ in `form` hangs while it is drawn out of the surface at
+## `point`: its bottom DRAW_DIP in the surface.
+func _draw_hang_point(point: Vector3, form: LiquidShell.Form, water_volume: float) -> Vector3:
+	return point + Vector3.UP * (LiquidShell.form_half_size(form, water_volume).y - DRAW_DIP)
+
+
+## One tick of the draw: the water held grows to where the draw's curve says it should be by now,
+## taken from the source (the field round the point, or the rock's water). It ends when all of it is
+## up, or early (keeping what has come up) when the source runs dry, the caster is hit or goes too far
+## from it, or the rock it comes from is gone. Then the water rises to the caster.
+func _tick_draw(delta: float) -> void:
+	_draw_time += delta
+	var from_rock := _draw_pocket != null
+	var stop := caster.health < _draw_health or (from_rock and (not is_instance_valid(_draw_pocket)))
+	if Vector2(caster.global_position.x - _draw_from.x, caster.global_position.z - _draw_from.z).length() > data.draw_range + DRAW_LEASH:
+		stop = true
+	if not stop:
+		var u := clampf(_draw_time / _draw_duration, 0.0, 1.0)
+		var due := _draw_first + (_draw_wanted - _draw_first) * smoothstep(0.0, 1.0, u)
+		var ask := minf(due - _draw_got, get_capacity() - shell.get_volume())
+		if ask > 1e-6:
+			var started := Time.get_ticks_usec()
+			var got := _draw_pocket.take(_draw_from, ask) if from_rock else world.water.take_planned(_draw_plan, ask)
+			last_draw_ms = (Time.get_ticks_usec() - started) / 1000.0
+			if got > 0.0:
+				var bottom := shell.get_center() + Vector3.DOWN * LiquidShell.form_half_size(shell.form, shell.get_volume()).y
+				shell.grow(bottom, got, shell.get_velocity())
+				_draw_got += got
+			_draw_stall = _draw_stall + delta if got < ask * 0.5 else 0.0
+		stop = _draw_stall >= DRAW_STALL_TIME or (u >= 1.0 and _draw_got >= _draw_wanted - 1e-5)
+	if stop:
+		_end_draw()
+
+
+## The draw is over: the water held rises to the caster from where it hangs.
+func _end_draw() -> void:
+	_drawing = false
+	_draw_pocket = null
+	_draw_plan = null
+	_rise_from = shell.get_center()
+	_rise_time = 0.0
+	_rise_duration = data.rise_time * lerpf(1.0, 2.0, smoothstep(1.0, SLOW_THROW_VOLUME, shell.get_volume()))
 
 
 ## The radius (m) of the surface `water_volume` m³ is drawn from (wider for more).
@@ -391,6 +496,8 @@ func _tick_holding(intent: CharacterIntent, trigger: IntentButton, secondary: In
 		world.emit_effect(&"water_released", shell.get_center(), {"volume": shell.get_volume()})
 		_clear_state()
 		return
+	if _drawing:
+		_tick_draw(delta)
 	# Picking Ball or Wall reshapes the water held; Wave keeps its form.
 	var technique := get_technique()
 	if technique == BALL:
@@ -418,8 +525,17 @@ func _tick_holding(intent: CharacterIntent, trigger: IntentButton, secondary: In
 			return
 	var flat := _flat_aim(intent)
 	var center := _aimed_point(intent, water_volume) if aimed else _stand_point(intent, flat)
-	if _rise_time < _rise_duration:
-		# Rising out of the surface: up first, then over to the caster.
+	if _drawing:
+		# Still coming up: it hangs over where it comes from, growing, its bottom in the surface as the
+		# surface drops.
+		var from := _draw_from
+		if _draw_pocket == null:
+			var level := world.water.level_around(_draw_from, 0.5)
+			if level > -INF:
+				from.y = minf(level, _draw_from.y)
+		center = _draw_hang_point(from, shell.form, water_volume)
+	elif _rise_time < _rise_duration:
+		# Risen out of the surface: up first, then over to the caster.
 		_rise_time += delta
 		var s := smoothstep(0.0, 1.0, clampf(_rise_time / _rise_duration, 0.0, 1.0))
 		var lift := _rise_from + Vector3.UP * (data.rise_height + (0.0 if aimed else 1.0))
@@ -575,6 +691,9 @@ func _charge_amount() -> float:
 func _clear_state() -> void:
 	state = State.IDLE
 	shell = null
+	_drawing = false
+	_draw_pocket = null
+	_draw_plan = null
 	_charging = false
 	_charge_time = 0.0
 	_rise_time = INF

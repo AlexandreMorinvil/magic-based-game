@@ -261,6 +261,8 @@ var _bedrock_layer := 0
 var _initial_depth := PackedFloat64Array()
 var _total := 0.0
 var _tick := 0
+## Counts the enclosed cells given out and given back (a DrawPlan made before a change is remade).
+var _layout := 0
 ## Tiles that changed since they were last drawn.
 var _undrawn: Dictionary[int, bool] = {}
 var _last_motion: Dictionary[int, float] = {}
@@ -791,6 +793,80 @@ func take(at: Vector3, radius: float, volume: float) -> float:
 		depth[c] -= share / _area
 		taken += share
 		_wake_cell(c)
+	_total -= taken
+	return taken
+
+
+## The cells water is taken from round a point, found once (see plan_draw()), so that taking from
+## them again and again (water drawn up over a few seconds) costs a loop over them, not a search.
+class DrawPlan:
+	extends RefCounted
+	var at := Vector3.ZERO
+	var radius := 0.0
+	## The cells, how much each gives (as in take(): the less the further out) and their tiles.
+	var cells := PackedInt32Array()
+	var falloff := PackedFloat32Array()
+	var tiles := PackedInt32Array()
+	## WaterField._layout when it was made.
+	var layout := -1
+
+
+## The cells take(`at`, `radius`, ...) would take from (wet or not yet), for take_planned().
+func plan_draw(at: Vector3, radius: float) -> DrawPlan:
+	var plan := DrawPlan.new()
+	plan.at = at
+	plan.radius = radius
+	plan.layout = _layout
+	if terrain == null:
+		return plan
+	var tile_set: Dictionary[int, bool] = {}
+	for column in _columns_within(at, radius):
+		var c := _cell_for(column, at.y - 0.05)
+		if ground[c] > at.y + 0.4:
+			continue
+		var x := column % size.x
+		var z := column / size.x
+		var offset := Vector2(origin.x + x * cell_size - at.x, origin.y + z * cell_size - at.z)
+		plan.cells.append(c)
+		plan.falloff.append(1.0 - minf(offset.length_squared() / (radius * radius), 0.95))
+		tile_set[(z - 1) / TILE * tiles.x + (x - 1) / TILE] = true
+	plan.tiles = PackedInt32Array(tile_set.keys())
+	return plan
+
+
+## Takes up to `volume` m³ from the cells of `plan` as take() would (more where it is deeper and
+## nearer the middle); remade first if the enclosed cells changed since. Returns the volume taken.
+func take_planned(plan: DrawPlan, volume: float) -> float:
+	if terrain == null or volume <= 0.0:
+		return 0.0
+	if plan.layout != _layout:
+		var fresh := plan_draw(plan.at, plan.radius)
+		plan.cells = fresh.cells
+		plan.falloff = fresh.falloff
+		plan.tiles = fresh.tiles
+		plan.layout = fresh.layout
+	var cells := plan.cells
+	var falloff := plan.falloff
+	var n := cells.size()
+	var total_weight := 0.0
+	for k in n:
+		var d := depth[cells[k]]
+		if d > WET:
+			total_weight += d * falloff[k]
+	if total_weight <= 0.0:
+		return 0.0
+	var taken := 0.0
+	var per_weight := volume / total_weight
+	for k in n:
+		var c := cells[k]
+		var d := depth[c]
+		if d <= WET:
+			continue
+		var share := minf(per_weight * d * falloff[k], d * _area)
+		depth[c] = d - share / _area
+		taken += share
+	for t in plan.tiles:
+		_wake(t)
 	_total -= taken
 	return taken
 
@@ -1793,6 +1869,7 @@ func _alloc_cell(column: int) -> int:
 			_free_cells.append(c)
 	var c := _free_cells[_free_cells.size() - 1]
 	_free_cells.resize(_free_cells.size() - 1)
+	_layout += 1
 	_cell_column[c] = column
 	_cell_deck[c] = 0
 	depth[c] = 0.0
@@ -1803,6 +1880,7 @@ func _alloc_cell(column: int) -> int:
 
 ## Gives back an enclosed cell (its water must have been moved out first; its links removed).
 func _free_cell(c: int) -> void:
+	_layout += 1
 	depth[c] = 0.0
 	obstacle[c] = 0.0
 	ground[c] = WALL

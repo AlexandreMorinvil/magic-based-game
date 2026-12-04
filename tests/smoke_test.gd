@@ -97,7 +97,7 @@ func _run() -> void:
 		_test_crushing, _test_crushing_rocks,
 		_test_rock_breaking, _test_craters, _test_snapping, _test_limits_and_reset,
 		_test_water_at_rest, _test_water_digging, _test_water_cistern, _test_water_flood_sleeps, _test_water_falls, _test_water_tunnel, _test_water_puddles, _test_water_surface, _test_water_push, _test_water_bodies,
-		_test_wading_and_swimming, _test_water_taken, _test_liquid_body, _test_water_on_walls, _test_water_bending, _test_water_meets_water, _test_wall_of_water, _test_dummy_bending, _test_water_carried, _test_tank_water, _test_hollow_rocks, _test_dented_rock_closed, _test_dent_never_goes_through, _test_pitted_platform, _test_water_bed_extraction, _test_water_reset,
+		_test_wading_and_swimming, _test_water_taken, _test_liquid_body, _test_water_on_walls, _test_water_bending, _test_drawing_takes_time, _test_water_meets_water, _test_wall_of_water, _test_dummy_bending, _test_water_carried, _test_tank_water, _test_hollow_rocks, _test_dented_rock_closed, _test_dent_never_goes_through, _test_pitted_platform, _test_water_bed_extraction, _test_water_reset,
 		_test_hud_and_pause,
 	]
 	for test in tests:
@@ -1193,9 +1193,10 @@ func _test_walls_and_cliffs() -> void:
 	_check("a chunk comes out of the column, leaving a hole in it", chunk != null and chunk.holder == player and chunk.piece.main_material == TerrainMaterials.CUT_STONE and not terrain.is_solid(target - normal * 0.25), "chunk %s" % [chunk])
 	await _shot("16_column_chunk.png")
 	await _tap(&"ability_secondary")
-	# The north cliffs start about 30 m from the centre, behind the invisible boundary.
-	await _teleport(Vector3(2.0, 0.0, -25.0), 0.0)
-	await _aim_at(Vector3(2.0, 1.6, -31.0))
+	# The north cliffs start about 30 m from the centre, behind the invisible boundary (west of the
+	# lake, which lies along them).
+	await _teleport(Vector3(-4.5, 0.0, -26.0), 0.0)
+	await _aim_at(Vector3(-4.5, 1.6, -31.0))
 	preview = magic.get_target_preview()
 	var cliff_point: Vector3 = preview.get("position", Vector3.ZERO)
 	_check("a cliff face can be targeted through the boundary", preview.get("kind") == &"extract" and preview.get("valid", false) and cliff_point.z < -29.9 and cliff_point.y > 0.8, "target %s, reason '%s'" % [cliff_point, preview.get("reason", "")])
@@ -2899,10 +2900,12 @@ func _test_water_bending() -> void:
 	await _shot("35_water_aim.png")
 	var energy_before := magic.energy
 	await _click()
+	var energy_after := magic.energy # (Paid once, at the start: it comes back while the water comes up.)
+	await _until_drawn(bending, watch)
 	var shell := bending.shell
 	var drawn := shell.get_volume() if shell != null else 0.0
 	watch.call()
-	_check("a click draws a small throw out of the pond into a ball the bender holds, the water carried over", shell != null and shell.holder == player and absf(drawn - 0.3) < 0.005 and magic.energy < energy_before and worst[0] < 1e-5 and shell.get_point_count() == 42, "%.3f m³ drawn (0.30 wanted), %d points, energy %.1f -> %.1f" % [drawn, shell.get_point_count() if shell != null else 0, energy_before, magic.energy])
+	_check("a click draws a small throw out of the pond into a ball the bender holds, the water carried over", shell != null and shell.holder == player and absf(drawn - 0.3) < 0.005 and energy_after < energy_before and worst[0] < 1e-5 and shell.get_point_count() == 42, "%.3f m³ drawn (0.30 wanted), %d points, energy %.1f -> %.1f" % [drawn, shell.get_point_count() if shell != null else 0, energy_before, energy_after])
 	if shell == null:
 		return
 	var packed := shell.get_bounds().size.length()
@@ -2957,6 +2960,7 @@ func _test_water_bending() -> void:
 	bending.draw_volume = 8.0
 	await _aim_at(source)
 	await _click()
+	await _until_drawn(bending, watch)
 	var big := bending.shell
 	var big_drawn := big.get_volume() if big != null else 0.0
 	await _frames(90)
@@ -3038,6 +3042,103 @@ func _test_water_bending() -> void:
 	_check("not a drop lost or made through it all", world.liquids.body_count() == 0 and world.liquids.get_big().is_empty() and absf(world.total_water_volume() - before) < 1e-5, "%.6f -> %.6f m³" % [before, world.total_water_volume()])
 	rig.pitch = 0.0
 	await _teleport(home, 0.0)
+
+
+## Drawing takes time (out of the lake, north): a big draw comes up over a few seconds, growing over
+## the surface while the lake drops there, and then rises to the bender; letting go part way keeps
+## what has come up (it falls back in) and leaves the rest in the lake; a hit part way ends the draw,
+## the bender holding what has come up. The water is exact every frame, and the reset puts the lake
+## back.
+func _test_drawing_takes_time() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	var world: World = main.world
+	var water: WaterField = world.water
+	var before := world.total_water_volume()
+	var worst := 0.0
+	await _tap(&"switch_element")
+	await _frames(2)
+	var bending := magic.abilities[0] as WaterBendingAbility
+	if bending == null:
+		return
+	await _pick_technique(WaterBendingAbility.BALL)
+	magic.mastery = 4
+	magic.energy = magic.max_energy
+	bending.draw_volume = 40.0
+	var source := Vector3(10.5, Arena.LAKE_LEVEL, -24.0)
+	await _teleport(Vector3(10.5, 0.0, -17.5), 0.0)
+	await _aim_at(source)
+	var preview := magic.get_target_preview()
+	_check("aiming at the lake, water bending targets it", preview.get("kind") == &"water" and preview.get("valid", false), "%s '%s'" % [preview.get("kind"), preview.get("reason", "")])
+	var level_before := water.level_around(source, 1.0)
+	await _click()
+	var shell := bending.shell
+	var frames := 0
+	var part_way := 0.0
+	var level_part_way := 0.0
+	var growing := true
+	var last := 0.0
+	while bending.is_drawing() and frames < 600:
+		await physics_frame
+		frames += 1
+		worst = maxf(worst, absf(world.total_water_volume() - before))
+		var now := _held_volume(bending, shell)
+		growing = growing and now >= last - 1e-9
+		last = now
+		if frames == 60:
+			part_way = now
+			level_part_way = water.level_around(source, 1.0)
+	var took := frames / float(Engine.physics_ticks_per_second)
+	var drawn := _held_volume(bending, shell)
+	_check("a big draw comes up over a few seconds, growing, as the lake drops under it", shell != null and absf(drawn - 40.0) < 1e-3 and growing and part_way > 1.0 and part_way < 30.0 and level_part_way < level_before - 0.1 and absf(took - bending.get_draw_time(40.0)) < 0.3 and worst < 1e-5, "%.3f m³ in %.2f s (%.2f s planned), %.1f m³ after 1 s, the lake there %.2f -> %.2f m, %.7f m³ off at worst" % [drawn, took, bending.get_draw_time(40.0), part_way, level_before, level_part_way, worst])
+	await _frames(90)
+	_check("then it rises to the bender", is_instance_valid(shell) and bending.is_holding() and shell.get_center().distance_to(player.get_center()) < 12.0, "%.1f m from the bender" % (shell.get_center().distance_to(player.get_center()) if is_instance_valid(shell) else INF))
+	await _tap(&"ability_secondary")
+	await _wait_for_water_to_settle(world, 6.0)
+	# Let go part way.
+	magic.energy = magic.max_energy
+	await _aim_at(source)
+	await _click()
+	shell = bending.shell
+	await _frames(40)
+	var up := _held_volume(bending, shell)
+	await _tap(&"ability_secondary")
+	var kept := shell.get_volume() if is_instance_valid(shell) else 0.0
+	await _frames(5)
+	_check("let go part way, it keeps what has come up and leaves the rest", up > 0.5 and up < 30.0 and bending.state == WaterBendingAbility.State.IDLE and absf(kept - up) < 0.5 and absf(world.total_water_volume() - before) < 1e-5, "%.2f m³ up when let go, %.2f m³ falling" % [up, kept])
+	await _wait_for_water_to_settle(world, 6.0)
+	# A hit part way.
+	magic.energy = magic.max_energy
+	await _aim_at(source)
+	await _click()
+	shell = bending.shell
+	await _frames(40)
+	player.receive_hit(Hit.create(5.0, Vector3.ZERO, player.get_center()))
+	await _frames(2)
+	var at_hit := _held_volume(bending, shell)
+	await _frames(30)
+	_check("hit part way, the draw ends and the bender holds what has come up", is_instance_valid(shell) and not bending.is_drawing() and bending.shell == shell and at_hit > 0.5 and at_hit < 30.0 and absf(_held_volume(bending, shell) - at_hit) < 1e-6, "%.2f m³ held after the hit, %.2f m³ now" % [at_hit, _held_volume(bending, shell)])
+	await _tap(&"ability_secondary")
+	await _frames(60)
+	_check("not a drop lost or made through it all", absf(world.total_water_volume() - before) < 1e-5, "%.6f -> %.6f m³" % [before, world.total_water_volume()])
+	world.reset_arena()
+	await _frames(5)
+	_check("the reset puts the lake back", absf(water.measure_volume() - water_volume_at_start) < 1e-4 and absf(water.level_around(source, 1.0) - Arena.LAKE_LEVEL) < 0.02, "%.4f m³ (%.4f at the start), the lake at %.3f m" % [water.measure_volume(), water_volume_at_start, water.level_around(source, 1.0)])
+	magic.mastery = 2
+	player.health = player.max_health
+	await _tap(&"switch_element")
+	await _teleport(home, 0.0)
+
+
+## Waits (physics frames) until the water `bending` draws has all come up (at most about 7 s), calling
+## `each` every frame if given.
+func _until_drawn(bending: WaterBendingAbility, each := Callable()) -> void:
+	var frames := 0
+	while bending.is_drawing() and frames < 400:
+		await physics_frame
+		frames += 1
+		if each.is_valid():
+			each.call()
 
 
 ## Water (m³) in `shell` while `bending` still holds it, 0 once it doesn't (let go, landed, gone).
@@ -3604,11 +3705,13 @@ func _test_tank_water() -> void:
 	if bending != null:
 		magic.energy = magic.max_energy
 		var held := pocket.held_volume()
+		bending.draw_volume = 0.5
 		await _aim_at(Vector3(middle.x - 0.3, pocket.surface_height(), middle.z))
 		var preview := magic.get_target_preview()
 		await _click()
+		await _until_drawn(bending)
 		var drawn := bending.shell.get_volume() if bending.shell != null else 0.0
-		_check("aiming at the water in a rock, water bending draws it out of it", preview.get("kind") == &"water" and preview.get("valid", false) and drawn > 0.1 and absf(held - pocket.held_volume() - drawn) < 1e-4 and absf(world.total_water_volume() - total) < 1e-4, "preview %s '%s', %.3f m³ drawn, the rock %.3f -> %.3f m³" % [preview.get("kind"), preview.get("reason", ""), drawn, held, pocket.held_volume()])
+		_check("aiming at the water in a rock, water bending draws it out of it", preview.get("kind") == &"water" and preview.get("valid", false) and drawn > 0.1 and absf(held - pocket.held_volume() - drawn) < 1e-4 and absf(world.total_water_volume() - total) < 1e-4, "preview %s '%s', %.3f m³ drawn, the rock %.3f -> %.3f m³, the world's water off by %.6f m³" % [preview.get("kind"), preview.get("reason", ""), drawn, held, pocket.held_volume(), world.total_water_volume() - total])
 	await _tap(&"switch_element") # (Back to earth: the water held is let go, into the rock.)
 	await _frames(2)
 	await _teleport(home, 0.0)
