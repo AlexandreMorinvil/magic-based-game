@@ -25,8 +25,10 @@ extends PhysicalObject
 ##
 ## Rocks hold water. Matter lifted out of the terrain with water lying in a hollow of it (the stone
 ## cistern) takes the water along, and water poured into a hollow stays there: a WaterPocket child
-## (`water_pocket`) keeps it in, pours it out over the rim when the rock is tipped, and adds its
-## weight to the rock's.
+## (`water_pocket`) keeps it in and adds its weight to the rock's. Its water is simulated, fixed to
+## the rock (TankWater): it sloshes when the rock is swung, slops over the side, pours out when the
+## rock is tipped, and characters and rocks in it wade, swim, float and make waves. Only rocks that
+## hold water have one, and it costs nothing while its water lies still.
 ##
 ## A rock collides as one convex hull, unless that would close over a hollow worth getting into:
 ## then as the convex parts of its piece (TerrainPiece.parts: the cistern's floor and four walls),

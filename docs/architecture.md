@@ -464,6 +464,38 @@ VoxelTerrain ──changed(box)──▶ WaterField ◀── bodies (World): ro
   at once, as shader uniforms, with landings close in place and time merged into one (a pour). They
   only bend the light; the field makes the real waves. No screen or depth texture is read, so it
   looks the same on the web.
+- **Water held in rocks.** A rock whose hollow holds water (the cistern cut free with its water, a
+  bowl water was poured or thrown into) has a `WaterPocket` child; other rocks have none, and an
+  empty hollow gets one only when water lands in it. Its water is a small height field of its own
+  fixed to the rock (`TankWater`): columns about 0.2 m wide along the rock's up as it was made, a
+  ring of walls round them, each column's floor the lowest of the hollow there and its open share
+  how much of it isn't stone (a column along a wall is partly stone). Columns under an overhang (a
+  roof over the water) are taken as wall: a height field can't hold water under a roof. It steps with
+  the same kernel as the big-water wave (`ShallowWater`: outflow never more than a column holds,
+  upwind transfer), feeling gravity less a share of the rock's acceleration (`WaterPocket.FEEL`:
+  magic swings rocks about far harder than hands would, and at full acceleration a carried tank
+  would spill at every move). The pocket's `volume` is the authority: after every step the columns
+  are scaled back to hold it exactly (`fit_to()`). Water standing over a wall's top pours over it at
+  the weir rate (`spill()`, from the walls' tops found on the matter beside the columns), into a
+  `LiquidBody` stream from the wall's outer edge: a hard swing slops a wave over, a calm carry
+  doesn't. Tipped past 60° (on its side, upside down) the columns can't move as water: it is eased
+  onto the plane that holds its volume through the lowest wall top, and what is over it pours out
+  there; back under 50°, it moves again. Lying still in a still rock, it sleeps and isn't stepped; it
+  wakes when the pull it feels changes, water lands in it, or a body moves in it. Bodies are found
+  each step with one box query over the hollow, asleep or not: each takes room in the columns under
+  it up to the resting surface (measured against the sloshing surface, room and level fed each
+  other and never settled), changing at most 2 m/s so nothing bulldozes a wall of water; characters
+  get `GameCharacter.feel_water()` every step (they wade and swim as in the pond), drag the water
+  near them along and are pushed by its own running; bodies falling in fast splash, throwing drops
+  of its water. `PhysicalObject` floats and is dragged in it (`water_round()`), `World.water_level_near()`
+  lets the camera see it, and water bending aims at it and draws from it (`intersect_ray()`,
+  `take()`). Sunk under the pond its water joins the field; settled back into the ground it is left
+  in the hollow there; broken, the rock splashes it out. Drawn as its real surface
+  (`held_water.gdshader`: the column grid's vertices lifted to their surface from small float
+  textures, sharing ripples, rings and foam with the pond through `water_common.gdshaderinc`).
+  Cost in a window for the cistern (240 columns): asleep, about 0.1 ms per frame for the checks;
+  someone standing still in it, about 0.2 ms; sloshing, about 0.55 to 0.85 ms (peaks 1.5 ms) plus
+  about 0.1 ms to upload its textures, for the 7 to 10 s it takes to fall asleep after a hard swing.
 - **Limits.** Each enclosed space holds one body of water resting on its floor (no air trapped under
   water against a ceiling); a waterfall is a straight sheet from the edge down to the water a column
   away, not an arc, and water pouring out of a hole in a wall isn't drawn as falling (it is in another

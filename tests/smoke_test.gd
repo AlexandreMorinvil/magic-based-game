@@ -97,7 +97,7 @@ func _run() -> void:
 		_test_crushing, _test_crushing_rocks,
 		_test_rock_breaking, _test_craters, _test_snapping, _test_limits_and_reset,
 		_test_water_at_rest, _test_water_digging, _test_water_cistern, _test_water_flood_sleeps, _test_water_falls, _test_water_tunnel, _test_water_puddles, _test_water_surface, _test_water_push, _test_water_bodies,
-		_test_wading_and_swimming, _test_water_taken, _test_liquid_body, _test_water_on_walls, _test_water_bending, _test_water_meets_water, _test_wall_of_water, _test_dummy_bending, _test_water_carried, _test_hollow_rocks, _test_dented_rock_closed, _test_dent_never_goes_through, _test_pitted_platform, _test_water_bed_extraction, _test_water_reset,
+		_test_wading_and_swimming, _test_water_taken, _test_liquid_body, _test_water_on_walls, _test_water_bending, _test_water_meets_water, _test_wall_of_water, _test_dummy_bending, _test_water_carried, _test_tank_water, _test_hollow_rocks, _test_dented_rock_closed, _test_dent_never_goes_through, _test_pitted_platform, _test_water_bed_extraction, _test_water_reset,
 		_test_hud_and_pause,
 	]
 	for test in tests:
@@ -126,6 +126,8 @@ func _test_flow() -> void:
 	_check("playing after resume", not paused and main.is_playing())
 	await _frames(20)
 	_check("player on the floor at spawn", player.is_on_floor(), str(player.global_position))
+	# (The reset checks the water against this, even when the tests that measure it first don't run.)
+	water_volume_at_start = main.world.water.measure_volume()
 	await _shot("02_spawn_view.png")
 
 
@@ -2099,6 +2101,34 @@ func _block_rock(half: Vector3, material: int, at: Vector3, falls := false) -> R
 
 
 ## Waits until Breakage has done all its queued work (at most 60 frames); returns the frames waited.
+## The stone cistern cut free whole with its water (World.lift_water_with()), as earth magic cuts
+## it: a rock where it stood, or null if it couldn't be cut free.
+func _cut_cistern_free() -> Rock:
+	var half := Arena.CISTERN_HALF
+	var wall_top := Vector3(Arena.CISTERN_CENTER.x - half + Arena.CISTERN_WALL * 0.5, Arena.CISTERN_TOP, Arena.CISTERN_CENTER.y)
+	var outcrop := terrain.find_outcrop(wall_top, Vector3.UP)
+	var piece := terrain.sever(outcrop) if outcrop != null else null
+	if piece == null:
+		return null
+	var tank := Rock.new()
+	tank.build_from_piece(piece)
+	tank.position = piece.center
+	main.world.spawn(tank, tank.kind)
+	tank.reset_physics_interpolation()
+	main.world.lift_water_with(tank)
+	return tank
+
+
+## Waits until the water held in `pocket` is asleep, at most `limit` physics frames. Returns how
+## many it waited.
+func _until_still(pocket: WaterPocket, limit: int) -> int:
+	var waited := 0
+	while not pocket.is_still() and waited < limit:
+		await physics_frame
+		waited += 1
+	return waited
+
+
 func _until_broken(breakage: Breakage) -> int:
 	var waited := 0
 	while breakage.is_busy() and waited < 60:
@@ -3440,6 +3470,112 @@ func _test_water_carried() -> void:
 	await _frames(120)
 	var kept := water.volume_in(tank_box)
 	_check("settled back into the ground, its water stays in the hollow it leaves", settled and kept > 0.38 and absf(world.total_water_volume() - total) < 1e-4, "settled %s, %.3f m³ in the cistern, total %.6f -> %.6f m³" % [settled, kept, total, world.total_water_volume()])
+
+
+## The water held in a rock is simulated (WaterPocket, TankWater). In the cistern cut free and lying
+## still, it falls asleep (it costs nothing). Someone standing in it wades, and its level rises
+## round them; a rock dropped in raises it too and makes waves; water bending draws water out of
+## it; a hard swing slops some over the side, and once the rock stops, its water falls asleep
+## again. Broken, the rock splashes its water out, and the reset puts it all back. Not a drop is
+## lost or made through any of it.
+func _test_tank_water() -> void:
+	main.world.reset_arena()
+	await _frames(5)
+	var world: World = main.world
+	var total := world.total_water_volume()
+	var tank := _cut_cistern_free()
+	if tank == null or tank.water_pocket == null:
+		_check("the cistern can be cut free with its water", false)
+		return
+	tank.freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
+	tank.freeze = true
+	var pocket := tank.water_pocket
+	var c := Vector3(Arena.CISTERN_CENTER.x, 0.0, Arena.CISTERN_CENTER.y)
+	# Points inside its walls, about 0.9 m in from them (the first away from where bodies go).
+	var inside := Arena.CISTERN_HALF - Arena.CISTERN_WALL - 0.5
+	var probes: Array[Vector3] = [c + Vector3(-inside, 0.0, -inside), c + Vector3(inside, 0.0, -inside), c + Vector3(-inside, 0.0, inside), c + Vector3(inside, 0.0, inside)]
+	var lost := 0.0
+	var waited := await _until_still(pocket, 600)
+	_check("lying still, the water in a rock falls asleep", pocket.is_still(), "asleep after %d frames" % waited)
+	# Someone standing in it.
+	var level := pocket.surface_at(probes[0])
+	await _teleport(Vector3(c.x + 0.6, Arena.CISTERN_FLOOR + 0.3, c.z + 0.9), 0.0)
+	waited = await _until_still(pocket, 600)
+	var risen := pocket.surface_at(probes[0]) - level
+	_check("someone standing in it wades, and the level rises round them, the water asleep", player.get_submersion() > 0.5 and not player.is_swimming() and risen > 0.01 and pocket.is_still(), "in it %.2f m deep, the level up %.3f m, asleep %s (%d frames)" % [player.get_submersion(), risen, pocket.is_still(), waited])
+	await _teleport(home, 0.0)
+	await _until_still(pocket, 600)
+	lost = maxf(lost, absf(world.total_water_volume() - total))
+	# A rock dropped in.
+	level = pocket.surface_at(probes[0])
+	var stone := Rock.new()
+	stone.build(Vector3(0.8, 1.4, 0.8), 3, 700.0)
+	stone.position = c + Vector3(0.4, 3.5, 0.3)
+	world.spawn(stone, stone.kind)
+	stone.reset_physics_interpolation()
+	var waves := 0.0
+	for i in 120:
+		await physics_frame
+		var low := INF
+		var high := -INF
+		for p in probes:
+			low = minf(low, pocket.surface_at(p))
+			high = maxf(high, pocket.surface_at(p))
+		waves = maxf(waves, high - low)
+	waited = await _until_still(pocket, 900)
+	risen = pocket.surface_at(probes[0]) - level
+	_check("a rock dropped in makes waves, and raises the level", waves > 0.04 and risen > 0.015 and pocket.is_still(), "waves %.3f m high between its corners, the level up %.3f m, asleep %d frames later" % [waves, risen, waited])
+	stone.queue_free()
+	await _until_still(pocket, 600)
+	lost = maxf(lost, absf(world.total_water_volume() - total))
+	# Water bending draws water out of it.
+	var middle := tank.global_transform * pocket._centroid
+	await _teleport(Vector3(middle.x + 1.75, Arena.CISTERN_TOP + 0.05, middle.z), PI * 0.5)
+	await _tap(&"switch_element")
+	await _frames(2)
+	var bending := magic.abilities[0] as WaterBendingAbility
+	if bending != null:
+		magic.energy = magic.max_energy
+		var held := pocket.held_volume()
+		await _aim_at(Vector3(middle.x - 0.3, pocket.surface_height(), middle.z))
+		var preview := magic.get_target_preview()
+		await _click()
+		var drawn := bending.body.get_volume() if bending.body != null else 0.0
+		_check("aiming at the water in a rock, water bending draws it out of it", preview.get("kind") == &"water" and preview.get("valid", false) and drawn > 0.1 and absf(held - pocket.held_volume() - drawn) < 1e-4 and absf(world.total_water_volume() - total) < 1e-4, "preview %s '%s', %.3f m³ drawn, the rock %.3f -> %.3f m³" % [preview.get("kind"), preview.get("reason", ""), drawn, held, pocket.held_volume()])
+	await _tap(&"switch_element") # (Back to earth: the water held is let go, into the rock.)
+	await _frames(2)
+	await _teleport(home, 0.0)
+	await _frames(60)
+	lost = maxf(lost, absf(world.total_water_volume() - total))
+	# Lifted, then swung hard (2 m in 2/3 s) and stopped: a wave slops over the side.
+	var start := tank.global_position
+	for i in 90:
+		tank.global_position = start + Vector3.UP * 3.0 * smoothstep(0.0, 1.0, float(i + 1) / 90.0)
+		await physics_frame
+	await _frames(30)
+	var lifted := tank.global_position
+	var before := pocket.held_volume()
+	for i in 40:
+		tank.global_position = lifted + Vector3.RIGHT * 2.0 * smoothstep(0.0, 1.0, float(i + 1) / 40.0)
+		await physics_frame
+		lost = maxf(lost, absf(world.total_water_volume() - total))
+	for i in 120:
+		await physics_frame
+		lost = maxf(lost, absf(world.total_water_volume() - total))
+	var spilt := before - pocket.held_volume()
+	waited = await _until_still(pocket, 900)
+	_check("swung hard and stopped, a wave slops over the side, then its water falls asleep", spilt > 0.01 and spilt < before * 0.5 and pocket.is_still(), "spilt %.3f of %.3f m³, asleep %d frames later" % [spilt, before, waited])
+	# Broken, the rock splashes what it holds out where it was.
+	var breakage: Breakage = world.breakage
+	var outcome := breakage.strike(tank, Impact.create(2.5 * breakage.strength_of(tank) * tank.mass, tank.global_position + Vector3.UP * 0.5, Vector3.DOWN))
+	await _until_broken(breakage)
+	await _frames(5)
+	lost = maxf(lost, absf(world.total_water_volume() - total))
+	_check("broken, the rock splashes its water out", outcome >= Breakage.Outcome.SPLIT and not is_instance_valid(tank), "outcome %d" % outcome)
+	_check("not a drop lost or made with water in a rock: wading, a rock in it, bending, spilling, breaking", lost < 1e-4, "%.6f m³ off at worst" % lost)
+	main.world.reset_arena()
+	await _frames(5)
+	_check("the reset puts it all back", absf(world.total_water_volume() - total) < 1e-4 and world.water_pockets.is_empty(), "%.6f -> %.6f m³, %d rocks holding water" % [total, world.total_water_volume(), world.water_pockets.size()])
 
 
 ## A rock collides as one convex hull, unless that hull would close over a hollow worth getting

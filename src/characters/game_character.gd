@@ -132,8 +132,8 @@ var _respawn_timer := 0.0
 ## Height of the water surface at the character (m), or -INF out of the water.
 var _water_level := -INF
 var _swimming := false
-## The surface of big water (a wave, a shell: see feel_water()) round the character, how fast it
-## moves (m/s, level), and the physics frame it was felt in.
+## The surface of big water or water held in a rock (see feel_water()) round the character, how
+## fast it moves (m/s, level), and the physics frame it was felt in.
 var _big_water_level := -INF
 var _big_water_velocity := Vector3.ZERO
 var _big_water_frame := -10
@@ -308,9 +308,12 @@ func get_height_share() -> float:
 	return lerpf(1.0, _flat_height / maxf(_stand_height, 0.01), _squash)
 
 
-## Big water (a wave, a shell) stands round the character this physics step, its surface at
-## `level` (m), moving at `velocity` (m/s): the character wades or swims in it as in the water lying
-## on the terrain, and swimming, it drifts with it (see get_current()).
+## Water other than the water lying on the terrain stands round the character this physics step:
+## big water (a wave, a shell), or the water held in a rock (WaterPocket, which calls this every
+## step the character stands in it, even while its water lies asleep). Its surface is at `level`
+## (m), moving at `velocity` (m/s): the character wades or swims in it as in the water lying on the
+## terrain, and swimming, it drifts with it (see get_current()). Felt by several at once, the highest
+## counts.
 func feel_water(level: float, velocity: Vector3) -> void:
 	var frame := Engine.get_physics_frames()
 	if _big_water_frame != frame or level > _big_water_level:

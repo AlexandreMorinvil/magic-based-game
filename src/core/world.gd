@@ -9,7 +9,9 @@ extends Node3D
 ## Water is kept too: water in the air (a body of water, LiquidBody, under `liquids`; drops) lands
 ## back into the water lying on the terrain rather than vanishing, and water lying
 ## in a hollow of matter lifted out of the terrain goes with the rock (lift_water_with(),
-## WaterPocket).
+## WaterPocket). total_water_volume() counts all of it, and stays the same through everything but
+## the reset. What asks where the water is (the camera: water_level_near()) asks both the water
+## lying on the terrain and the water held in rocks (`water_pockets`).
 
 signal reset_performed
 ## Something happened that effects or sound may want to show, e.g. &"impact" or

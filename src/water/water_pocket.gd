@@ -8,16 +8,18 @@ extends MeshInstance3D
 ## upside down, it empties.
 ##
 ## The water is simulated (TankWater): a small height field fixed to the rock, whose columns stand
-## along the rock's own up. It feels gravity, less the rock's acceleration (SLOSH of it): carried
-## steadily it lies level; tipped, it runs to the low side; swung or stopped hard, it sloshes from
-## wall to wall and settles. Lying still in a still rock, it sleeps and costs nothing. In free fall
+## along the rock's own up. It feels gravity, less the rock's acceleration (FEEL of it; the plane it
+## lies as when tipped far, SLOSH of it): carried steadily it lies level; tipped, it runs to the low
+## side; swung or stopped hard, it sloshes from wall to wall and settles. Lying still in a still rock, it sleeps and costs nothing. In free fall
 ## (thrown) it floats along with the rock and nothing spills. It is drawn as its real surface
 ## (held_water.gdshader), with the look of the water lying on the terrain.
 ##
 ## Bodies in its water (_feel_bodies(), each step, asleep or not: a box query over the hollow): each
 ## takes room in the water (TankWater.add_room()), so its level rises round them, and moving they
 ## push up waves. Characters in it wade and swim as in the water lying on the terrain
-## (GameCharacter.feel_water()), and drag the water near them along (their wake). A body falling in
+## (GameCharacter.feel_water()), drag the water near them along (their wake), and wading, are pushed
+## by its own running (WaterPush). Rocks in it float and are dragged by it (water_round(), from
+## PhysicalObject). A body falling in
 ## fast splashes: a splash effect, a ring, and drops of its water thrown up and out (WaterDrops,
 ## carrying their water); coming out fast, a smaller splash.
 ##
@@ -145,6 +147,9 @@ const MAX_THROW := 4.0
 const WAKE := 0.3
 ## Water running slower than this (m/s) past a character doesn't push it.
 const PUSH_SPEED := 0.05
+## A character moving slower than this (m/s, against the rock) in its water lying asleep isn't
+## measured again: its wake would be too weak to wake the water (TankWater.SLEEP_SPEED).
+const STILL_SPEED := 0.01
 
 ## The rock whose hollow this is.
 var rock: Rock
@@ -1061,6 +1066,10 @@ func _feel_character(character: GameCharacter, xform: Transform3D, to_rock: Tran
 	var r := WaterField.CHARACTER_RADIUS
 	var level := _in_water(character, feet + Vector3.UP * height * 0.5, Vector3(r, height * 0.5, r), true, PI * r * r * height, character.mass, character.velocity, to_rock.basis, delta, taken, present)
 	if level == -INF:
+		return
+	if _tank.asleep and (character.velocity - _last_velocity).length_squared() < STILL_SPEED * STILL_SPEED:
+		# Standing still in water lying still: it has no flow to feel, and makes no wake.
+		character.feel_water((xform * Vector3(feet.x, level, feet.z)).y, _last_velocity)
 		return
 	var radius := character.get_body_radius()
 	_tank.sample(feet.x, feet.z, radius + _tank.cell, feet.y, feet.y + height)

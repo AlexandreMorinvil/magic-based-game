@@ -291,8 +291,12 @@ it costs per frame.
    through the hole (even with the top of the wall still over it), foaming, fills the ditch, floods the
    floor around and runs down the channel into the pond, its ripples and foam drifting along with it.
    Or hold the button on the cistern to cut the
-   whole of it free (1.7 t, mastery 2): it takes its water with it, pours it over its rim when tipped,
-   and stays open: a stone dropped in lands on its floor, and you can stand in it.
+   whole of it free (1.7 t, mastery 2): it takes its water with it, and the water is real water in it.
+   Carried calmly it hardly spills; swing it hard or stop it short and a wave slops over the side; tip
+   it and it pours out over its low side; turned over, it empties. It stays open: walk into it and
+   wade (the water rises round you, and you leave a wake), jump in and splash, drop a stone in and
+   watch the level rise and the waves run from wall to wall. Tab to water and you can draw water out
+   of it.
 6. **The rock pool**, north-east, past the tor: a small, shallow one.
 7. **Nothing is lost.** Whatever you do, the total in F3 doesn't change: water that leaves a pond is in
    a hole, the channel or a puddle. R puts every drop back where it was.
@@ -476,7 +480,10 @@ to its post when stopped), a chunk pulled
 out of the pond's bed bursting out with a splash, not a drop lost or made at any point, and the reset
 putting all the water back. And hollow rocks: solid lumps keeping one collision hull, a bowl and the
 cistern colliding as convex parts, the inside corner of an L-shaped rock left open, a stone dropped into the cistern landing on its floor and someone
-standing in it, and the platform cut free with pits dug in it keeping every pit open and the stone
+standing in it. And the water held in the cistern cut free: carried, sloshing and none spilt; tipped,
+pouring out as small splashes; emptied upside down; settled back into the ground; asleep when still;
+someone wading in it and its level rising; a rock dropped in making waves; water bending drawing from it;
+a hard swing slopping some over; the rock broken, its water splashed out, without a drop lost; and the platform cut free with pits dug in it keeping every pit open and the stone
 between them solid (239 checks):
 
 ```bash
@@ -533,7 +540,8 @@ src/
                                it, taking and adding water), water_surface.gd (draws it), liquid_body.gd
                                and liquids.gd (water in the air: parcels held together like a liquid),
                                water_drops.gd (drops in the air), water_pocket.gd (water held in a rock's
-                               hollow)
+                               hollow) and tank_water.gd (its small height field), shallow_water.gd (the
+                               steps it shares with the big-water wave)
   characters/                  game_character.gd (health, hits, knockback, facing), character_intent.gd,
                                intent_button.gd, character_controller.gd, player_input.gd, character_visual.gd,
                                training_dummy_controller.gd (stands still or bends at the player),
@@ -607,7 +615,12 @@ Water:
 - Swimming is basic: no diving, and you swim at the surface wherever the water is deeper than about
   1.35 m.
 - Only a hollow carries water: a rock lifted out of the water brings up what its hollow holds (the
-  cistern, a bowl), and nothing on its outside.
+  cistern, a bowl), and nothing on its outside. Under an overhang of the rock (a cave in it) a hollow
+  holds no water. The water in a rock feels only part of the rock's swings (magic swings rocks far
+  harder than hands): a calm carry doesn't spill, a hard one does. Tipped past 60° it lies flat
+  instead of moving, and settles from there once turned back up. Sloshing in the cistern costs about
+  0.55 to 0.85 ms a frame in the game window until it is still again (7 to 10 s after a hard swing);
+  still, nothing but a check (about 0.1 ms).
 - There is no refraction: the bottom is seen through the water straight, tinted by its depth.
 - The ripples drift with the current, but the water doesn't carry things along yet, and rings only
   bend the light (the real waves come from the water moving).

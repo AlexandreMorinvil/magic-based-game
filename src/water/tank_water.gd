@@ -800,22 +800,27 @@ func _move(dt: float, ax: float, az: float, g_n: float) -> float:
 			var ha := depth[a]
 			var hb := depth[b]
 			var f := faces + i
-			if ha <= DRY and hb <= DRY:
-				u[f] = 0.0
-				continue
-			var ea := _surface[a]
-			var eb := _surface[b]
-			# A dry column with its floor (or the body standing in it) above the water beside it takes
-			# none, and gives none.
-			if (hb <= DRY and eb >= ea) or (ha <= DRY and ea >= eb):
-				u[f] = 0.0
-				continue
-			var v := (u[f] + push_x - gdt * (eb - ea)) * damp
-			# Nothing runs out of a dry column (the pull across would only make a speed there that
-			# moves no water, and the water would never seem still).
-			if (v < 0.0 and hb <= DRY) or (v > 0.0 and ha <= DRY):
-				u[f] = 0.0
-				continue
+			var v: float
+			if ha > DRY and hb > DRY:
+				# (Water on both sides, most faces: none of the checks for dry columns below apply.)
+				v = (u[f] + push_x - gdt * (_surface[b] - _surface[a])) * damp
+			else:
+				if ha <= DRY and hb <= DRY:
+					u[f] = 0.0
+					continue
+				var ea := _surface[a]
+				var eb := _surface[b]
+				# A dry column with its floor (or the body standing in it) above the water beside it
+				# takes none, and gives none.
+				if (hb <= DRY and eb >= ea) or (ha <= DRY and ea >= eb):
+					u[f] = 0.0
+					continue
+				v = (u[f] + push_x - gdt * (eb - ea)) * damp
+				# Nothing runs out of a dry column (the pull across would only make a speed there that
+				# moves no water, and the water would never seem still).
+				if (v < 0.0 and hb <= DRY) or (v > 0.0 and ha <= DRY):
+					u[f] = 0.0
+					continue
 			v /= 1.0 + friction * absf(v) / maxf(ha if v > 0.0 else hb, 0.05)
 			v = clampf(v, -MAX_SPEED, MAX_SPEED)
 			u[f] = v
@@ -828,18 +833,22 @@ func _move(dt: float, ax: float, az: float, g_n: float) -> float:
 			var a := b - length
 			var ha := depth[a]
 			var hb := depth[b]
-			if ha <= DRY and hb <= DRY:
-				w[b] = 0.0
-				continue
-			var ea := _surface[a]
-			var eb := _surface[b]
-			if (hb <= DRY and eb >= ea) or (ha <= DRY and ea >= eb):
-				w[b] = 0.0
-				continue
-			var v := (w[b] + push_z - gdt * (eb - ea)) * damp
-			if (v < 0.0 and hb <= DRY) or (v > 0.0 and ha <= DRY):
-				w[b] = 0.0
-				continue
+			var v: float
+			if ha > DRY and hb > DRY:
+				v = (w[b] + push_z - gdt * (_surface[b] - _surface[a])) * damp
+			else:
+				if ha <= DRY and hb <= DRY:
+					w[b] = 0.0
+					continue
+				var ea := _surface[a]
+				var eb := _surface[b]
+				if (hb <= DRY and eb >= ea) or (ha <= DRY and ea >= eb):
+					w[b] = 0.0
+					continue
+				v = (w[b] + push_z - gdt * (eb - ea)) * damp
+				if (v < 0.0 and hb <= DRY) or (v > 0.0 and ha <= DRY):
+					w[b] = 0.0
+					continue
 			v /= 1.0 + friction * absf(v) / maxf(ha if v > 0.0 else hb, 0.05)
 			v = clampf(v, -MAX_SPEED, MAX_SPEED)
 			w[b] = v
