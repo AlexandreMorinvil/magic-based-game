@@ -3354,6 +3354,23 @@ func _test_water_carried() -> void:
 	var left := water.depth_at(_cistern_point())
 	_check("lifted, the water goes up in it and none is left behind or spilt", absf(tank.get_held_water() - held) < 1e-4 and world.liquids.parcel_count() == 0 and absf(surface - (Arena.CISTERN_LEVEL + 3.0)) < 0.12 and left < 0.02, "holds %.3f m³, surface at %.2f m, %.3f m left on the ground" % [tank.get_held_water(), surface, left])
 	_check("the water it holds adds to its weight", absf(tank.mass - (matter + held * WaterField.DENSITY)) < 1.0, "%.0f kg of stone, %.0f kg in all" % [matter, tank.mass])
+	# Carried 1 m to the side and back, then stopped: the water sloshes from wall to wall, and
+	# none spills.
+	var lifted := tank.global_position
+	for i in 120:
+		tank.global_position = lifted + Vector3.RIGHT * sin(PI * smoothstep(0.0, 1.0, float(i + 1) / 120.0))
+		await physics_frame
+	var highest_wave := 0.0
+	var swings := 0
+	var last_sign := 0.0
+	for i in 150:
+		await physics_frame
+		var height: float = tank.water_pocket._wave.x
+		highest_wave = maxf(highest_wave, absf(height))
+		if absf(height) > 0.01 and signf(height) != last_sign:
+			swings += 1
+			last_sign = signf(height)
+	_check("carried and stopped, the water sloshes from wall to wall, and none spills", highest_wave > 0.03 and swings >= 2 and absf(tank.get_held_water() - held) < 1e-4, "waves up to %.3f m at the walls, %d swings, holds %.3f m³" % [highest_wave, swings, tank.get_held_water()])
 	await _teleport(Vector3(Arena.CISTERN_CENTER.x + 6.0, 0.0, Arena.CISTERN_CENTER.y + 5.0), atan2(-6.0, -5.0) + PI)
 	await _shot("29_cistern_lifted.png")
 	# Tipped a little (less than it takes for the water to reach the rim), then further.

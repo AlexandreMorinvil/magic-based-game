@@ -83,6 +83,21 @@ const MESH_INSET := 0.03
 ## Turns smaller than this (between two frames, as the dot of the two "up" directions) don't
 ## measure the hollow again.
 const STILL_TURN := 0.9999995
+## The waves drawn sloshing in the hollow (only drawn: how much spills is still worked out from the
+## surface's tilt). Along each of the hollow's two axes across, its two lowest modes swing like
+## damped springs at their own rates (a tank 2.8 m across, 1 m deep, swings side to side about every
+## 2 s): pushed by the part of the rock's acceleration (as the water feels it, SLOSH) that the
+## surface's slow tilt doesn't follow yet, so starting, stopping and knocks set it rocking. Each
+## loses SLOSH_DAMPING of what it needs to stop at once per swing (about 6 s to settle). The highest
+## a wave lifts the water at a wall is WAVE_MAX (m), and no more than WAVE_ROOM of the room up to
+## the rim. Below WAVE_REST (m, and m/s) it is still and nothing is updated. Water falling in sends
+## out a ring and lifts the middle by up to SPLASH_WAVE (m) for 0.1 m³.
+const SLOSH_DAMPING := 0.06
+const WAVE_MAX := 0.3
+const WAVE_ROOM := 0.85
+const WAVE_REST := 0.002
+const SPLASH_WAVE := 0.06
+const RING_LIFE := 1.6
 
 ## The rock whose hollow this is.
 var rock: Rock
@@ -131,6 +146,17 @@ var _flooded := false
 ## Removed with the rest of the arena: its water is not given back.
 var _discarded := false
 var _shader: ShaderMaterial
+## The sloshing waves (see SLOSH_DAMPING): how high each mode lifts the water at the walls (m, the
+## lowest along u and v, then the next) and how fast that changes (m/s); the axes across (rock
+## space) and half the hollow's width along each; whether they are still (nothing to draw). The
+## ring from where water last fell in: u, v (m), age (s), strength.
+var _wave := Vector4.ZERO
+var _wave_speed := Vector4.ZERO
+var _axis_u := Vector3.RIGHT
+var _axis_v := Vector3.BACK
+var _half_size := Vector2.ONE
+var _waves_still := true
+var _ring := Vector4(0.0, 0.0, RING_LIFE, 0.0)
 
 
 ## Gives `target` a pocket for the hollow in its matter, or null when it has none worth keeping.
@@ -227,6 +253,15 @@ func catch_water(at: Vector3, amount: float, radius: float) -> float:
 		return 0.0
 	var taken := minf(amount, capacity() - held_volume())
 	fill(taken)
+	if taken > 0.0:
+		# A ring where it falls in, and the water heaves.
+		var local := rock.global_transform.affine_inverse() * at - _centroid
+		var strength := clampf(taken / 0.1, 0.0, 1.0)
+		_ring = Vector4(local.dot(_axis_u), local.dot(_axis_v), 0.0, maxf(strength, 0.3))
+		var omega := _mode_rates()
+		_wave_speed.z -= SPLASH_WAVE * strength * omega.z
+		_wave_speed.w -= SPLASH_WAVE * strength * omega.w
+		_waves_still = false
 	return taken
 
 
@@ -342,6 +377,7 @@ func _physics_process(delta: float) -> void:
 			_measured_up = Vector3.ZERO # Keep pouring next frame, even if it doesn't turn.
 		_level = _level_for(minf(volume, room))
 		_update_surface()
+	_slosh(xform, acceleration, pull, floating, delta)
 	_stream_time += delta
 	if _pending > 0.0 and _stream_time >= STREAM_INTERVAL:
 		_pour(xform, velocity)
@@ -707,8 +743,88 @@ func _splash_out() -> void:
 
 func _update_surface() -> void:
 	visible = volume > EMPTY
-	_shader.set_shader_parameter(&"plane_normal", _measured_up if _measured_up != Vector3.ZERO else _local_up())
+	var up_local := _measured_up if _measured_up != Vector3.ZERO else _local_up()
+	_update_axes(up_local)
+	_shader.set_shader_parameter(&"plane_normal", up_local)
 	_shader.set_shader_parameter(&"plane_offset", _level)
+	_shader.set_shader_parameter(&"axis_u", _axis_u)
+	_shader.set_shader_parameter(&"axis_v", _axis_v)
+	_shader.set_shader_parameter(&"slosh_center", _centroid)
+	_shader.set_shader_parameter(&"half_size", _half_size)
+
+
+## Swings the sloshing waves on (see SLOSH_DAMPING) and hands them to the drawing.
+func _slosh(xform: Transform3D, acceleration: Vector3, pull: Vector3, floating: bool, delta: float) -> void:
+	# What the surface's slow tilt doesn't show yet of the acceleration the water feels.
+	var felt := (acceleration * SLOSH).limit_length(MAX_SHAKE) - _shake
+	var push := xform.basis.transposed() * felt
+	var moving := floating or felt.length() > 0.05
+	if _waves_still and not moving and _ring.z >= RING_LIFE:
+		return
+	_ring.z = minf(_ring.z + delta, RING_LIFE)
+	var omega := _mode_rates()
+	var gravity := maxf(pull.length(), 0.1)
+	# Pushed one way, the water piles up against the far wall: about 0.81 of the tilt that would
+	# hold it still against that push (how much of the tilt the lowest mode is).
+	var target := Vector4.ZERO
+	if not floating:
+		target.x = -push.dot(_axis_u) / gravity * _half_size.x * 0.81
+		target.y = -push.dot(_axis_v) / gravity * _half_size.y * 0.81
+	var room := maxf(_rim_level - _level, 0.0) * WAVE_ROOM
+	var highest := minf(WAVE_MAX, maxf(room, 0.03))
+	var still := true
+	for k in 4:
+		var w: float = omega[k]
+		if floating:
+			w *= 0.2 # Weightless, the water hardly swings back.
+		var speed: float = _wave_speed[k]
+		speed += (-w * w * (_wave[k] - target[k]) - 2.0 * SLOSH_DAMPING * w * speed) * delta
+		var height: float = _wave[k] + speed * delta
+		if absf(height) > highest:
+			height = signf(height) * highest
+			speed *= 0.5
+		_wave[k] = height
+		_wave_speed[k] = speed
+		if absf(height) > WAVE_REST or absf(speed) > WAVE_REST:
+			still = false
+	if still and not moving:
+		_wave = Vector4.ZERO
+		_wave_speed = Vector4.ZERO
+	_waves_still = still and not moving
+	var shaking := Vector2(_wave.x, _wave.y).length() / maxf(highest, 0.05)
+	_shader.set_shader_parameter(&"slosh", _wave)
+	_shader.set_shader_parameter(&"agitation", clampf(shaking * 1.5, 0.0, 1.0))
+	_shader.set_shader_parameter(&"ring", _ring)
+
+
+## How fast (rad/s) each sloshing mode swings, for the water as deep as it is now: a standing wave
+## as long as the hollow is wide (twice, then once, its half width): ω² = g k tanh(k depth).
+func _mode_rates() -> Vector4:
+	var depth := maxf(_level - (_sorted_floors[0] if not _sorted_floors.is_empty() else _level - 0.5), 0.05)
+	var rates := Vector4.ZERO
+	for k in 4:
+		var half: float = _half_size[k % 2]
+		var number := PI / (2.0 * half) * (1.0 if k < 2 else 2.0)
+		rates[k] = sqrt(GRAVITY * number * tanh(number * depth))
+	return rates
+
+
+## The hollow's two axes across, along the surface as the rock is turned now, and its half width
+## along each.
+func _update_axes(up_local: Vector3) -> void:
+	var u := Vector3.RIGHT - up_local * up_local.x
+	if u.length_squared() < 0.04:
+		u = Vector3.BACK - up_local * up_local.z
+	u = u.normalized()
+	var v := up_local.cross(u).normalized()
+	_axis_u = u
+	_axis_v = v
+	var half := Vector2(0.05, 0.05)
+	for corner in 8:
+		var p := _bounds.get_endpoint(corner) - _centroid
+		half.x = maxf(half.x, absf(p.dot(u)))
+		half.y = maxf(half.y, absf(p.dot(v)))
+	_half_size = half
 
 
 func _update_mass() -> void:
