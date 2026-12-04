@@ -24,12 +24,22 @@ extends Node3D
 const MIX_RATE := 22050
 ## Sounds that can play at once.
 const VOICES := 10
+## Water sounds are played this much quieter (dB) than they were first tuned at: they were too loud.
+const WATER_QUIETER_DB := 16.0
+## Water sounds close together are each played this much quieter (dB) per water sound heard just
+## before, down to WATER_CROWD_MAX_DB; that count fades over WATER_CROWD_FADE s.
+const WATER_CROWD_DB := 3.0
+const WATER_CROWD_MAX_DB := 10.0
+const WATER_CROWD_FADE := 0.6
 
 var _light_boom: AudioStreamWAV
 var _heavy_boom: AudioStreamWAV
 var _rumble: AudioStreamWAV
 var _small_splash: AudioStreamWAV
 var _big_splash: AudioStreamWAV
+## How many water sounds were heard just now (each counts 1, fading over WATER_CROWD_FADE s): a
+## pour or a fight with water sets off many in a row, and each one more is played quieter.
+var _water_crowd := 0.0
 var _whoosh: AudioStreamWAV
 var _light_thud: AudioStreamWAV
 var _heavy_thud: AudioStreamWAV
@@ -79,6 +89,7 @@ func setup(world: World) -> void:
 
 
 func _process(delta: float) -> void:
+	_water_crowd *= exp(-delta / WATER_CROWD_FADE)
 	if not _rumble_voice.playing:
 		return
 	if _strain_duration > 0.0:
@@ -113,13 +124,13 @@ func _on_effect(kind: StringName, at: Vector3, details: Dictionary) -> void:
 				# Water slapping a surface: louder for more of it, hitting harder.
 				strength = clampf(float(details.get("volume", 0.05)) * 3.0 * clampf(float(details.get("speed", 6.0)) / 8.0, 0.3, 1.2), 0.0, 1.0)
 			if strength < 0.35:
-				_play(_small_splash, at, lerpf(-12.0, -2.0, strength / 0.35), lerpf(1.25, 0.95, strength / 0.35))
+				_play_water(_small_splash, at, lerpf(-12.0, -2.0, strength / 0.35), lerpf(1.25, 0.95, strength / 0.35))
 			else:
-				_play(_big_splash, at, lerpf(-4.0, 3.0, (strength - 0.35) / 0.65), lerpf(1.1, 0.8, (strength - 0.35) / 0.65))
+				_play_water(_big_splash, at, lerpf(-4.0, 3.0, (strength - 0.35) / 0.65), lerpf(1.1, 0.8, (strength - 0.35) / 0.65))
 		&"water_clash":
 			# Two masses of water slapping together: louder and deeper for more water meeting faster.
 			var strength := clampf(float(details.get("volume", 0.2)) * 1.5 * clampf(float(details.get("speed", 4.0)) / 8.0, 0.25, 1.5), 0.0, 1.0)
-			_play(_big_splash if strength >= 0.3 else _small_splash, at, lerpf(-8.0, 4.0, strength), lerpf(1.2, 0.75, strength))
+			_play_water(_big_splash if strength >= 0.3 else _small_splash, at, lerpf(-8.0, 4.0, strength), lerpf(1.2, 0.75, strength))
 		&"impact":
 			if details.has("ground") and details.get("material", &"") != Surface.WATER:
 				_knock(at, details)
@@ -193,6 +204,13 @@ func _break(at: Vector3, details: Dictionary) -> void:
 	_play(_crack, at, lerpf(-3.0, 5.0, heft), lerpf(1.2, 0.6, heft))
 	if shatter:
 		_play(_crumble, at, lerpf(-9.0, -1.0, heft), lerpf(1.6, 1.0, heft))
+
+
+## A water sound, WATER_QUIETER_DB below `volume_db` and quieter still while other water sounds
+## were just heard.
+func _play_water(stream: AudioStream, at: Vector3, volume_db: float, pitch: float) -> void:
+	_play(stream, at, volume_db - WATER_QUIETER_DB - minf(_water_crowd * WATER_CROWD_DB, WATER_CROWD_MAX_DB), pitch)
+	_water_crowd += 1.0
 
 
 func _stop_rumble() -> void:
