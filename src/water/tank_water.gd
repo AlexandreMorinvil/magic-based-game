@@ -28,6 +28,14 @@ extends RefCounted
 ## The room is measured up to the water's resting surface (set_rest()), and changes at most at
 ## ROOM_RATE. Moving bodies drag the water near them along too (push_near()): their wake.
 ##
+## Water gets out over the tops of the walls (set_lips(): the hollow's rim, each point of it given to
+## the column of water nearest it). A column beside a wall whose surface stands over that wall's top
+## pours over it at the rate of a weir (spill()): a wave sloshing up a wall slops over it, and water
+## tipped against a low side runs out there until its surface is down to the top of that side.
+##
+## Tipped further than its columns can move as water (its owner says when), it isn't stepped: it is
+## eased onto the plane its owner lays it as (relax()), and stepped again once upright enough.
+##
 ## Asleep, it isn't stepped and costs nothing: it falls asleep once its water has hardly moved for
 ## SLEEP_TIME, and its owner wakes it (wake()) when the pull it feels changes, or water comes in, or
 ## the room bodies take changes.
@@ -80,6 +88,17 @@ const ROOM_CHANGE := 0.002
 ## a wading body stepped into rose by nearly its whole depth in one step, and the water heaped up
 ## ahead of it into a wall; one it left was a hole down to the floor until the water ran back in.)
 const ROOM_RATE := 2.0
+## Water standing h m over the top of the wall beside it pours over at WEIR × √(g h) × h m³/s per
+## metre of wall (g: the pull along the rock's up), as water pours off a ledge (WaterField.WEIR):
+## it leaves the edge at about the speed of a wave in water that deep. Less than SPILL_HEAD (m) over
+## it doesn't pour (it clings, as at the edge of a puddle): the last trickle would never quite stop.
+const WEIR := 1.0
+const SPILL_HEAD := 0.002
+## Tipped too far, its water is eased onto the plane its owner lays (relax()): 1 - 1/e of the way in
+## RELAX_TIME (s). Once no column moves more than RELAX_DONE (m/s, over a whole column) it is there,
+## and asleep.
+const RELAX_TIME := 0.25
+const RELAX_DONE := 0.002
 
 ## Width (m) of a column, columns along x and along z, and where the middle of column (0, 0) is
 ## (rock space x, z).
@@ -120,7 +139,11 @@ var asleep := true
 var slept_pull := Vector3.ZERO
 ## Changed since it was last uploaded.
 var dirty := true
-## Time (ms) its last step took.
+## What spill() last poured, column by column: the point of the rim it poured over (its index in
+## the rim given to set_lips()) and how much (m³).
+var spilled_rims := PackedInt32Array()
+var spilled_amounts := PackedFloat32Array()
+## Time (ms) its last step took (or its last easing onto a plane: relax()).
 var last_step_ms := 0.0
 
 var _quiet_time := 0.0
@@ -140,6 +163,15 @@ var _rest_volume := -1.0
 var _rest_up := Vector3.UP
 var _rest_level := 0.0
 var _rest_up_y := 1.0
+## The columns beside a wall water gets out over (see set_lips()): for each, the height of the
+## wall's top (rock space y), the point of the rim there (its index), and how long its edge is (m).
+var _edge := PackedInt32Array()
+var _edge_lip := PackedFloat32Array()
+var _edge_rim := PackedInt32Array()
+var _edge_width := PackedFloat32Array()
+## The plane relax() last eased the water onto: its volume and "up".
+var _relax_volume := -1.0
+var _relax_up := Vector3.ZERO
 ## Its columns as textures, for the shader: depth, floor, open share, flows along x and along z.
 var _depth_image: Image
 var _u_image: Image
@@ -438,6 +470,106 @@ func fit_to(volume: float) -> void:
 
 #endregion
 
+#region Getting out over the walls
+
+## Where water gets out over the walls: `rim` holds the points of the hollow's rim (rock space, each
+## at the height water would get out there). Those over a wall (or past the grid) are each given to
+## the column of water nearest them that has a wall beside it; each such column pours over the
+## lowest of its points (spill()).
+func set_lips(rim: PackedVector3Array) -> void:
+	_edge.clear()
+	_edge_lip.clear()
+	_edge_rim.clear()
+	_edge_width.clear()
+	var columns := PackedInt32Array()
+	var widths := PackedFloat32Array()
+	var centers := PackedVector2Array()
+	for k in fluid.size():
+		var c := fluid[k]
+		var walls := 0
+		for n in [c - 1, c + 1, c - length, c + length]:
+			if floors[n] >= WALL:
+				walls += 1
+		if walls > 0:
+			columns.append(c)
+			widths.append(walls * cell)
+			centers.append(Vector2(_points[k].x, _points[k].z))
+	if columns.is_empty():
+		return
+	var lips := PackedFloat32Array()
+	lips.resize(columns.size())
+	lips.fill(INF)
+	var rims := PackedInt32Array()
+	rims.resize(columns.size())
+	rims.fill(-1)
+	for k in rim.size():
+		var p := rim[k]
+		var i := roundi((p.x - origin.x) / cell)
+		var j := roundi((p.z - origin.y) / cell)
+		if i >= 0 and j >= 0 and i < length and j < width and floors[j * length + i] < WALL:
+			continue # Over the water: the water stands under it, it doesn't get out there.
+		var flat := Vector2(p.x, p.z)
+		var nearest := 0
+		var best := INF
+		for e in columns.size():
+			var d := centers[e].distance_squared_to(flat)
+			if d < best:
+				best = d
+				nearest = e
+		if p.y < lips[nearest]:
+			lips[nearest] = p.y
+			rims[nearest] = k
+	for e in columns.size():
+		if rims[e] >= 0:
+			_edge.append(columns[e])
+			_edge_lip.append(lips[e])
+			_edge_rim.append(rims[e])
+			_edge_width.append(widths[e])
+
+
+## The columns beside a wall water gets out over (see set_lips()), each as the point over its
+## middle at the top of its wall (rock space).
+func lip_points() -> PackedVector3Array:
+	var points := PackedVector3Array()
+	for e in _edge.size():
+		var c := _edge[e]
+		points.append(Vector3(origin.x + (c % length) * cell, _edge_lip[e], origin.y + (c / length) * cell))
+	return points
+
+
+## For each of lip_points(), the point of the walls' tops given to set_lips() it gets out over (its
+## index).
+func lip_tops() -> PackedInt32Array:
+	return _edge_rim
+
+
+## Water standing over the walls' tops pours over them, for `dt` s, at the rate of a weir (WEIR),
+## `g_n` (m/s²) being the pull along the rock's up. Never more than stands over the top. Returns the
+## volume poured (m³), taken out of its columns; spilled_rims and spilled_amounts tell where.
+func spill(dt: float, g_n: float) -> float:
+	spilled_rims.clear()
+	spilled_amounts.clear()
+	var total := 0.0
+	for e in _edge.size():
+		var c := _edge[e]
+		var h := depth[c]
+		if h <= DRY:
+			continue
+		var head := floors[c] + (h + room[c]) * _inverse_open[c] - _edge_lip[e]
+		if head <= SPILL_HEAD:
+			continue
+		var rate := minf(WEIR * sqrt(g_n * head), MAX_SPEED) * head * _edge_width[e]
+		var out := minf(rate * dt / area, minf(head * open[c], h))
+		depth[c] = h - out
+		spilled_rims.append(_edge_rim[e])
+		spilled_amounts.append(out * area)
+		total += out * area
+	if total > 0.0:
+		dirty = true
+	return total
+
+#endregion
+
 #region Bodies in its water
 
 ## Sets the water's resting surface (see rest_height()): the plane facing `up` (rock space) under
@@ -614,6 +746,38 @@ func step(dt: float, pull: Vector3, volume: float) -> void:
 	last_step_ms = (Time.get_ticks_usec() - started) / 1000.0
 
 
+## Tipped too far for its columns to move as water: eases its water, for a step of `dt` s, onto
+## the plane facing `up` (rock space) under which it holds `volume` m³ (see RELAX_TIME), with no
+## flow, and scales it to `volume`. Asleep once it is there and neither changes.
+func relax(volume: float, up: Vector3, dt: float) -> void:
+	if asleep and absf(volume - _relax_volume) < 1e-6 and up.dot(_relax_up) >= 0.9999995:
+		return
+	_relax_volume = volume
+	_relax_up = up
+	var started := Time.get_ticks_usec()
+	u.fill(0.0)
+	w.fill(0.0)
+	asleep = false
+	dirty = true
+	if fluid.is_empty() or dt <= 0.0:
+		return
+	_sort_for(up)
+	var level := _level_for(volume)
+	var up_y := maxf(_up_y, MIN_UP)
+	var share := 1.0 - exp(-dt / RELAX_TIME)
+	var moved := 0.0
+	for k in fluid.size():
+		var c := fluid[k]
+		var change := (maxf((level - up.dot(_points[k])) / up_y, 0.0) * open[c] - depth[c]) * share
+		depth[c] += change
+		moved = maxf(moved, absf(change))
+	fit_to(volume)
+	if moved < RELAX_DONE * dt:
+		asleep = true
+		slept_pull = Vector3.ZERO
+	last_step_ms = (Time.get_ticks_usec() - started) / 1000.0
+
+
 ## Moves the water for `dt` s: velocities from the surface's slope (`g_n`, the pull along the rock's
 ## up) and the pull across (`ax`, `az`), then the water. Returns the fastest velocity (m/s).
 func _move(dt: float, ax: float, az: float, g_n: float) -> float:
@@ -647,6 +811,11 @@ func _move(dt: float, ax: float, az: float, g_n: float) -> float:
 				u[f] = 0.0
 				continue
 			var v := (u[f] + push_x - gdt * (eb - ea)) * damp
+			# Nothing runs out of a dry column (the pull across would only make a speed there that
+			# moves no water, and the water would never seem still).
+			if (v < 0.0 and hb <= DRY) or (v > 0.0 and ha <= DRY):
+				u[f] = 0.0
+				continue
 			v /= 1.0 + friction * absf(v) / maxf(ha if v > 0.0 else hb, 0.05)
 			v = clampf(v, -MAX_SPEED, MAX_SPEED)
 			u[f] = v
@@ -668,6 +837,9 @@ func _move(dt: float, ax: float, az: float, g_n: float) -> float:
 				w[b] = 0.0
 				continue
 			var v := (w[b] + push_z - gdt * (eb - ea)) * damp
+			if (v < 0.0 and hb <= DRY) or (v > 0.0 and ha <= DRY):
+				w[b] = 0.0
+				continue
 			v /= 1.0 + friction * absf(v) / maxf(ha if v > 0.0 else hb, 0.05)
 			v = clampf(v, -MAX_SPEED, MAX_SPEED)
 			w[b] = v

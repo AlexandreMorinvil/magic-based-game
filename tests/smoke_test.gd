@@ -3395,7 +3395,11 @@ func _test_water_carried() -> void:
 		parcels = maxi(parcels, world.liquids.parcel_count())
 		if i == 30:
 			await _shot("30_cistern_pour_starts.png")
-	await _frames(10)
+	# (It pours as the water reaches the low side and slops over it, at the rate of a weir: give it
+	# a moment.)
+	for i in 40:
+		await physics_frame
+		parcels = maxi(parcels, world.liquids.parcel_count())
 	var pour := Vector3.INF
 	for body in world.liquids.get_bodies():
 		if body.poured_from == tank and body.get_parcel_count() > 0:
@@ -3407,7 +3411,7 @@ func _test_water_carried() -> void:
 	_check("tipped past its rim, the water pours out over its low side", tipped < held * 0.8 and tipped > held * 0.2 and parcels > 0 and pour.x < middle.x - 1.0, "holds %.3f of %.3f m³, %d parcels in the air at most, pouring from %s" % [tipped, held, parcels, pour])
 	await _frames(60)
 	world.liquids.landed.disconnect(listener)
-	var poured := held - tipped
+	var poured := held - tank.get_held_water() # (Over the same time as the landings.)
 	var largest := 0.0
 	for volume in landed:
 		largest = maxf(largest, volume)

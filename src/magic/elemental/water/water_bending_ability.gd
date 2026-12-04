@@ -2,9 +2,9 @@ class_name WaterBendingAbility
 extends Ability
 ## Water ability "Water Bending".
 ##
-## - Draw: aim at water (a pond, the cistern, a puddle) and click. The water is taken out of its
-##   surface there (WaterField.take()) and rises out of it as a body of water (LiquidBody) that
-##   comes to the caster. Standing in water, the caster draws it from around them when not aiming
+## - Draw: aim at water (a pond, the cistern, a puddle, the water held in a rock's hollow) and
+##   click. The water is taken out of its surface there (WaterField.take(), WaterPocket.take()) and
+##   rises out of it as a body of water (LiquidBody) that comes to the caster. Standing in water, the caster draws it from around them when not aiming
 ##   at water. While aiming, `adjust` (mouse wheel) picks how much, up to what the caster's mastery
 ##   lets them hold.
 ## - Take hold: aiming at water already in the air (thrown, poured, dripping) and clicking takes
@@ -27,6 +27,9 @@ const AIM_RAY_LENGTH := 150.0
 const FOLLOW_THROUGH_TIME := 0.3
 ## Water in the air is taken hold of when the aim passes within its radius plus this (m).
 const GRAB_MARGIN := 0.4
+## The water held in a rock lies under where the aim meets the rock (a small rock collides as one
+## hull over its hollow): it is looked for up to this far (m) past that point.
+const POCKET_REACH := 1.5
 ## Fastest the form is taken to move (m/s) when working out its velocity from where it was.
 const MAX_FORM_SPEED := 40.0
 
@@ -270,10 +273,10 @@ func _draw(point: Vector3) -> bool:
 	var cost := data.draw_cost + data.draw_cost_per_m3 * wanted
 	if not magic.can_pay(cost):
 		return false
-	var taken := water.take(point, data.draw_radius, wanted)
+	var taken := _take_water(point, data.draw_radius, wanted)
 	if taken < data.min_draw_volume * 0.5:
 		if taken > 0.0:
-			water.add(point, taken, data.draw_radius) # Too little to hold: it stays where it was.
+			_give_back(point, taken, data.draw_radius) # Too little to hold: it stays where it was.
 		return false
 	magic.pay(data.draw_cost + data.draw_cost_per_m3 * taken)
 	# It comes up out of the surface: its lowest water just above it.
@@ -287,6 +290,33 @@ func _draw(point: Vector3) -> bool:
 	world.emit_effect(&"water_drop", point, {"volume": taken, "speed": 2.0})
 	world.emit_effect(&"water_drawn", point, {"volume": taken, "source": caster.get_instance_id()})
 	return true
+
+
+## Takes up to `amount` m³ of water from round `point` (on its surface, `radius` m round): out of
+## the water held in a rock when the target is (its "pocket"), else out of the water lying on the
+## terrain. Returns the volume taken.
+func _take_water(point: Vector3, radius: float, amount: float) -> float:
+	var pocket := _target_pocket()
+	if pocket != null:
+		return pocket.take(point, amount)
+	return world.water.take(point, radius, amount)
+
+
+## Puts `amount` m³ of water just taken (see _take_water()) back where it was taken.
+func _give_back(point: Vector3, amount: float, radius: float) -> void:
+	var pocket := _target_pocket()
+	if pocket != null:
+		amount -= pocket.catch_water(point, amount, 0.2)
+	if amount > 0.0:
+		world.water.add(point, amount, radius)
+
+
+## The water held in a rock the target is on, or null.
+func _target_pocket() -> WaterPocket:
+	var candidate: Variant = _target.get("pocket")
+	if candidate == null or not is_instance_valid(candidate):
+		return null
+	return candidate as WaterPocket
 
 
 func _hold(liquid: LiquidBody) -> void:
@@ -431,11 +461,10 @@ func _clear_state() -> void:
 #region Giant water (prototype)
 
 func _draw_giant(point: Vector3) -> bool:
-	var water := world.water
-	var taken := water.take(point, GIANT_DRAW_RADIUS, giant_volume)
+	var taken := _take_water(point, GIANT_DRAW_RADIUS, giant_volume)
 	if taken < GIANT_MIN_VOLUME * 0.5:
 		if taken > 0.0:
-			water.add(point, taken, GIANT_DRAW_RADIUS)
+			_give_back(point, taken, GIANT_DRAW_RADIUS)
 		return false
 	var start := point + Vector3.UP * (LiquidBody.radius_of(taken) + 0.2)
 	shell = LiquidShell.create(taken, start)
@@ -611,6 +640,14 @@ func _update_target(intent: CharacterIntent) -> void:
 		return
 	var reach := minf(aim_length, data.draw_range + skip + 2.0)
 	var surface := water.intersect_ray(from, from + direction * reach)
+	# The water held in rocks, if the aim meets it first.
+	var pocket: WaterPocket = null
+	var pocket_reach := minf(aim_length + POCKET_REACH, data.draw_range + skip + 2.0)
+	for candidate in world.water_pockets:
+		var hit := candidate.intersect_ray(from, from + direction * pocket_reach)
+		if not hit.is_empty() and (surface.is_empty() or from.distance_squared_to(hit["position"]) < from.distance_squared_to(surface["position"])):
+			surface = hit
+			pocket = candidate
 	var point := Vector3.ZERO
 	var feet := caster.global_position
 	var around_level := water.level_around(feet, 0.6) # (The water right at the caster is pushed aside.)
@@ -619,11 +656,11 @@ func _update_target(intent: CharacterIntent) -> void:
 	elif around_level - feet.y >= data.wade_depth:
 		point = Vector3(feet.x, around_level, feet.z)
 	else:
-		_target = {"kind": &"water", "valid": false, "reason": "Aim at water (a pond, a puddle), or stand in it, to draw it out"}
+		_target = {"kind": &"water", "valid": false, "reason": "Aim at water (a pond, a puddle, a stone tank), or stand in it, to draw it out"}
 		return
 	var wanted := giant_volume if is_giant() else minf(draw_volume, get_capacity())
 	var around := Vector3.ONE * (GIANT_DRAW_RADIUS if is_giant() else data.draw_radius)
-	var available := water.volume_in(AABB(point - around, around * 2.0))
+	var available := pocket.volume if pocket != null else water.volume_in(AABB(point - around, around * 2.0))
 	var amount := minf(wanted, available)
 	var reason := ""
 	if Vector2(point.x - caster.global_position.x, point.z - caster.global_position.z).length() > data.draw_range:
@@ -633,7 +670,7 @@ func _update_target(intent: CharacterIntent) -> void:
 	elif not is_giant() and not magic.can_pay(data.draw_cost + data.draw_cost_per_m3 * amount):
 		reason = "Not enough energy"
 	_target = {"kind": &"water", "position": point, "normal": Vector3.UP, "radius": data.draw_radius * 0.6, "outline": &"circle",
-		"volume": amount, "valid": reason == "", "reason": reason}
+		"volume": amount, "valid": reason == "", "reason": reason, "pocket": pocket}
 
 
 ## The body of water in the air nearest along the aim (from `from`, along `direction`, before

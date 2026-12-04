@@ -21,9 +21,17 @@ extends MeshInstance3D
 ## fast splashes: a splash effect, a ring, and drops of its water thrown up and out (WaterDrops,
 ## carrying their water); coming out fast, a smaller splash.
 ##
-## How much it holds is still worked out as for a flat surface: the plane through the lowest point
-## of the rim, facing against the pull the water feels (smoothed over SHAKE_SMOOTHING): what is over
-## it runs out there, taken out of the columns nearest that point.
+## Water standing over the top of a wall pours over it (TankWater.spill(), at the rate of a weir):
+## a hard swing or a sudden stop slops a wave over the side, a calm carry doesn't, and tipped, the
+## water runs out over its low side until its surface is down to that side's top. Tipped further
+## than TIP_ANGLE (on its side, upside down), its columns can't move as water: it lies as a plane
+## (eased onto it, so there is no jump), facing against the pull the water feels (smoothed over
+## SHAKE_SMOOTHING), through the lowest point of the rim (the walls' tops beside its columns: the
+## plane holds what the columns would), and what is over it runs out there; back upright enough, it
+## moves again from where it lies. Its volume is the same number all the way through.
+##
+## Water bending draws water out of it (intersect_ray(), take()) as out of the water lying on the
+## terrain.
 ##
 ## Its water is never lost. A rock that settles back into the ground leaves its water in the new
 ## hollow of the ground (pour_into_ground()). One that breaks, crumbles or falls out of the world
@@ -74,12 +82,26 @@ const LIP_VOLUME := 0.03
 ## against the noise of measuring it (the water's own sloshing is the rest): less than SLOSH,
 ## because it also swings past where it would rest, most when it is moved back and forth about as
 ## fast as it sloshes (at SLOSH, carrying the cistern 1 m to the side and back in 2 s raised waves of
-## 0.44 m at its walls, with 0.3 m of room).
+## 0.44 m at its walls, with 0.32 m of room; at 0.2 they reached 0.315 m; at 0.17, 0.26 m, while 1 m
+## and back in 1 s, or 2 m in 0.7 s and stopped, slop some over).
 const SLOSH := 0.35
-const FEEL := 0.2
+const FEEL := 0.17
 const FEEL_SMOOTHING := 0.06
 const SHAKE_SMOOTHING := 0.3
 const MAX_SHAKE := 25.0
+## Tipped further than TIP_ANGLE (degrees, between the rock's up and the up the water feels), its
+## water no longer moves as columns (TankWater): it lies as the plane, eased onto it, and pours out
+## over the lowest point of the rim. Back within TIP_ANGLE - TIP_BACK, it moves again. (Measured on
+## the cistern, the columns hold what the hollow holds, and settle, up to 80°; near 90° the pull
+## along their up is nearly nothing.) While what it holds is still pouring over the walls (more than
+## the plane holds), it waits for that to run out before it lies as the plane (laid at once, the
+## water still to pour out would stand high over the low wall), unless tipped past TIP_HARD.
+const TIP_ANGLE := 60.0
+const TIP_BACK := 10.0
+const TIP_HARD := 80.0
+## "What the plane holds" counts TIP_SLACK more of it (and 0.01 m³), for the water that clings over
+## the walls' tops (TankWater.SPILL_HEAD) and the last slow trickle.
+const TIP_SLACK := 0.05
 ## Pulled by less than this share of gravity, the water floats with the rock (free fall): it keeps
 ## its surface where it was and doesn't run out.
 const FREE_FALL := 0.3
@@ -132,8 +154,17 @@ var volume := 0.0
 ## The simulated water.
 var _tank: TankWater
 ## The rim: points where water gets out of the hollow (rock space), at the height it would get out
-## there.
+## there: over each column of the water beside a wall, the top of that wall (TankWater.lip_points()),
+## so that the plane holds what the columns hold. (A hollow whose columns have no wall's top found
+## beside them keeps the points the hollow was found with: a lid over the water at about the height
+## it gets out at.) Where its water leaves each point of the rim (rock space): the wall's outer edge.
 var _rim := PackedVector3Array()
+var _rim_out := PackedVector3Array()
+## The walls' tops round the hollow (rock space: x, the top's height, z), where water standing over
+## them gets out (TankWater.set_lips()), and for each where that water leaves the wall (its outer
+## edge, at that height).
+var _tops := PackedVector3Array()
+var _tops_out := PackedVector3Array()
 ## Middle of the hollow, its box (rock space), how far it reaches across (m) and half its height.
 var _centroid := Vector3.ZERO
 var _bounds := AABB()
@@ -158,14 +189,17 @@ var _moved_once := false
 ## spilling), FEEL of it smoothed over FEEL_SMOOTHING (for the simulated water).
 var _shake := Vector3.ZERO
 var _felt := Vector3.ZERO
-## Water that ran out and waits to leave the lip (m³), from which rim point, how long since the
-## last parcel left, and the body of water it runs out as (the pour's stream).
+## Water that ran out and waits to leave the lip (m³), where it runs out (rock space: points of the
+## rim, or the walls' tops), how long since the last parcel left, and the body of water it runs out
+## as (the pour's stream).
 var _pending := 0.0
-var _lips := PackedInt32Array()
+var _lips := PackedVector3Array()
 var _stream_time := 0.0
 var _stream: LiquidBody
 ## Sunk under the water lying on the terrain: its water is part of that water.
 var _flooded := false
+## Tipped too far for its water to move as columns (see TIP_ANGLE).
+var _tipped := false
 ## Removed with the rest of the arena: its water is not given back.
 var _discarded := false
 var _shader: ShaderMaterial
@@ -269,6 +303,78 @@ func surface_at(at: Vector3) -> float:
 	if height == -INF:
 		return -INF
 	return (xform * Vector3(local.x, height, local.z)).y
+
+
+## The first point where the segment from `from` to `to` (world space) meets its water's surface
+## from above: {"position" (world space, on the surface), "normal"}, or empty. (Coming through a
+## wall into the water doesn't count.)
+func intersect_ray(from: Vector3, to: Vector3) -> Dictionary:
+	if volume <= EMPTY or _tank == null or _flooded or _discarded or rock == null:
+		return {}
+	var xform := rock.global_transform
+	var to_rock := xform.affine_inverse()
+	var a := to_rock * from
+	var d := to_rock * to - a
+	# Only the part of it in the box the water can reach.
+	var box := custom_aabb
+	var t0 := 0.0
+	var t1 := 1.0
+	for axis in 3:
+		if absf(d[axis]) < 1e-9:
+			if a[axis] < box.position[axis] or a[axis] > box.end[axis]:
+				return {}
+			continue
+		var enter := (box.position[axis] - a[axis]) / d[axis]
+		var leave := (box.end[axis] - a[axis]) / d[axis]
+		t0 = maxf(t0, minf(enter, leave))
+		t1 = minf(t1, maxf(enter, leave))
+	if t0 >= t1:
+		return {}
+	var steps := maxi(ceili(d.length() * (t1 - t0) / (_tank.cell * 0.5)), 1)
+	var before := t0
+	var was_over := _over_water(a + d * t0)
+	for i in range(1, steps + 1):
+		var t := lerpf(t0, t1, float(i) / steps)
+		var p := a + d * t
+		var surface := _tank.surface_at(p.x, p.z)
+		if was_over and surface > -INF and p.y <= surface:
+			# Narrowed down between the last point over the water and this one.
+			var low := before
+			var high := t
+			for k in 6:
+				var middle := (low + high) * 0.5
+				var q := a + d * middle
+				if q.y > _tank.surface_at(q.x, q.z):
+					low = middle
+				else:
+					high = middle
+			var hit := a + d * high
+			return {"position": xform * Vector3(hit.x, _tank.surface_at(hit.x, hit.z), hit.z), "normal": (xform.basis.y).normalized()}
+		was_over = surface > -INF and p.y > surface
+		before = t
+	return {}
+
+
+## Is the point (rock space) over its water (over a column of it, above the surface)?
+func _over_water(p: Vector3) -> bool:
+	var surface := _tank.surface_at(p.x, p.z)
+	return surface > -INF and p.y > surface
+
+
+## Takes up to `amount` m³ of its water from round `at` (world space, on its surface), the nearest
+## giving most (water bending draws it out). The hole it leaves fills back in waves, and a ring
+## spreads. Returns the volume taken.
+func take(at: Vector3, amount: float) -> float:
+	if amount <= 0.0 or volume <= EMPTY or _tank == null or _flooded or _discarded:
+		return 0.0
+	var local := rock.global_transform.affine_inverse() * at
+	var taken := _tank.take_near(local.x, local.z, minf(amount, volume))
+	if taken <= 0.0:
+		return 0.0
+	volume = maxf(volume - taken, 0.0)
+	_tank.fit_to(volume)
+	_add_ring(local.x, local.z, clampf(taken / 0.2, 0.3, 1.0), 0.4)
+	return taken
 
 
 ## The water round a body of `radius` m at `at` (world space), for its buoyancy and drag
@@ -453,29 +559,47 @@ func _physics_process(delta: float) -> void:
 		_up = -pull.normalized()
 	var to_local := xform.basis.transposed()
 	var up_local := to_local * _up
-	if up_local.dot(_measured_up) < STILL_TURN:
+	if not floating:
+		if not _tipped and up_local.y < cos(deg_to_rad(TIP_ANGLE)):
+			_measure(up_local)
+			var holds := _tank.capacity(up_local, _rim_level) - _tank.room_volume()
+			_tipped = up_local.y < cos(deg_to_rad(TIP_HARD)) or volume <= holds * (1.0 + TIP_SLACK) + 0.01
+		elif _tipped and up_local.y > cos(deg_to_rad(TIP_ANGLE - TIP_BACK)):
+			# Upright enough again: its water moves again from where it lies.
+			_tipped = false
+			_tank.wake()
+	if _tipped and not floating and up_local.dot(_measured_up) < STILL_TURN:
 		_measure(up_local)
 		var room := maxf(_tank.capacity(up_local, _rim_level) - _tank.room_volume(), 0.0)
-		if not floating and volume > room + 1e-6:
+		if volume > room + 1e-6:
 			# What is over the lowest point of the rim runs out there.
 			var extra := volume - room
 			var out := minf(extra, maxf(extra * (1.0 - exp(-delta / POUR_TIME)), MIN_POUR_RATE * delta))
 			volume -= out
 			_pending += out
 			_lips = _lip_points(up_local)
-			var lip := _rim[_lips[0]]
+			var lip := _lips[0]
 			_tank.take_near(lip.x, lip.z, out)
 			_tank.fit_to(volume)
 			_measured_up = Vector3.ZERO # Keep pouring next frame, even if it doesn't turn.
 	# Bodies in it take room, wade, swim and splash.
 	_feel_bodies(xform, delta, floating)
 	# The water moves, feeling gravity less the rock's acceleration (in free fall it floats: it keeps
-	# its shape and stays where it is in the rock).
-	if not floating:
+	# its shape and stays where it is in the rock). Tipped too far, it lies as the plane.
+	if _tipped and not floating:
+		_tank.relax(volume, up_local, delta)
+	elif not floating:
 		var pull_felt := to_local * (Vector3.DOWN * GRAVITY - _felt)
 		if _tank.asleep and pull_felt.distance_to(_tank.slept_pull) > WAKE_PULL:
 			_tank.wake()
-		_tank.step(delta, pull_felt, volume)
+		if not _tank.asleep:
+			_tank.step(delta, pull_felt, volume)
+			# What stands over the walls' tops pours over them.
+			var out := _tank.spill(delta, maxf(-pull_felt.y, TankWater.MIN_PULL * GRAVITY))
+			if out > 0.0:
+				volume -= out
+				_pending += out
+				_lips = _spill_lips()
 	visible = volume > EMPTY
 	_stream_time += delta
 	if _pending > 0.0 and _stream_time >= STREAM_INTERVAL:
@@ -670,12 +794,79 @@ static func _find_hollow(piece: TerrainPiece) -> Dictionary:
 	return {
 		"columns": columns,
 		"rim": rim,
+		"walls": _find_tops(grid, kinds, floors, center),
 		"rim_top": rim_top - center.y,
 		"centroid": middle,
 		"bounds": AABB(low, high - low),
 		"reach": reach,
 		"half_height": (high.y - low.y) * 0.5,
 	}
+
+
+## The tops of the walls round a hollow: for each of the grid's columns beside a column of the
+## hollow (along x or z) that has none itself, the floor of its first empty point above the floor of
+## the hollow beside it (where water rising there gets out over it). Returns {"tops": those points
+## (rock space: x, the top's height, z), "outs": for each, where water that got out over it leaves
+## the wall (rock space): its outer edge, as far out as the wall's top goes on at about that height
+## (water pours over a thick wall's top and falls off its far side)}. `kinds` marks the grid's
+## points in the hollow (non-zero), `floors` the points' floors (world y, as the grid lies; INF for
+## solid ones), `center` the rock's origin in the grid's space.
+static func _find_tops(grid: VoxelGrid, kinds: PackedByteArray, floors: PackedFloat32Array, center: Vector3) -> Dictionary:
+	var s := grid.spacing
+	var nx := grid.size.x
+	var nz := grid.size.z
+	var layer := nx * nz
+	var bottoms := PackedFloat32Array()
+	bottoms.resize(layer)
+	bottoms.fill(INF)
+	for i in kinds.size():
+		if kinds[i] != 0:
+			var g := i % layer
+			bottoms[g] = minf(bottoms[g], floors[i])
+	var tops := PackedVector3Array()
+	var outs := PackedVector3Array()
+	var sides: Array[Vector2i] = [Vector2i(-1, 0), Vector2i(1, 0), Vector2i(0, -1), Vector2i(0, 1)]
+	for z in nz:
+		for x in nx:
+			var g := z * nx + x
+			if bottoms[g] < INF:
+				continue
+			# The hollow beside it (the lowest), and the way out, away from it.
+			var beside := INF
+			var out := Vector2i.ZERO
+			for side in sides:
+				var n := Vector2i(x, z) + side
+				if n.x >= 0 and n.y >= 0 and n.x < nx and n.y < nz and bottoms[n.y * nx + n.x] < beside:
+					beside = bottoms[n.y * nx + n.x]
+					out = -side
+			if beside == INF:
+				continue
+			var top := _top_of(grid, floors, g, beside)
+			if top == INF:
+				continue
+			tops.append(grid.origin + Vector3(x * s, top - grid.origin.y, z * s) - center)
+			var edge := Vector2i(x, z)
+			for k in 4:
+				var next := edge + out
+				if next.x < 0 or next.y < 0 or next.x >= nx or next.y >= nz or bottoms[next.y * nx + next.x] < INF:
+					break
+				if _top_of(grid, floors, next.y * nx + next.x, beside) < top - s * 0.5:
+					break
+				edge = next
+			var leaves := Vector2(edge) + Vector2(out) * 0.5
+			outs.append(grid.origin + Vector3(leaves.x * s, top - grid.origin.y, leaves.y * s) - center)
+	return {"tops": tops, "outs": outs}
+
+
+## Height (world y, as the grid lies) of the floor of the first empty point of the grid's column `g`
+## above the height `above`, or INF if there is none.
+static func _top_of(grid: VoxelGrid, floors: PackedFloat32Array, g: int, above: float) -> float:
+	var layer := grid.size.x * grid.size.z
+	for y in grid.size.y:
+		var i := y * layer + g
+		if grid.origin.y + (y + 0.5) * grid.spacing > above and floors[i] < INF:
+			return floors[i]
+	return INF
 
 
 ## The columns of the simulated water (TankWater) over a hollow: `kinds` marks the grid's points in
@@ -786,6 +977,8 @@ static func _find_columns(grid: VoxelGrid, kinds: PackedByteArray, floors: Packe
 
 func _use(hollow: Dictionary) -> void:
 	_rim = hollow["rim"]
+	_tops = hollow["walls"]["tops"]
+	_tops_out = hollow["walls"]["outs"]
 	_rim_top = hollow["rim_top"]
 	_centroid = hollow["centroid"]
 	_bounds = hollow["bounds"]
@@ -794,7 +987,15 @@ func _use(hollow: Dictionary) -> void:
 	var area_factor := _tank.area / (_tank.cell * _tank.cell) if _tank != null else 1.0
 	_tank = TankWater.from_columns(hollow["columns"])
 	_tank.area *= area_factor # (A calibration is kept through a dent.)
-	mesh = ShallowWater.grid_mesh(_tank.length, _tank.width)
+	_tank.set_lips(_tops)
+	_rim_out = _rim
+	var lips := _tank.lip_points()
+	if not lips.is_empty():
+		_rim = lips
+		_rim_out = PackedVector3Array()
+		for k in _tank.lip_tops():
+			_rim_out.append(_tops_out[k])
+	mesh =ShallowWater.grid_mesh(_tank.length, _tank.width)
 	custom_aabb = _tank.get_bounds(_rim_top)
 	_shader.set_shader_parameter(&"tank_depth", _tank.depth_texture)
 	_shader.set_shader_parameter(&"tank_floor", _tank.floor_texture)
@@ -987,7 +1188,7 @@ func _pour(xform: Transform3D, velocity: Vector3) -> void:
 	_pending = 0.0
 	_stream_time = 0.0
 	if _lips.is_empty():
-		_lips = PackedInt32Array([_rim_index])
+		_lips = PackedVector3Array([_rim_out[_rim_index]])
 	if not is_instance_valid(_stream) or not _stream.can_feed():
 		_stream = LiquidBody.new()
 		_stream.poured_from = rock
@@ -996,7 +1197,7 @@ func _pour(xform: Transform3D, velocity: Vector3) -> void:
 	var share := amount / count
 	var radius := LiquidBody.radius_of(share)
 	for k in count:
-		var lip := _rim[clampi(_lips[k], 0, _rim.size() - 1)]
+		var lip := _lips[k]
 		var at := xform * lip
 		var outward := xform.basis * (lip - _centroid)
 		outward -= _up * outward.dot(_up)
@@ -1008,10 +1209,10 @@ func _pour(xform: Transform3D, velocity: Vector3) -> void:
 		_stream.feed(at + outward * radius * 0.8 - _up * radius * 0.5, leaving, share)
 
 
-## The points of the rim the water runs out over, as the rock is turned now (`up_local`): the
-## lowest, then (among those within SPILL_BAND of it) each time the one furthest from those chosen,
-## up to MAX_LIPS, all at least LIP_GAP apart.
-func _lip_points(up_local: Vector3) -> PackedInt32Array:
+## Where the water runs out (rock space: where it leaves the wall, see _rim_out) as the rock is
+## turned now (`up_local`): over the lowest point of the rim, then (among those within SPILL_BAND of
+## it) each time the one furthest from those chosen, up to MAX_LIPS, all at least LIP_GAP apart.
+func _lip_points(up_local: Vector3) -> PackedVector3Array:
 	var low := PackedInt32Array()
 	for k in _rim.size():
 		if up_local.dot(_rim[k]) < _rim_level + SPILL_BAND:
@@ -1030,6 +1231,35 @@ func _lip_points(up_local: Vector3) -> PackedInt32Array:
 		if best < 0:
 			break
 		chosen.append(best)
+	var points := PackedVector3Array()
+	for k in chosen:
+		points.append(_rim_out[k])
+	return points
+
+
+## Where the water that poured over the walls' tops this step (TankWater.spill()) leaves them
+## (rock space, their outer edges): where it poured most, then each time the next most among those
+## at least LIP_GAP from those chosen, up to MAX_LIPS.
+func _spill_lips() -> PackedVector3Array:
+	var tops := _tank.spilled_rims
+	var amounts := _tank.spilled_amounts.duplicate()
+	var chosen := PackedVector3Array()
+	while chosen.size() < MAX_LIPS:
+		var best := -1
+		for k in amounts.size():
+			if amounts[k] > 0.0 and (best < 0 or amounts[k] > amounts[best]):
+				best = k
+		if best < 0:
+			break
+		amounts[best] = 0.0
+		var lip := _tops_out[tops[best]]
+		var apart := true
+		for c in chosen:
+			if c.distance_to(lip) < LIP_GAP:
+				apart = false
+				break
+		if apart:
+			chosen.append(lip)
 	return chosen
 
 
