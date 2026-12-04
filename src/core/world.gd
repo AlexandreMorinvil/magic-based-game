@@ -51,6 +51,8 @@ var breakage: Breakage
 var drops: WaterDrops
 ## Bodies of water in the air (LiquidBody): poured, held, thrown.
 var liquids: Liquids
+## The water held in rocks' hollows (each WaterPocket adds itself while it is in the world).
+var water_pockets: Array[WaterPocket] = []
 
 var _objects_by_kind: Dictionary[StringName, Array] = {}
 ## Kinds over their limit waiting for the next frame to retire more, and the last physics frame
@@ -159,6 +161,16 @@ func total_water_volume() -> float:
 		if rock != null:
 			total += rock.get_held_water()
 	return total
+
+
+## Height (m) of the surface of the water near `at` (within about `radius` m): the water lying on
+## the terrain's, or the water held in a rock's hollow there, whichever is higher; -INF where there
+## is none.
+func water_level_near(at: Vector3, radius: float) -> float:
+	var level := water.level_near(at, radius) if water != null else -INF
+	for pocket in water_pockets:
+		level = maxf(level, pocket.surface_at(at))
+	return level
 
 
 ## A rock just made of matter taken out of the terrain (cut free, pulled out, broken off), placed

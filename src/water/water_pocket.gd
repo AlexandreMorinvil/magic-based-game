@@ -14,6 +14,13 @@ extends MeshInstance3D
 ## (thrown) it floats along with the rock and nothing spills. It is drawn as its real surface
 ## (held_water.gdshader), with the look of the water lying on the terrain.
 ##
+## Bodies in its water (_feel_bodies(), each step, asleep or not: a box query over the hollow): each
+## takes room in the water (TankWater.add_room()), so its level rises round them, and moving they
+## push up waves. Characters in it wade and swim as in the water lying on the terrain
+## (GameCharacter.feel_water()), and drag the water near them along (their wake). A body falling in
+## fast splashes: a splash effect, a ring, and drops of its water thrown up and out (WaterDrops,
+## carrying their water); coming out fast, a smaller splash.
+##
 ## How much it holds is still worked out as for a flat surface: the plane through the lowest point
 ## of the rim, facing against the pull the water feels (smoothed over SHAKE_SMOOTHING): what is over
 ## it runs out there, taken out of the columns nearest that point.
@@ -100,6 +107,22 @@ const ROOF_DENSITY := 0.9
 ## the oldest. Each lasts RING_LIFE (s).
 const RING_SLOTS := 4
 const RING_LIFE := 1.6
+## A body falling into its water faster than SPLASH_SPEED (m/s, towards the water, as the rock
+## moves) splashes: a ring, the water_splash effect, and drops of its water thrown up and out
+## (a couple at SPLASH_SPEED, SPLASH_DROPS at FULL_SPLASH_SPEED, SPLASH_DROP_VOLUME m³ each) at
+## SPLASH_THROW of its speed, at most MAX_THROW. Coming out of it as fast, a smaller splash.
+const SPLASH_SPEED := 2.0
+const FULL_SPLASH_SPEED := 8.0
+const SPLASH_DROPS := 10
+const SPLASH_DROP_VOLUME := 0.002
+const SPLASH_THROW := 0.4
+## Drops are thrown no faster than this (m/s): most fall back into the water.
+const MAX_THROW := 4.0
+## A character moving through its water drags the water near it along (its wake): WAKE of the drag
+## between them (WaterPush.drag(), as the water near it would drag the character) goes to that water.
+const WAKE := 0.3
+## Water running slower than this (m/s) past a character doesn't push it.
+const PUSH_SPEED := 0.05
 
 ## The rock whose hollow this is.
 var rock: Rock
@@ -152,6 +175,13 @@ var _impacts := PackedVector4Array()
 var _impact_radii := PackedFloat32Array()
 var _next_impact := 0
 var _clock := 0.0
+## The bodies in its water: for each (instance id), [its bottom (rock space y) last step, how deep
+## it has stood in the water (m, 0 out of it), its middle (rock space), the room it took (column:
+## room), the water's level round it (rock space y)]. A body that hasn't moved in water lying still
+## takes the same room as before, without measuring it again.
+var _bodies: Dictionary[int, Array] = {}
+var _exclude: Array[RID] = []
+var _world: World
 
 
 ## Gives `target` a pocket for the hollow in its matter, or null when it has none worth keeping.
@@ -193,7 +223,15 @@ func _ready() -> void:
 	process_physics_priority = 1
 
 
+func _enter_tree() -> void:
+	_world = World.of(self)
+	if _world != null and not _world.water_pockets.has(self):
+		_world.water_pockets.append(self)
+
+
 func _exit_tree() -> void:
+	if _world != null:
+		_world.water_pockets.erase(self)
 	# The rock broke or fell out of the world: its water splashes where it was. (Not when the game
 	# closes: everything leaves the tree then.)
 	if not _discarded and held_volume() > EMPTY and rock != null and rock.is_queued_for_deletion():
@@ -209,7 +247,7 @@ func held_volume() -> float:
 func capacity() -> float:
 	var up_local := _local_up()
 	_measure(up_local)
-	return _tank.capacity(up_local, _rim_level)
+	return maxf(_tank.capacity(up_local, _rim_level) - _tank.room_volume(), 0.0)
 
 
 ## Height (m) of the middle of the water's surface in the world, or -INF when it holds none.
@@ -231,6 +269,25 @@ func surface_at(at: Vector3) -> float:
 	if height == -INF:
 		return -INF
 	return (xform * Vector3(local.x, height, local.z)).y
+
+
+## The water round a body of `radius` m at `at` (world space), for its buoyancy and drag
+## (PhysicalObject._float()): the water's velocity (world space: the rock's, plus its own flow
+## there) in x, y, z, and its surface's height round the body (world y) in w; w is -INF where it
+## has none.
+func water_round(at: Vector3, radius: float) -> Vector4:
+	if volume <= EMPTY or _tank == null or _flooded or _discarded or rock == null:
+		return Vector4(0.0, 0.0, 0.0, -INF)
+	var xform := rock.global_transform
+	var local := xform.affine_inverse() * at
+	if not custom_aabb.grow(radius).has_point(local):
+		return Vector4(0.0, 0.0, 0.0, -INF)
+	var level := _tank.level_around(local.x, local.z, radius, radius)
+	if level == -INF:
+		return Vector4(0.0, 0.0, 0.0, -INF)
+	_tank.sample(local.x, local.z, radius, local.y - radius, local.y + radius)
+	var flow := _last_velocity + xform.basis * Vector3(_tank.sampled_flow.x, 0.0, _tank.sampled_flow.y)
+	return Vector4(flow.x, flow.y, flow.z, (xform * Vector3(local.x, level, local.z)).y)
 
 
 ## Is its water asleep (not stepped: lying still)?
@@ -266,9 +323,9 @@ func fill(amount: float) -> void:
 	_measured_up = Vector3.ZERO
 
 
-## Water (`amount` m³ in a mass of water of `radius` m at `at`) falling into the hollow: takes what
-## fits. Returns the volume taken (m³).
-func catch_water(at: Vector3, amount: float, radius: float) -> float:
+## Water (`amount` m³ in a mass of water of `radius` m at `at`, moving at `velocity`) falling into
+## the hollow: takes what fits, which goes in with its velocity. Returns the volume taken (m³).
+func catch_water(at: Vector3, amount: float, radius: float, velocity := Vector3.ZERO) -> float:
 	if amount <= 0.0 or not can_catch(at, radius):
 		return 0.0
 	var taken := minf(amount, capacity() - held_volume())
@@ -276,18 +333,16 @@ func catch_water(at: Vector3, amount: float, radius: float) -> float:
 		return 0.0
 	# It goes in where it falls, heaped up there: the water runs out from there in waves, and a
 	# ring spreads.
-	var local := rock.global_transform.affine_inverse() * at
+	var xform := rock.global_transform
+	var local := xform.affine_inverse() * at
+	var moving := xform.basis.transposed() * (velocity - _last_velocity) if velocity != Vector3.ZERO else Vector3.ZERO
 	volume += taken
 	_flooded = false
-	_tank.add_at(local.x, local.z, taken, radius)
+	_tank.add_at(local.x, local.z, taken, radius, Vector2(moving.x, moving.z))
 	_tank.fit_to(volume)
 	visible = true
 	_measured_up = Vector3.ZERO
-	_impacts[_next_impact] = Vector4(local.x, local.z, _clock, clampf(taken / 0.1, 0.3, 1.0))
-	_impact_radii[_next_impact] = maxf(radius, 0.1)
-	_next_impact = (_next_impact + 1) % RING_SLOTS
-	_shader.set_shader_parameter(&"impacts", _impacts)
-	_shader.set_shader_parameter(&"impact_radii", _impact_radii)
+	_add_ring(local.x, local.z, clampf(taken / 0.1, 0.3, 1.0), maxf(radius, 0.1))
 	return taken
 
 
@@ -387,6 +442,7 @@ func _physics_process(delta: float) -> void:
 			_tank.lay(0.0, Vector3.UP)
 		volume = 0.0
 		visible = false
+		_forget_bodies()
 		if _pending > 0.0:
 			_pour(xform, velocity)
 		_update_mass()
@@ -399,7 +455,7 @@ func _physics_process(delta: float) -> void:
 	var up_local := to_local * _up
 	if up_local.dot(_measured_up) < STILL_TURN:
 		_measure(up_local)
-		var room := _tank.capacity(up_local, _rim_level)
+		var room := maxf(_tank.capacity(up_local, _rim_level) - _tank.room_volume(), 0.0)
 		if not floating and volume > room + 1e-6:
 			# What is over the lowest point of the rim runs out there.
 			var extra := volume - room
@@ -411,6 +467,8 @@ func _physics_process(delta: float) -> void:
 			_tank.take_near(lip.x, lip.z, out)
 			_tank.fit_to(volume)
 			_measured_up = Vector3.ZERO # Keep pouring next frame, even if it doesn't turn.
+	# Bodies in it take room, wade, swim and splash.
+	_feel_bodies(xform, delta, floating)
 	# The water moves, feeling gravity less the rock's acceleration (in free fall it floats: it keeps
 	# its shape and stays where it is in the rock).
 	if not floating:
@@ -750,6 +808,170 @@ func _use(hollow: Dictionary) -> void:
 	_shader.set_shader_parameter(&"impact_radii", _impact_radii)
 	_measured_up = Vector3.ZERO
 	_rim_level = INF
+
+#endregion
+
+#region Bodies in its water
+
+## The bodies in its water this step (see the class description): the room they take, what the
+## characters feel, their wakes and splashes. In free fall none: the water floats with the rock.
+func _feel_bodies(xform: Transform3D, delta: float, floating: bool) -> void:
+	var liquids := _world.liquids if _world != null else null
+	if floating or liquids == null or volume <= EMPTY:
+		_forget_bodies()
+		return
+	if _exclude.is_empty() or _exclude[0] != rock.get_rid():
+		_exclude = [rock.get_rid()]
+	var box := custom_aabb
+	var found := liquids.bodies_in(Transform3D(xform.basis, xform * box.get_center()), box.size, _exclude)
+	if found.is_empty() and _bodies.is_empty() and not _tank.has_room():
+		return
+	var taken: Dictionary[int, float] = {}
+	var present: Dictionary[int, bool] = {}
+	var to_rock := xform.affine_inverse()
+	_tank.set_rest(volume, xform.basis.transposed() * _up)
+	for body in found:
+		var character := body as GameCharacter
+		if character != null:
+			if not character.is_dead:
+				_feel_character(character, xform, to_rock, delta, taken, present)
+			continue
+		var object := body as PhysicalObject
+		if object != null and not object.is_dissolving() and not object.is_queued_for_deletion():
+			var bounds := WaterPush.bounds_of(object)
+			# (Its box in the world, about right in a rock lying upright enough.)
+			_in_water(object, to_rock * bounds.get_center(), bounds.size * 0.5, false, object.get_volume(), object.mass, object.linear_velocity, to_rock.basis, delta, taken, present)
+	for id: int in _bodies.keys():
+		if not present.has(id):
+			_bodies.erase(id)
+	_tank.set_room(taken, delta)
+
+
+## What `character` does in the water and the water to it: it takes room (an upright cylinder as
+## at the water lying on the terrain: WaterField.CHARACTER_RADIUS), wades or swims in it, drifting
+## with it, and drags the water near it along. Wading, the water running past pushes it (WaterPush:
+## hard enough, it knocks it off its feet), and loses what it gives. Only the water's own running
+## counts, as far as it runs faster than the character the same way: walking through still water
+## pushes nothing (the legs take that: the character wades slower), walking against a current
+## pushes no harder than the current alone.
+func _feel_character(character: GameCharacter, xform: Transform3D, to_rock: Transform3D, delta: float, taken: Dictionary[int, float], present: Dictionary[int, bool]) -> void:
+	var feet := to_rock * character.global_position
+	var height := character.get_body_height()
+	var r := WaterField.CHARACTER_RADIUS
+	var level := _in_water(character, feet + Vector3.UP * height * 0.5, Vector3(r, height * 0.5, r), true, PI * r * r * height, character.mass, character.velocity, to_rock.basis, delta, taken, present)
+	if level == -INF:
+		return
+	var radius := character.get_body_radius()
+	_tank.sample(feet.x, feet.z, radius + _tank.cell, feet.y, feet.y + height)
+	var flow := Vector3(_tank.sampled_flow.x, 0.0, _tank.sampled_flow.y)
+	character.feel_water((xform * Vector3(feet.x, level, feet.z)).y, _last_velocity + xform.basis * flow)
+	if _tank.sampled_mass <= 0.0:
+		return
+	var water_mass := _tank.sampled_mass
+	var area := 2.0 * radius * _tank.sampled_wetted
+	var moving := to_rock.basis * (character.velocity - _last_velocity)
+	var change := WaterPush.drag(moving, flow, area, water_mass, delta) * WAKE
+	var speed := Vector2(flow.x, flow.z).length()
+	if speed > PUSH_SPEED and not character.is_swimming():
+		# (Swimming, it drifts with the water instead: GameCharacter.get_current().)
+		var along := flow / speed
+		var closing := clampf((flow - moving).dot(along), 0.0, speed)
+		var given := WaterPush.drag(along * closing, Vector3.ZERO, area, character.mass, delta) * character.mass
+		if given != Vector3.ZERO:
+			var impulse := xform.basis * given
+			WaterPush.push_character(character, impulse, impulse.length() / delta)
+			change -= given / water_mass
+	if change.length_squared() > 1e-6:
+		_tank.push_near(feet.x, feet.z, radius + _tank.cell, Vector2(change.x, change.z))
+
+
+## A body (`body`, of `body_volume` m³ and `mass` kg, moving at `velocity`) filling an ellipsoid
+## (an upright cylinder if `upright`) round `center` with half sizes `half` (rock space; `to_rock`
+## turns directions into rock space): if it stands in the water, it takes room in it (added to
+## `taken`); falling in or coming out fast, it splashes. Returns the water's level round it (rock
+## space y), or -INF when it isn't in the water.
+func _in_water(body: PhysicsBody3D, center: Vector3, half: Vector3, upright: bool, body_volume: float, mass: float, velocity: Vector3, to_rock: Basis, delta: float, taken: Dictionary[int, float], present: Dictionary[int, bool]) -> float:
+	var id := body.get_instance_id()
+	present[id] = true
+	var state: Array = _bodies.get(id, [])
+	var bottom := center.y - half.y
+	if not state.is_empty() and _tank.asleep and center.distance_squared_to(state[2]) < 1e-6:
+		# Still, in water lying still: the same room as before.
+		var kept: Dictionary[int, float] = state[3]
+		for c: int in kept:
+			taken[c] = taken.get(c, 0.0) + kept[c]
+		return state[4] if float(state[1]) > 0.0 else -INF
+	# How fast it moves towards the water (along the rock's up, as the rock moves).
+	var speed := (bottom - float(state[0])) / delta if not state.is_empty() else (to_rock * (velocity - _last_velocity)).y
+	var deepest: float = state[1] if not state.is_empty() else 0.0
+	var level := _tank.level_around(center.x, center.z, half.x, half.z)
+	var submerged := level - bottom if level > -INF else 0.0
+	var mine: Dictionary[int, float] = {}
+	if submerged > 0.0:
+		if deepest <= 0.0 and speed < -SPLASH_SPEED:
+			_splash_in(Vector3(center.x, level, center.z), -speed, mass, maxf(half.x, half.z), body_volume, body)
+		deepest = maxf(deepest, submerged)
+		var resting := _tank.rest_height(center.x, center.z) - bottom
+		_tank.add_room(mine, center, half, upright, body_volume * clampf(resting / maxf(half.y * 2.0, 0.01), 0.0, 1.0))
+		for c: int in mine:
+			taken[c] = taken.get(c, 0.0) + mine[c]
+	else:
+		if deepest > 0.05 and speed > SPLASH_SPEED and _world != null:
+			var at := rock.global_transform * Vector3(center.x, bottom, center.z)
+			_world.emit_effect(&"water_splash", at, {"speed": speed, "mass": mass, "radius": maxf(half.x, half.z), "volume": body_volume, "rising": true})
+		deepest = 0.0
+	_bodies[id] = [bottom, deepest, center, mine, level]
+	return level if submerged > 0.0 else -INF
+
+
+## A body fell into the water at `at` (rock space, on the surface) at `speed` (m/s): a splash
+## effect, a ring, and drops of the water thrown up and out (they don't touch `source`, the body,
+## for a moment).
+func _splash_in(at: Vector3, speed: float, mass: float, radius: float, body_volume: float, source: PhysicsBody3D) -> void:
+	_add_ring(at.x, at.z, clampf(speed / FULL_SPLASH_SPEED, 0.3, 1.0), maxf(radius, 0.2))
+	if _world == null:
+		return
+	var xform := rock.global_transform
+	_world.emit_effect(&"water_splash", xform * at, {"speed": speed, "mass": mass, "radius": radius, "volume": body_volume})
+	if _world.drops == null:
+		return
+	var share := clampf((speed - SPLASH_SPEED) / (FULL_SPLASH_SPEED - SPLASH_SPEED), 0.0, 1.0)
+	var count := 2 + roundi(share * (SPLASH_DROPS - 2))
+	var thrown := _tank.take_near(at.x, at.z, count * SPLASH_DROP_VOLUME)
+	if thrown <= 0.0:
+		return
+	volume -= thrown
+	var each := thrown / count
+	for k in count:
+		var angle := TAU * (k + randf() * 0.6) / count
+		var out := Vector3(cos(angle), 0.0, sin(angle))
+		var from := xform * (at + out * radius * 0.9 + Vector3.UP * 0.05)
+		var throw := xform.basis * (out * randf_range(0.3, 0.6) + Vector3.UP * randf_range(0.8, 1.0)) * minf(speed * SPLASH_THROW, MAX_THROW)
+		if not _world.drops.emit(from, _last_velocity + throw, each, source):
+			# Too many drops in the air: the rest stays in the water.
+			var left := each * (count - k)
+			volume += left
+			_tank.add_at(at.x, at.z, left, radius)
+			break
+	_tank.fit_to(volume)
+
+
+## No bodies in its water any more: they take no room.
+func _forget_bodies() -> void:
+	_bodies.clear()
+	if _tank != null and _tank.has_room():
+		_tank.set_room({}, 0.0)
+
+
+## A ring spreads from where something fell in (rock space x, z), `strength` (0..1) strong, `radius`
+## m wide.
+func _add_ring(x: float, z: float, strength: float, radius: float) -> void:
+	_impacts[_next_impact] = Vector4(x, z, _clock, strength)
+	_impact_radii[_next_impact] = radius
+	_next_impact = (_next_impact + 1) % RING_SLOTS
+	_shader.set_shader_parameter(&"impacts", _impacts)
+	_shader.set_shader_parameter(&"impact_radii", _impact_radii)
+
 
 #endregion
 

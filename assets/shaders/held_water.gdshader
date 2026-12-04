@@ -16,10 +16,11 @@ render_mode blend_mix, cull_back, depth_draw_opaque, specular_schlick_ggx;
 
 #include "res://assets/shaders/water_common.gdshaderinc"
 
-// The columns (TankWater): the water per column (m, over a whole column), its floor (rock space y)
-// and open share (the water stands depth / open deep), the flows between them along x and along z
-// (m/s), the number of columns along x and z, their width (m), and where the middle of column (0, 0)
-// is (rock space x, z).
+// The columns (TankWater): the water per column (m, over a whole column; where a body stands in it,
+// plus the room the body takes, so the surface meets the body at the water's level), its floor
+// (rock space y) and open share (the water stands depth / open deep), the flows between them along
+// x and along z (m/s), the number of columns along x and z, their width (m), and where the middle
+// of column (0, 0) is (rock space x, z).
 uniform sampler2D tank_depth : filter_nearest, repeat_disable;
 uniform sampler2D tank_floor : filter_nearest, repeat_disable;
 uniform sampler2D tank_open : filter_nearest, repeat_disable;

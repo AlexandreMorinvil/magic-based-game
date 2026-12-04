@@ -13,7 +13,9 @@ extends RigidBody3D
 ## - Lifetime: free objects resting for `rest_lifetime` dissolve (rocks never do); World also
 ##   caps their number.
 ## - Water: in the water a free object is pushed up by what it displaces (buoyancy: it sinks more
-##   slowly, as rock is heavier than water) and slowed down (drag).
+##   slowly, as rock is heavier than water) and slowed down (drag). That is the water lying on the
+##   terrain, or the water held in a rock's hollow (WaterPocket): there the drag is relative to that
+##   water, which moves with its rock and sloshes.
 
 signal impacted(target: Node, hit: Hit)
 
@@ -376,23 +378,33 @@ func set_highlight(mode: StringName) -> void:
 			mesh_instance.material_overlay = overlay
 
 
-## In the water: pushed up by the water it displaces and slowed down.
+## In the water: pushed up by the water it displaces and slowed down (relative to the water).
 func _float(state: PhysicsDirectBodyState3D) -> void:
-	var water := _world.water if _world != null else null
-	if water == null:
+	if _world == null:
 		return
 	var at := state.transform.origin
 	var r := get_radius()
-	var level := water.level_around(at, r + 0.35)
+	var water := _world.water
+	var level := water.level_around(at, r + 0.35) if water != null else -INF
+	# The water held in a rock's hollow it is in (not its own).
+	var flow := Vector3.ZERO
+	for pocket in _world.water_pockets:
+		if pocket.rock == self:
+			continue
+		var held := pocket.water_round(at, r)
+		if held.w > level:
+			level = held.w
+			flow = Vector3(held.x, held.y, held.z)
 	if level <= at.y - r:
 		return
-	if state.linear_velocity.length_squared() < 0.01 and state.angular_velocity.length_squared() < 0.01 and state.get_contact_count() > 0:
+	if (state.linear_velocity - flow).length_squared() < 0.01 and state.angular_velocity.length_squared() < 0.01 and state.get_contact_count() > 0:
 		return # Lying still on the bottom: touching its velocity would keep it from ever resting.
 	var share := clampf((level - (at.y - r)) / (2.0 * r), 0.0, 1.0)
 	var lift := WaterField.DENSITY * get_volume() * share * get_free_gravity() / maxf(mass, 0.1)
 	state.linear_velocity += Vector3.UP * lift * state.step
-	var drag := (WATER_DRAG + WATER_SPEED_DRAG * state.linear_velocity.length()) * share
-	state.linear_velocity *= exp(-drag * state.step)
+	var relative := state.linear_velocity - flow
+	var drag := (WATER_DRAG + WATER_SPEED_DRAG * relative.length()) * share
+	state.linear_velocity = flow + relative * exp(-drag * state.step)
 	state.angular_velocity *= exp(-WATER_SPIN_DRAG * share * state.step)
 
 

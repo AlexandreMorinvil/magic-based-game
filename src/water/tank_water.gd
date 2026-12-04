@@ -21,11 +21,19 @@ extends RefCounted
 ## Moving the water is shared with the wave (ShallowWater): velocities on the faces between
 ## columns, then the water moves, never more out of a column than it holds.
 ##
+## Bodies in its water (characters, rocks: its owner finds them) take room in the columns they stand
+## in (`room`, m over a whole column, as `depth`): it lifts those columns' surface as water would,
+## so the water runs out from under them and its level rises round them by what they displace, and
+## a body moving through it pushes up waves. A body falling in pushes the water out in a ring.
+## The room is measured up to the water's resting surface (set_rest()), and changes at most at
+## ROOM_RATE. Moving bodies drag the water near them along too (push_near()): their wake.
+##
 ## Asleep, it isn't stepped and costs nothing: it falls asleep once its water has hardly moved for
-## SLEEP_TIME, and its owner wakes it (wake()) when the pull it feels changes, or water comes in.
+## SLEEP_TIME, and its owner wakes it (wake()) when the pull it feels changes, or water comes in, or
+## the room bodies take changes.
 ##
 ## The owner holds the true volume: after each step the columns are scaled back to it, so rounding
-## never makes or loses water. Drawn by WaterPocket (held_water.gdshader), from textures of its
+## never makes or loses water (the room bodies take isn't water: it is never scaled). Drawn by WaterPocket (held_water.gdshader), from textures of its
 ## columns uploaded after each step (upload()).
 
 ## Pull of gravity (m/s²).
@@ -64,6 +72,14 @@ const SLEEP_TIME := 0.5
 ## Tipped so far that its up points less than this far above the water's level (the y of the up the
 ## water feels, in the rock's space), the hollow holds no water.
 const MIN_UP := 0.05
+## The room bodies take in a column changing by less than this (m, over a whole column) is left as
+## it was: it doesn't wake the water (a body bobbing gently).
+const ROOM_CHANGE := 0.002
+## The room a body takes in a column changes at most this fast (m/s, over a whole column): the water
+## in it is pushed out over a few steps, and flows back in as the body leaves. (All at once, a column
+## a wading body stepped into rose by nearly its whole depth in one step, and the water heaped up
+## ahead of it into a wall; one it left was a hole down to the floor until the water ran back in.)
+const ROOM_RATE := 2.0
 
 ## Width (m) of a column, columns along x and along z, and where the middle of column (0, 0) is
 ## (rock space x, z).
@@ -84,6 +100,15 @@ var _inverse_open := PackedFloat32Array()
 ## Height of each column's surface (rock space y; WALL for walls), worked out at the start of each
 ## move.
 var _surface := PackedFloat32Array()
+## Room bodies take in each column (m, over a whole column), and the columns where it isn't zero.
+var room := PackedFloat32Array()
+var _room_columns := PackedInt32Array()
+## What the water near a body is like, as sample() last found it: its mass (kg) at the body's
+## height, its mean velocity (m/s, rock space x and z), and the deepest it stands against the body
+## (m).
+var sampled_mass := 0.0
+var sampled_flow := Vector2.ZERO
+var sampled_wetted := 0.0
 var u := PackedFloat32Array()
 var w := PackedFloat32Array()
 var _scale := PackedFloat32Array()
@@ -109,6 +134,12 @@ var _sorted := PackedFloat32Array()
 var _open_sums := PackedFloat64Array()
 var _sums := PackedFloat64Array()
 var _up_y := 1.0
+## The water's resting surface (set_rest()): the volume and "up" it was found for, its level along
+## that up, and the up's y (at least MIN_UP).
+var _rest_volume := -1.0
+var _rest_up := Vector3.UP
+var _rest_level := 0.0
+var _rest_up_y := 1.0
 ## Its columns as textures, for the shader: depth, floor, open share, flows along x and along z.
 var _depth_image: Image
 var _u_image: Image
@@ -136,6 +167,7 @@ static func from_columns(columns: Dictionary) -> TankWater:
 	tank._inverse_open.resize(count)
 	tank._surface.resize(count)
 	tank._surface.fill(WALL)
+	tank.room.resize(count)
 	tank.u.resize((tank.length + 1) * tank.width)
 	tank.w.resize(tank.length * (tank.width + 1))
 	for c in count:
@@ -200,6 +232,76 @@ func get_bounds(top: float) -> AABB:
 	var corner := Vector3(origin.x - cell, low - 0.5, origin.y - cell)
 	return AABB(corner, Vector3((length + 1) * cell, maxf(top - low, 0.0) + 1.0, (width + 1) * cell))
 
+
+## Room (m³) bodies take in its water.
+func room_volume() -> float:
+	var sum := 0.0
+	for c in _room_columns:
+		sum += room[c]
+	return sum * area
+
+
+## Height (rock space y) of its water's surface round a body standing over the point (rock space x,
+## z), `radius_x` and `radius_z` m across: the highest surface just round it (under it, its own room
+## lifts the water), or else the highest under it. -INF where it has no water.
+func level_around(x: float, z: float, radius_x: float, radius_z: float) -> float:
+	var rx := maxf(radius_x, cell * 1.05)
+	var rz := maxf(radius_z, cell * 1.05)
+	var i0 := maxi(floori((x - rx - origin.x) / cell) - 1, 1)
+	var i1 := mini(ceili((x + rx - origin.x) / cell) + 1, length - 2)
+	var j0 := maxi(floori((z - rz - origin.y) / cell) - 1, 1)
+	var j1 := mini(ceili((z + rz - origin.y) / cell) + 1, width - 2)
+	var level := -INF
+	var under := -INF
+	for j in range(j0, j1 + 1):
+		var dz := (origin.y + j * cell - z) / rz
+		for i in range(i0, i1 + 1):
+			var c := j * length + i
+			var h := depth[c]
+			if h <= DRY:
+				continue
+			var dx := (origin.x + i * cell - x) / rx
+			if dx * dx + dz * dz >= 1.0:
+				level = maxf(level, floors[c] + (h + room[c]) * _inverse_open[c])
+			else:
+				under = maxf(under, floors[c] + h * _inverse_open[c])
+	return level if level > -INF else under
+
+
+## Looks at the water within `radius` m of the point (rock space x, z), between the heights
+## `bottom` and `top` (rock space y): its mass, mean velocity and how deep it stands against a body
+## there (the sampled_* variables).
+func sample(x: float, z: float, radius: float, bottom: float, top: float) -> void:
+	var r := maxf(radius, cell * 0.75)
+	var i0 := maxi(floori((x - r - origin.x) / cell), 1)
+	var i1 := mini(ceili((x + r - origin.x) / cell), length - 2)
+	var j0 := maxi(floori((z - r - origin.y) / cell), 1)
+	var j1 := mini(ceili((z + r - origin.y) / cell), width - 2)
+	var held := 0.0
+	var momentum := Vector2.ZERO
+	var wetted := 0.0
+	var r2 := r * r
+	var row_faces := length + 1
+	for j in range(j0, j1 + 1):
+		var dz := origin.y + j * cell - z
+		for i in range(i0, i1 + 1):
+			var dx := origin.x + i * cell - x
+			if dx * dx + dz * dz > r2:
+				continue
+			var c := j * length + i
+			var h := depth[c]
+			if h <= DRY:
+				continue
+			var e := minf(floors[c] + (h + room[c]) * _inverse_open[c], top) - maxf(floors[c], bottom)
+			if e <= 0.0:
+				continue
+			held += e * open[c]
+			momentum += Vector2(u[j * row_faces + i] + u[j * row_faces + i + 1], w[c] + w[c + length]) * (0.5 * e * open[c])
+			wetted = maxf(wetted, e)
+	sampled_mass = held * cell * cell * WaterField.DENSITY
+	sampled_flow = momentum / held if held > 0.0 else Vector2.ZERO
+	sampled_wetted = wetted
+
 #endregion
 
 #region Water in and out
@@ -232,8 +334,10 @@ func capacity(up: Vector3, level: float) -> float:
 	return maxf(_open_sums[n] * level - _sums[n], 0.0) * area / _up_y
 
 
-## `volume` m³ of water comes in, spread over `radius` m round the point (rock space x, z).
-func add_at(x: float, z: float, volume: float, radius: float) -> void:
+## `volume` m³ of water comes in, spread over `radius` m round the point (rock space x, z), moving
+## at `velocity` (m/s, rock space x and z): the water where it goes in takes on its velocity, as much
+## as it is of the water there.
+func add_at(x: float, z: float, volume: float, radius: float, velocity := Vector2.ZERO) -> void:
 	if volume <= 0.0 or fluid.is_empty():
 		return
 	var r := maxf(radius, cell * 1.5)
@@ -257,9 +361,21 @@ func add_at(x: float, z: float, volume: float, radius: float) -> void:
 				nearest = k
 		weights[nearest] = 1.0
 		total = 1.0
+	var row_faces := length + 1
+	var moving := velocity != Vector2.ZERO
 	for k in fluid.size():
 		if weights[k] > 0.0:
-			depth[fluid[k]] += volume * weights[k] / total / area
+			var c := fluid[k]
+			var added := volume * weights[k] / total / area
+			var before := depth[c]
+			depth[c] = before + added
+			if moving:
+				var share := added / (before + added)
+				var f := (c / length) * row_faces + c % length
+				u[f] = lerpf(u[f], velocity.x, share)
+				u[f + 1] = lerpf(u[f + 1], velocity.x, share)
+				w[c] = lerpf(w[c], velocity.y, share)
+				w[c + length] = lerpf(w[c + length], velocity.y, share)
 	wake()
 
 
@@ -322,6 +438,135 @@ func fit_to(volume: float) -> void:
 
 #endregion
 
+#region Bodies in its water
+
+## Sets the water's resting surface (see rest_height()): the plane facing `up` (rock space) under
+## which its columns hold `volume` m³. Nothing to do if neither changed much.
+func set_rest(volume: float, up: Vector3) -> void:
+	if absf(volume - _rest_volume) < 1e-5 and up.dot(_rest_up) > 0.999999:
+		return
+	_rest_volume = volume
+	_rest_up = up
+	_sort_for(up)
+	_rest_level = _level_for(volume)
+	_rest_up_y = maxf(up.y, MIN_UP)
+
+
+## Height (rock space y) of the water's resting surface (set_rest()) over the point (rock space x, z).
+func rest_height(x: float, z: float) -> float:
+	return (_rest_level - _rest_up.x * x - _rest_up.z * z) / _rest_up_y
+
+
+## Adds to `taken` (column: room, m over a whole column) the room a body takes in the water: a
+## body filling an ellipsoid (an upright cylinder if `upright`) round `center` with half sizes
+## `half` (rock space), whose part under the water is `wanted` m³ (rocks aren't ellipsoids). As
+## much room as that, spread over the columns under it as deep as it stands in each, up to the
+## water's resting surface (rest_height()), so the water it displaces is its own volume under the
+## water. (Measured against the surface as it is, sloshing would change the room each step, and the
+## room the sloshing: it would never settle.)
+func add_room(taken: Dictionary[int, float], center: Vector3, half: Vector3, upright: bool, wanted: float) -> void:
+	if wanted <= 0.0:
+		return
+	var rx := maxf(half.x, cell * 1.05)
+	var rz := maxf(half.z, cell * 1.05)
+	var i0 := maxi(ceili((center.x - rx - origin.x) / cell), 1)
+	var i1 := mini(floori((center.x + rx - origin.x) / cell), length - 2)
+	var j0 := maxi(ceili((center.z - rz - origin.y) / cell), 1)
+	var j1 := mini(floori((center.z + rz - origin.y) / cell), width - 2)
+	var columns := PackedInt32Array()
+	var heights := PackedFloat32Array()
+	var displaced := 0.0
+	for j in range(j0, j1 + 1):
+		var dz := (origin.y + j * cell - center.z) / rz
+		for i in range(i0, i1 + 1):
+			var c := j * length + i
+			if floors[c] >= WALL:
+				continue
+			var dx := (origin.x + i * cell - center.x) / rx
+			var reach := dx * dx + dz * dz
+			if reach >= 1.0:
+				continue
+			var low := center.y - half.y
+			var high := center.y + half.y
+			if not upright:
+				var chord := half.y * sqrt(1.0 - reach)
+				low = center.y - chord
+				high = center.y + chord
+			var level := rest_height(origin.x + i * cell, origin.y + j * cell)
+			var height := minf(high, level) - maxf(low, floors[c])
+			if height <= 0.0:
+				continue
+			columns.append(c)
+			heights.append(height * open[c])
+			displaced += height * open[c]
+	if displaced <= 0.0:
+		return
+	var scale := clampf(wanted / (displaced * area), 0.15, 1.5)
+	for k in columns.size():
+		var c := columns[k]
+		var most := maxf(rest_height(origin.x + (c % length) * cell, origin.y + (c / length) * cell) - floors[c], 0.0) * open[c]
+		taken[c] = minf(taken.get(c, 0.0) + heights[k] * scale, most)
+
+
+## The room bodies take in its columns is now `taken` (column: room, m over a whole column; columns
+## not in it: none; it may be changed), changing no faster than ROOM_RATE in a step of `dt` s (at
+## once for `dt` 0). Changes smaller than ROOM_CHANGE are left out; any other wakes it.
+func set_room(taken: Dictionary[int, float], dt: float) -> void:
+	var most := ROOM_RATE * dt if dt > 0.0 else INF
+	for c in _room_columns:
+		if not taken.has(c):
+			taken[c] = 0.0
+	var changed := false
+	var columns := PackedInt32Array()
+	for c: int in taken:
+		var wanted: float = taken[c]
+		var now := room[c]
+		if absf(wanted - now) > ROOM_CHANGE or (wanted == 0.0 and now > 0.0):
+			var value := clampf(wanted, now - most, now + most)
+			changed = changed or absf(value - now) > ROOM_CHANGE
+			room[c] = value
+		if room[c] > 0.0:
+			columns.append(c)
+	_room_columns = columns
+	if changed:
+		stir()
+
+
+## Do bodies take room in its water?
+func has_room() -> bool:
+	return not _room_columns.is_empty()
+
+
+## Speeds up the water within `radius` m of the point (rock space x, z) by `change` (m/s, rock space
+## x and z): the faces beside its wet columns there (a face between dry columns stays still). Water
+## asleep wakes only for a change of SLEEP_SPEED or more.
+func push_near(x: float, z: float, radius: float, change: Vector2) -> void:
+	if change == Vector2.ZERO or (asleep and change.length() < SLEEP_SPEED):
+		return
+	var r := maxf(radius, cell * 0.75)
+	var i0 := maxi(floori((x - r - origin.x) / cell), 1)
+	var i1 := mini(ceili((x + r - origin.x) / cell), length - 2)
+	var j0 := maxi(floori((z - r - origin.y) / cell), 1)
+	var j1 := mini(ceili((z + r - origin.y) / cell), width - 2)
+	var r2 := r * r
+	var row_faces := length + 1
+	for j in range(j0, j1 + 1):
+		var dz := origin.y + j * cell - z
+		for i in range(i0, i1 + 1):
+			var dx := origin.x + i * cell - x
+			var c := j * length + i
+			if dx * dx + dz * dz > r2 or depth[c] <= DRY:
+				continue
+			# Each face is shared by two columns: half the change from each side.
+			var f := j * row_faces + i
+			u[f] = clampf(u[f] + change.x * 0.5, -MAX_SPEED, MAX_SPEED)
+			u[f + 1] = clampf(u[f + 1] + change.x * 0.5, -MAX_SPEED, MAX_SPEED)
+			w[c] = clampf(w[c] + change.y * 0.5, -MAX_SPEED, MAX_SPEED)
+			w[c + length] = clampf(w[c + length] + change.y * 0.5, -MAX_SPEED, MAX_SPEED)
+	stir()
+
+#endregion
+
 #region Stepping
 
 ## Wakes it: it steps again.
@@ -330,6 +575,16 @@ func wake() -> void:
 	_quiet_time = 0.0
 	_fastest = INF
 	dirty = true
+
+
+## Something in it moved (a body): asleep, it wakes; awake, it stays awake a while longer (its
+## settling isn't cut short, as wake() would).
+func stir() -> void:
+	if asleep:
+		wake()
+	else:
+		_quiet_time = 0.0
+		dirty = true
 
 
 ## One physics step of `dt` s, the water feeling `pull` (m/s², rock space). Then its columns are
@@ -370,7 +625,7 @@ func _move(dt: float, ax: float, az: float, g_n: float) -> float:
 	var friction := FRICTION * dt
 	var fastest := 0.0
 	for c in fluid:
-		_surface[c] = floors[c] + depth[c] * _inverse_open[c]
+		_surface[c] = floors[c] + (depth[c] + room[c]) * _inverse_open[c]
 	# Along x: the face between columns i - 1 and i of each row. (The ring of walls is never wet.)
 	for j in range(1, width - 1):
 		var row := j * length
@@ -386,8 +641,9 @@ func _move(dt: float, ax: float, az: float, g_n: float) -> float:
 				continue
 			var ea := _surface[a]
 			var eb := _surface[b]
-			# A dry column with its floor above the water beside it takes none, and gives none.
-			if (hb <= DRY and floors[b] >= ea) or (ha <= DRY and floors[a] >= eb):
+			# A dry column with its floor (or the body standing in it) above the water beside it takes
+			# none, and gives none.
+			if (hb <= DRY and eb >= ea) or (ha <= DRY and ea >= eb):
 				u[f] = 0.0
 				continue
 			var v := (u[f] + push_x - gdt * (eb - ea)) * damp
@@ -408,7 +664,7 @@ func _move(dt: float, ax: float, az: float, g_n: float) -> float:
 				continue
 			var ea := _surface[a]
 			var eb := _surface[b]
-			if (hb <= DRY and floors[b] >= ea) or (ha <= DRY and floors[a] >= eb):
+			if (hb <= DRY and eb >= ea) or (ha <= DRY and ea >= eb):
 				w[b] = 0.0
 				continue
 			var v := (w[b] + push_z - gdt * (eb - ea)) * damp
@@ -469,12 +725,19 @@ func _level_for(volume: float) -> float:
 
 #region Drawing
 
-## Uploads its columns to its textures if they changed (plain copies, no loop over them here).
+## Uploads its columns to its textures if they changed (plain copies, no loop over them here but
+## over the columns bodies stand in). Where a body stands, the surface is drawn as high as its room
+## lifts it (inside the body, out of sight), so the water meets the body at its level.
 func upload() -> void:
 	if not dirty:
 		return
 	dirty = false
-	_depth_image.set_data(length, width, false, Image.FORMAT_RF, depth.to_byte_array())
+	var drawn := depth
+	if not _room_columns.is_empty():
+		drawn = depth.duplicate()
+		for c in _room_columns:
+			drawn[c] += room[c]
+	_depth_image.set_data(length, width, false, Image.FORMAT_RF, drawn.to_byte_array())
 	depth_texture.update(_depth_image)
 	_u_image.set_data(length + 1, width, false, Image.FORMAT_RF, u.to_byte_array())
 	u_texture.update(_u_image)

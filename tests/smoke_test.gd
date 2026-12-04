@@ -3516,7 +3516,7 @@ func _test_hollow_rocks() -> void:
 	_check("the cistern cut free collides as its floor and four walls", piece.parts.size() == 5 and shapes == 5, "%d parts, %d shapes" % [piece.parts.size(), shapes])
 	await _frames(20)
 	var stone := Rock.new()
-	stone.build(Vector3(0.5, 0.4, 0.5), 3)
+	stone.build(Vector3(0.5, 0.4, 0.5), 3, 150.0) # (A stone's weight: lighter than water, it would float.)
 	stone.position = Vector3(Arena.CISTERN_CENTER.x, 4.0, Arena.CISTERN_CENTER.y)
 	world.spawn(stone, stone.kind)
 	stone.reset_physics_interpolation()

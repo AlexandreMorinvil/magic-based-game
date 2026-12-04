@@ -354,7 +354,7 @@ func deposit(at: Vector3, water_volume: float, radius: float, speed: float, rock
 	if rock != null:
 		var pocket := WaterPocket.attach(rock)
 		if pocket != null:
-			amount -= pocket.catch_water(at, amount, radius)
+			amount -= pocket.catch_water(at, amount, radius, velocity)
 	var water := _world.water if _world != null else null
 	if amount > 0.0 and water != null:
 		water.add(at, amount, maxf(radius * LANDING_SPREAD, water.cell_size), velocity)

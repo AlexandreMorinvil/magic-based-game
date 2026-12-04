@@ -228,12 +228,13 @@ func _held_object_room() -> float:
 	return clampf((held.get_radius() - 0.7) * 1.2, 0.0, 5.0)
 
 
-## Height of the water surface under the camera, or -INF where there is none.
+## Height of the water surface under the camera (the water lying on the terrain, or held in a
+## rock), or -INF where there is none.
 func _water_level_at(spot: Vector3) -> float:
 	var character := target as GameCharacter
-	if character == null or character.world == null or character.world.water == null:
+	if character == null or character.world == null:
 		return -INF
-	return character.world.water.level_near(spot, 0.3)
+	return character.world.water_level_near(spot, 0.3)
 
 
 func _target_fov() -> float:

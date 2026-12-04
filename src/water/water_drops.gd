@@ -236,7 +236,7 @@ func _land(k: int, at: Vector3, collider: Object, normal := Vector3.UP) -> void:
 		# (Water that ran out of a rock's hollow doesn't fall back into it.)
 		var pocket := WaterPocket.attach(rock)
 		if pocket != null:
-			amount -= pocket.catch_water(at, amount, _radii[k])
+			amount -= pocket.catch_water(at, amount, _radii[k], _velocities[k])
 	var water := _world.water if _world != null else null
 	if amount > 0.0 and water != null:
 		water.add(at, amount, water.cell_size, _velocities[k])
