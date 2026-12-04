@@ -86,6 +86,10 @@ const WALL_SINK := 0.2
 const WALL_GROUND_SAMPLES := 5
 const WALL_GROUND_DROP := 0.6
 const WALL_LIFT_DEAD_ZONE := 0.2
+## Standing on the ground, a wall has a foot (LiquidShell.grounded): gone once it is lifted
+## WALL_FOOT_LIFT (m) off, and it comes and goes over WALL_FOOT_TIME (s).
+const WALL_FOOT_LIFT := 0.4
+const WALL_FOOT_TIME := 0.3
 ## Water (m³) a click draws as giant water (changed with the mouse wheel).
 var giant_volume := 60.0
 ## Giant water for this caster only, whatever `giant` says: -1 follows `giant` (the G key), 0 is
@@ -94,6 +98,8 @@ var giant_override := -1
 ## The giant water held.
 var shell: LiquidShell
 var _giant_distance := 0.0
+## How far (m) the wall held is lifted off the ground (see _giant_hold_point()).
+var _wall_lift := 0.0
 
 
 ## Is giant water on for this caster (see `giant` and `giant_override`)?
@@ -482,6 +488,11 @@ func _tick_holding_shell(intent: CharacterIntent, trigger: IntentButton, seconda
 		var s := smoothstep(0.0, 1.0, clampf(_rise_time / rise, 0.0, 1.0))
 		var lift := _rise_from + Vector3.UP * (data.rise_height + 1.0)
 		center = _rise_from.lerp(lift, s).lerp(lift.lerp(center, s), s)
+	# A wall on the ground has its foot once it has risen and come down there.
+	var footing := 0.0
+	if shell.form == LiquidShell.Form.WALL and _rise_time >= rise:
+		footing = clampf(1.0 - _wall_lift / WALL_FOOT_LIFT, 0.0, 1.0)
+	shell.grounded = move_toward(shell.grounded, footing, delta / WALL_FOOT_TIME)
 	var wanted_velocity := Vector3.ZERO
 	if _last_center.is_finite():
 		wanted_velocity = ((center - _last_center) / maxf(delta, 1e-4)).limit_length(GIANT_MAX_FORM_SPEED)
@@ -515,7 +526,8 @@ func _giant_hold_point(intent: CharacterIntent, flat: Vector3) -> Vector3:
 	var point := feet + flat * distance
 	if shell.form == LiquidShell.Form.WALL:
 		var ground := _ground_under(point, Vector3.UP.cross(flat).normalized() * half.x, feet.y)
-		point.y = ground + half.y - WALL_SINK + maxf(intent.aim_direction.y - WALL_LIFT_DEAD_ZONE, 0.0) * distance
+		_wall_lift = maxf(intent.aim_direction.y - WALL_LIFT_DEAD_ZONE, 0.0) * distance
+		point.y = ground + half.y - WALL_SINK + _wall_lift
 	else:
 		point.y = feet.y + half.y + 0.5 + maxf(intent.aim_direction.y, 0.0) * distance
 	return point

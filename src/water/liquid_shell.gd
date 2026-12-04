@@ -86,6 +86,22 @@ const HANDOFF_VOLUME := 0.35
 ## ellipsoid, towards 0: a box).
 const WALL_PROPORTIONS := Vector3(5.5, 2.6, 0.8)
 const WALL_SQUARENESS := 0.45
+## Held standing on the ground (see grounded), a wall has a foot, as water rising out of the ground
+## rather than a rounded edge resting on it: it sweeps out towards its bottom (concave), up to
+## WALL_FOOT_FLARE of its thickness wider at its very bottom, fading over WALL_FOOT_HEIGHT of its
+## height, and narrows by WALL_TAPER of its thickness from its bottom to its top. Its ends widen by
+## as much (m) as its faces. Its lower half is square-edged (its rounded edges widened out to its
+## middle's width and thickness, but the bottom's by at most WALL_FOOT_SQUARING times). It is made
+## thinner throughout to hold the same water.
+const WALL_FOOT_FLARE := 1.5
+const WALL_FOOT_HEIGHT := 0.12
+const WALL_TAPER := 0.3
+const WALL_FOOT_SQUARING := 1.6
+## Telling where a vertical line goes through a footed wall (see _footed_chord()): the heights (in
+## its shape's frame: -1 its bottom, 1 its top) looked at for a point of the line in its water, and
+## the times each end is narrowed down.
+const FOOT_CHORD_SAMPLES := [-0.96, -0.9, -0.8, -0.6, -0.3, 0.0, 0.4]
+const FOOT_CHORD_NARROWING := 6
 ## Held, the bender's control keeps the water stirring: each point's place on the form moves in and
 ## out by up to AGITATION of its size (the cube root of its volume), in slow lumps (AGITATION_RATE,
 ## 1/s): it lives, rather than standing still as glass.
@@ -145,6 +161,10 @@ static var _nb := PackedInt32Array()
 ## Each form's points for 1 m³ of water, and its half size then.
 static var _unit_forms: Dictionary[int, PackedVector3Array] = {}
 static var _unit_half: Dictionary[int, Vector3] = {}
+## A footed wall's points for 1 m³ of water (see WALL_FOOT_FLARE, _footed_wall_form()), and the share
+## its thickness is made thinner by.
+static var _footed_wall := PackedVector3Array()
+static var _foot_thin := 1.0
 ## (REFERENCE_EDGE / this mesh's mean edge)²: scales tension and viscosity to the mesh.
 static var _mesh_scale := 1.0
 ## The mesh every shell is drawn with (see _build_draw_mesh()).
@@ -166,6 +186,9 @@ var grip := 40.0
 var stiffness := 18.0
 var damping := 5.0
 var shaping := 60.0
+## Held as a wall, how much it stands on the ground (0 to 1; the bender sets it): that much of the way
+## from a plain wall to a footed one (see WALL_FOOT_FLARE), drawn and as its shape.
+var grounded := 0.0
 
 ## Time (ms) its last physics step took, and its last redraw.
 var last_step_ms := 0.0
@@ -234,6 +257,9 @@ var _merge_volume := 0.0
 ## is square-edged as it is drawn (2 / WALL_SQUARENESS), so its corners are water too.
 var _inverse := Basis.IDENTITY
 var _power := 2.0
+## A wall held standing on the ground: how footed its shape is, as of its last step (see grounded;
+## 0 otherwise). The foot changes the shape's width and thickness with height (_foot_widths()).
+var _foot := 0.0
 ## Rocks (instance ids) in its water last step: a rock coming in fast splashes.
 var _wet_rocks: Dictionary[int, bool] = {}
 
@@ -390,8 +416,12 @@ func step(delta: float) -> void:
 	var middle := _center
 	_time += delta
 	var stir := _time * AGITATION_RATE
+	var footing := clampf(grounded, 0.0, 1.0) if held and form == Form.WALL else 0.0
+	var footed := PackedVector3Array()
 	if held:
 		unit = _unit_form(form)
+		if footing > 0.0:
+			footed = _footed_wall_form()
 		size = pow(_volume, 1.0 / 3.0)
 		carry = (form_center - middle) * stiffness
 	# Forces, and where each point would go.
@@ -411,7 +441,8 @@ func step(delta: float) -> void:
 		if held:
 			var u := _rest[i]
 			var lump := (sin(u.x * 3.1 + u.y * 1.3 + stir) + sin(u.y * 3.7 - u.z * 2.2 - stir * 1.3) + sin(u.z * 4.3 + u.x * 2.9 + stir * 0.7)) * (AGITATION * size / 3.0)
-			var target := middle + form_basis * (unit[i] * size + u * lump)
+			var place := unit[i] if footed.is_empty() else unit[i].lerp(footed[i], footing)
+			var target := middle + form_basis * (place * size + u * lump)
 			acc += (carry + (target - p) * shaping + (form_velocity - v) * damping).limit_length(top)
 		else:
 			acc += fall
@@ -455,6 +486,7 @@ func step(delta: float) -> void:
 	_velocity = velocity_sum / n
 	_inverse = _ellipsoid_inverse()
 	_power = _shape_power()
+	_foot = footing
 	if not held and merge_into == null:
 		if _landed_time < INF:
 			_landed_time += delta
@@ -873,6 +905,9 @@ func _shape_power() -> float:
 func _shape(q: Vector3) -> float:
 	if _power == 2.0:
 		return q.length_squared()
+	if _foot > 0.0:
+		var widths := _foot_widths(q.y, _foot)
+		q = Vector3(q.x / widths.x, q.y, q.z / widths.y)
 	return pow(absf(q.x), _power) + pow(absf(q.y), _power) + pow(absf(q.z), _power)
 
 
@@ -882,7 +917,43 @@ func _shape_gradient(q: Vector3) -> Vector3:
 	if _power == 2.0:
 		return q
 	var e := _power - 1.0
+	if _foot > 0.0:
+		# Footed, its width and thickness change with height: its foot's sweep leans the way out up.
+		var w := _foot_widths(q.y, _foot)
+		var s := Vector3(q.x / w.x, q.y, q.z / w.y)
+		var g := Vector3(signf(s.x) * pow(absf(s.x), e), signf(s.y) * pow(absf(s.y), e), signf(s.z) * pow(absf(s.z), e))
+		return Vector3(g.x / w.x, g.y - g.x * s.x * w.z / w.x - g.z * s.z * w.w / w.y, g.z / w.y)
 	return Vector3(signf(q.x) * pow(absf(q.x), e), signf(q.y) * pow(absf(q.y), e), signf(q.z) * pow(absf(q.z), e))
+
+
+## A footed wall's width and thickness (x, y) as shares of a plain wall's at `qy` (its height in its
+## shape's frame: -1 its bottom, 1 its top), `foot` of the way from a plain wall (see
+## WALL_FOOT_FLARE), and how fast they change with qy (z, w).
+static func _foot_widths(qy: float, foot: float) -> Vector4:
+	var h := clampf((qy + 1.0) * 0.5, 0.0, 1.0)
+	var flare := WALL_FOOT_FLARE * exp(-h / WALL_FOOT_HEIGHT)
+	var spread := WALL_TAPER * (0.5 - h) + flare
+	var spread_rate := 0.0 if qy <= -1.0 or qy >= 1.0 else -0.5 * (WALL_TAPER + flare / WALL_FOOT_HEIGHT)
+	# Below its middle it is square-edged: a level slice of a plain wall there is narrower than its
+	# middle's (by r, its shape's slice), a footed one's isn't (but for the bottom: WALL_FOOT_SQUARING).
+	var square := 1.0
+	var square_rate := 0.0
+	if qy < 0.0:
+		var p := 2.0 / WALL_SQUARENESS
+		var down := minf(-qy, 1.0)
+		var r := pow(1.0 - pow(down, p), 1.0 / p)
+		if r > 1.0 / WALL_FOOT_SQUARING:
+			square = 1.0 / r
+			# (dr/dqy = r^(1-p) |qy|^(p-1).)
+			square_rate = -pow(r, 1.0 - p) * pow(down, p - 1.0) / (r * r)
+		else:
+			square = WALL_FOOT_SQUARING
+	var across := WALL_PROPORTIONS.z / WALL_PROPORTIONS.x
+	var x := (1.0 + spread * across) * square
+	var z := _foot_thin * (1.0 + spread) * square
+	var x_rate := spread_rate * across * square + (1.0 + spread * across) * square_rate
+	var z_rate := _foot_thin * (spread_rate * square + (1.0 + spread) * square_rate)
+	return Vector4(lerpf(1.0, x, foot), lerpf(1.0, z, foot), x_rate * foot, z_rate * foot)
 
 
 ## Where a vertical line at `at` (its level position) goes into its water and comes out (the
@@ -897,6 +968,8 @@ func _chord(inverse: Basis, at: Vector3) -> Vector2:
 		for k in 3:
 			if absf(up[k]) > 1e-6:
 				axis = k if axis < 0 else 3
+		if axis == 1 and _foot > 0.0:
+			return _footed_chord(start, up.y)
 		if axis >= 0 and axis < 3:
 			var rest := 1.0
 			for k in 3:
@@ -916,6 +989,38 @@ func _chord(inverse: Basis, at: Vector3) -> Vector2:
 		return Vector2(0.0, -1.0)
 	var root := sqrt(disc)
 	return Vector2(_center.y + (-b - root) / (2.0 * a), _center.y + (-b + root) / (2.0 * a))
+
+
+## _chord() through a footed wall standing upright (`start`: the line's level position in its shape's
+## frame, `up`: a metre up in it). Its width changes with height, so the line's ends are looked for:
+## the point of it deepest in the water of FOOT_CHORD_SAMPLES, then each end narrowed down
+## FOOT_CHORD_NARROWING times (kept on the water's side).
+func _footed_chord(start: Vector3, up: float) -> Vector2:
+	var inside := 0.0
+	var least := 1.0
+	for y: float in FOOT_CHORD_SAMPLES:
+		var f := _shape(Vector3(start.x, y, start.z))
+		if f < least:
+			least = f
+			inside = y
+	if least >= 1.0:
+		return Vector2(0.0, -1.0)
+	var below := -1.0
+	var bottom := inside
+	var top := inside
+	var above := 1.0
+	for k in FOOT_CHORD_NARROWING:
+		var low := (below + bottom) * 0.5
+		if _shape(Vector3(start.x, low, start.z)) < 1.0:
+			bottom = low
+		else:
+			below = low
+		var high := (top + above) * 0.5
+		if _shape(Vector3(start.x, high, start.z)) < 1.0:
+			top = high
+		else:
+			above = high
+	return Vector2(_center.y + bottom / up, _center.y + top / up)
 
 #endregion
 
@@ -1444,6 +1549,26 @@ static func _unit_form(shape: Form) -> PackedVector3Array:
 		half = half.max(points[k].abs())
 	_unit_forms[shape] = points
 	_unit_half[shape] = half
+	return points
+
+
+## A footed wall's points holding 1 m³ (see WALL_FOOT_FLARE): a plain wall's, as tall and as wide,
+## widened towards its bottom and narrowed towards its top, then made thinner to hold the same water.
+static func _footed_wall_form() -> PackedVector3Array:
+	if not _footed_wall.is_empty():
+		return _footed_wall
+	var plain := _unit_form(Form.WALL)
+	var half: Vector3 = _unit_half[Form.WALL]
+	_foot_thin = 1.0
+	var points := PackedVector3Array()
+	for p in plain:
+		var widths := _foot_widths(p.y / half.y, 1.0)
+		points.append(Vector3(p.x * widths.x, p.y, p.z * widths.y))
+	# (The plain wall holds 1 m³; its thickness alone scales what it holds.)
+	_foot_thin = 1.0 / _volume_of(points, _tris)
+	for k in points.size():
+		points[k].z *= _foot_thin
+	_footed_wall = points
 	return points
 
 #endregion
