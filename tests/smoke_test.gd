@@ -97,7 +97,7 @@ func _run() -> void:
 		_test_crushing, _test_crushing_rocks,
 		_test_rock_breaking, _test_craters, _test_snapping, _test_limits_and_reset,
 		_test_water_at_rest, _test_water_digging, _test_water_cistern, _test_water_flood_sleeps, _test_water_falls, _test_water_tunnel, _test_water_puddles, _test_water_surface, _test_water_push, _test_water_bodies,
-		_test_wading_and_swimming, _test_water_taken, _test_liquid_body, _test_water_on_walls, _test_water_bending, _test_drawing_takes_time, _test_water_meets_water, _test_wall_of_water, _test_dummy_bending, _test_water_carried, _test_tank_water, _test_hollow_rocks, _test_dented_rock_closed, _test_dent_never_goes_through, _test_pitted_platform, _test_water_bed_extraction, _test_water_reset,
+		_test_wading_and_swimming, _test_water_taken, _test_liquid_body, _test_water_on_walls, _test_water_bending, _test_drawing_takes_time, _test_waves_from_ponds, _test_water_meets_water, _test_wall_of_water, _test_dummy_bending, _test_water_carried, _test_tank_water, _test_hollow_rocks, _test_dented_rock_closed, _test_dent_never_goes_through, _test_pitted_platform, _test_water_bed_extraction, _test_water_reset,
 		_test_hud_and_pause,
 	]
 	for test in tests:
@@ -3126,6 +3126,97 @@ func _test_drawing_takes_time() -> void:
 	_check("the reset puts the lake back", absf(water.measure_volume() - water_volume_at_start) < 1e-4 and absf(water.level_around(source, 1.0) - Arena.LAKE_LEVEL) < 0.02, "%.4f m³ (%.4f at the start), the lake at %.3f m" % [water.measure_volume(), water_volume_at_start, water.level_around(source, 1.0)])
 	magic.mastery = 2
 	player.health = player.max_health
+	await _tap(&"switch_element")
+	await _teleport(home, 0.0)
+
+
+## Waves out of ponds (handover 11 step 5): with Wave picked, a click on the pond raises a wave out
+## of it (taken from the pond over a short time, the pond dropping); while it is driven it turns
+## towards the bender's aim (no faster than WaterWave.TURN_RATE); aimed at as it runs, it is water to
+## draw from. Water another bender holds can be pulled away from them (a tug of war): the stronger
+## control wins it, and letting go loses it. The water is exact every frame.
+func _test_waves_from_ponds() -> void:
+	var world: World = main.world
+	world.reset_arena()
+	await _frames(5)
+	var before := world.total_water_volume()
+	var worst := [0.0]
+	var watch := func() -> void: worst[0] = maxf(worst[0], absf(world.total_water_volume() - before))
+	physics_frame.connect(watch)
+	await _tap(&"switch_element")
+	await _frames(2)
+	var bending := magic.abilities[0] as WaterBendingAbility
+	if bending == null:
+		physics_frame.disconnect(watch)
+		return
+	magic.mastery = 2
+	magic.energy = magic.max_energy
+	await _pick_technique(WaterBendingAbility.WAVE)
+	bending.draw_volume = 20.0
+	var source := Vector3(-18.5, Arena.POND_LEVEL, 21.5)
+	await _teleport(Vector3(-25.0, 0.0, 27.0), -PI * 0.25)
+	await _aim_at(source)
+	var level_before := world.water.level_around(source, 1.0)
+	await _click()
+	var wave := bending._steered
+	var raising := bending.is_raising() and is_instance_valid(wave)
+	var frames := 0
+	while bending.is_raising() and frames < 200:
+		await physics_frame
+		frames += 1
+	var risen := wave.get_volume() if is_instance_valid(wave) else 0.0
+	_check("Wave picked, a click on the pond raises a wave out of it over a short time, the pond dropping", raising and absf(frames / float(Engine.physics_ticks_per_second) - bending.get_raise_time(20.0)) < 0.2 and risen > 18.0 and world.water.level_around(source, 1.0) < level_before - 0.1, "%.1f m³ risen in %.2f s (%.2f s planned), the pond %.2f -> %.2f m" % [risen, frames / float(Engine.physics_ticks_per_second), bending.get_raise_time(20.0), level_before, world.water.level_around(source, 1.0)])
+	# Steered: aimed well to the right of the way it runs, it turns that way.
+	var heading := wave.get_heading() if is_instance_valid(wave) else Vector3.ZERO
+	var right := heading.cross(Vector3.UP)
+	await _aim_at(wave.get_middle() + heading * 6.0 + right * 12.0)
+	await _frames(40)
+	var turned := rad_to_deg(heading.signed_angle_to(wave.get_heading(), Vector3.DOWN)) if is_instance_valid(wave) else 0.0
+	_check("steered, the wave turns towards the aim, no faster than its turn rate", bending.is_steering() and turned > 15.0 and turned < rad_to_deg(WaterWave.TURN_RATE) * 1.5, "turned %.0f degrees to the right" % turned)
+	# Drawn out of as it runs.
+	await _pick_technique(WaterBendingAbility.BALL)
+	bending.draw_volume = 3.0
+	var middle := wave.get_middle() if is_instance_valid(wave) else Vector3.ZERO
+	var held: LiquidShell = null
+	if is_instance_valid(wave) and not wave.is_lying():
+		# (Near it: it has run out of reach.)
+		var behind := middle - wave.get_heading() * 7.0
+		await _teleport(Vector3(behind.x, 0.0, behind.z), atan2(-wave.get_heading().x, -wave.get_heading().z))
+		middle = wave.get_middle()
+		await _aim_at(Vector3(middle.x, wave.surface_at(middle) if wave.surface_at(middle) > -INF else 0.0, middle.z))
+		await _click()
+		held = bending.shell
+		_check("a running wave is water to draw from", bending.is_drawing() and bending._draw_wave == wave, "drawing %s, from the wave %s" % [bending.is_drawing(), bending._draw_wave == wave])
+		await _until_drawn(bending)
+	await _frames(90)
+	_check("drawn out of the wave, it is held", is_instance_valid(held) and bending.is_holding() and held.get_volume() > 1.0, "%.2f m³ held" % (held.get_volume() if is_instance_valid(held) else 0.0))
+	if not is_instance_valid(held):
+		physics_frame.disconnect(watch)
+		return
+	# A tug of war over the water held: the dummy pulls at it, weakly, then strongly.
+	held.begin_tug(dummy)
+	for k in 90:
+		held.pull(dummy, dummy.get_center() + Vector3.UP, Vector3.ZERO, 0.2)
+		await physics_frame
+	_check("pulled at weakly, the bender keeps their water", is_instance_valid(held) and held.holder == player and held.contender == null and bending.is_holding(), "holder %s, tug %.2f" % [held.holder.name if is_instance_valid(held) and held.holder != null else "none", held.tug if is_instance_valid(held) else 0.0])
+	held.begin_tug(dummy)
+	var share_seen := 0.0
+	for k in 240:
+		if held.contender != dummy:
+			break
+		held.pull(dummy, dummy.get_center() + Vector3.UP, Vector3.ZERO, 5.0)
+		share_seen = maxf(share_seen, held.get_tug_share())
+		await physics_frame
+	await _frames(2)
+	_check("pulled at strongly, the water is pulled away to the other bender", held.holder == dummy and bending.state == WaterBendingAbility.State.IDLE and share_seen > 0.5, "holder %s, most won %.2f" % [held.holder.name if held.holder != null else "none", share_seen])
+	held.release(Vector3.ZERO)
+	await _wait_for_water_to_settle(world, 8.0)
+	physics_frame.disconnect(watch)
+	_check("not a drop lost or made through the waves and the tug", worst[0] < 1e-4 and absf(world.total_water_volume() - before) < 1e-5, "%.6f m³ off at worst, %.6f -> %.6f m³" % [worst[0], before, world.total_water_volume()])
+	world.reset_arena()
+	await _frames(5)
+	player.health = player.max_health
+	await _pick_technique(WaterBendingAbility.BALL)
 	await _tap(&"switch_element")
 	await _teleport(home, 0.0)
 

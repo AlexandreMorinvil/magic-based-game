@@ -203,7 +203,12 @@ func _bend(intent: CharacterIntent, character: GameCharacter, delta: float) -> v
 						_try_again()
 		Step.RAISE:
 			aim = _lead_point(character, 0.0)
-			if ability == null or (_step_time > 0.1 and not ability.is_active()):
+			var bending := ability as WaterBendingAbility
+			if _as_wave and bending != null and (bending.is_raising() or bending.is_steering()):
+				pass # A wave rising out of the pond, then running: it steers it at its target (its aim).
+			elif _as_wave and bending != null and _step_time > 0.1 and not bending.is_active():
+				_rest_for(large_attack_interval) # (Its wave has run out of drive.)
+			elif ability == null or (_step_time > 0.1 and not ability.is_active()):
 				_rest_for(1.0) # Nothing came: try again soon.
 			elif ability.is_holding():
 				_miss = Vector3(_rng.randf_range(-1.0, 1.0), 0.0, _rng.randf_range(-1.0, 1.0)).limit_length(1.0) * spread
@@ -216,6 +221,8 @@ func _bend(intent: CharacterIntent, character: GameCharacter, delta: float) -> v
 			exact = true
 			if ability == null or not ability.is_holding():
 				_rest_for(attack_interval) # Lost it (taken, broken, out of energy).
+			elif ability is WaterBendingAbility and (ability as WaterBendingAbility).is_contested():
+				_step_time = 0.0 # Someone pulls at its water: it holds on, and aims again after.
 			elif _as_wave:
 				if _step_time >= aim_time * 2.0:
 					primary = true # (Wave picked: a click sends it.)

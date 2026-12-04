@@ -35,11 +35,14 @@ uniform mat3 body_axes_inverse = mat3(1.0);
 uniform sampler2D shell_points : filter_nearest, repeat_disable;
 uniform float shell_blend = 1.0;
 
-// A wave's cells: water depth (m), the ground's top (m), and the velocity (m/s) along the way it
-// runs on the faces between cells (texel i between cells i - 1 and i). One texel per cell (i, j).
+// A wave's cells: water depth (m), the ground's top (m), and the velocity (m/s) along its window's
+// way on the faces between cells (texel i between cells i - 1 and i). One texel per cell (i, j).
 uniform sampler2D wave_depth : filter_nearest, repeat_disable;
 uniform sampler2D wave_floor : filter_nearest, repeat_disable;
 uniform sampler2D wave_flow : filter_nearest, repeat_disable;
+// The velocity (m/s) across, on the faces between cells across (texel (i, j) between cells (i, j - 1)
+// and (i, j)): one more row than cells.
+uniform sampler2D wave_flow_across : filter_nearest, repeat_disable;
 // Its window's size in cells (along, across), the cells drawn (first i, j, last i, j), and the
 // size of a cell (m).
 uniform ivec2 wave_cells = ivec2(1);
@@ -174,29 +177,30 @@ bool wave_drawn(ivec2 c) {
 //   a ramp over a cell, not a cliff following the cells' steps.
 // - The top is the water's surface, or, dry, just under the ground (under the water next to it where
 //   the ground is higher: a wall it lies against).
-// - A steep front running fast leans forward and is white: worked out per cell, then blurred with
-//   its neighbours' (as the depth), so a front leans and foams as one, not cell by cell.
+// - A steep front running fast leans forward (the way its water flows, which a steered wave turns
+//   across its cells) and is white: worked out per cell, then blurred with its neighbours' (as the
+//   depth), so a front leans and foams as one, not cell by cell.
 void wave_vertex(inout vec3 vertex, out vec3 normal, out vec4 color) {
 	ivec2 c = clamp(ivec2(round(vertex.xz)), wave_box.xy, wave_box.zw);
-	// The cells round it, (di, dj) from it for di -2 to 3, dj -2 to 2 (index (dj + 2) * 6 + di + 2):
-	// depth and ground.
-	float h[30];
-	float g[30];
-	for (int dj = -2; dj <= 2; dj++) {
-		for (int di = -2; di <= 3; di++) {
+	// The cells round it, (di, dj) from it for di and dj -3 to 3 (index (dj + 3) * 7 + di + 3): depth
+	// and ground.
+	float h[49];
+	float g[49];
+	for (int dj = -3; dj <= 3; dj++) {
+		for (int di = -3; di <= 3; di++) {
 			ivec2 q = c + ivec2(di, dj);
-			h[(dj + 2) * 6 + di + 2] = wave_depth_at(q);
-			g[(dj + 2) * 6 + di + 2] = wave_floor_at(q);
+			h[(dj + 3) * 7 + di + 3] = wave_depth_at(q);
+			g[(dj + 3) * 7 + di + 3] = wave_floor_at(q);
 		}
 	}
-	// The depth and top drawn at the cells di -1 to 2, dj -1 to 1 (index (dj + 1) * 4 + di + 1).
-	float d[12];
-	float t[12];
-	for (int dj = -1; dj <= 1; dj++) {
-		for (int di = -1; di <= 2; di++) {
-			int k = (dj + 2) * 6 + di + 2;
-			float drawn = (4.0 * h[k] + 2.0 * (h[k - 1] + h[k + 1] + h[k - 6] + h[k + 6])
-					+ h[k - 7] + h[k - 5] + h[k + 5] + h[k + 7]) / 16.0;
+	// The depth and top drawn at the cells di and dj -2 to 2 (index (dj + 2) * 5 + di + 2).
+	float d[25];
+	float t[25];
+	for (int dj = -2; dj <= 2; dj++) {
+		for (int di = -2; di <= 2; di++) {
+			int k = (dj + 3) * 7 + di + 3;
+			float drawn = (4.0 * h[k] + 2.0 * (h[k - 1] + h[k + 1] + h[k - 7] + h[k + 7])
+					+ h[k - 8] + h[k - 6] + h[k + 6] + h[k + 8]) / 16.0;
 			float top;
 			if (drawn > WAVE_DRY) {
 				top = g[k] + drawn;
@@ -204,18 +208,20 @@ void wave_vertex(inout vec3 vertex, out vec3 normal, out vec4 color) {
 				float near = -1.0e9;
 				near = h[k - 1] > WAVE_DRY ? max(near, g[k - 1] + h[k - 1]) : near;
 				near = h[k + 1] > WAVE_DRY ? max(near, g[k + 1] + h[k + 1]) : near;
-				near = h[k - 6] > WAVE_DRY ? max(near, g[k - 6] + h[k - 6]) : near;
-				near = h[k + 6] > WAVE_DRY ? max(near, g[k + 6] + h[k + 6]) : near;
+				near = h[k - 7] > WAVE_DRY ? max(near, g[k - 7] + h[k - 7]) : near;
+				near = h[k + 7] > WAVE_DRY ? max(near, g[k + 7] + h[k + 7]) : near;
 				top = (near > -1.0e8 ? min(g[k], near) : min(g[k], WAVE_FLOOR_CAP)) - WAVE_HIDDEN;
 			}
-			d[(dj + 1) * 4 + di + 1] = drawn;
-			t[(dj + 1) * 4 + di + 1] = top;
+			d[(dj + 2) * 5 + di + 2] = drawn;
+			t[(dj + 2) * 5 + di + 2] = top;
 		}
 	}
-	// The lean and foam, blurred over the drawn cells round it.
-	float lean = 0.0;
+	// The lean (along and across, m) and foam, blurred over the drawn cells round it. Each cell's front
+	// is its drop to the cells ahead the way its water flows (the one ahead along, and the one ahead
+	// across, by how much of the flow goes each way).
+	vec2 lean = vec2(0.0);
 	float foam = 0.0;
-	if (d[5] > WAVE_DRY) {
+	if (d[12] > WAVE_DRY) {
 		float weight = 0.0;
 		for (int dj = -1; dj <= 1; dj++) {
 			for (int di = -1; di <= 1; di++) {
@@ -225,15 +231,29 @@ void wave_vertex(inout vec3 vertex, out vec3 normal, out vec4 color) {
 				}
 				float w = (di == 0 && dj == 0) ? 4.0 : ((di == 0 || dj == 0) ? 2.0 : 1.0);
 				weight += w;
-				int m = (dj + 1) * 4 + di + 1;
-				if (d[m] <= 0.1 || p.x >= wave_box.z || d[m + 1] <= 0.05) {
+				int m = (dj + 2) * 5 + di + 2;
+				if (d[m] <= 0.1) {
 					continue;
 				}
-				float drop = t[m] - t[m + 1];
-				float u = texelFetch(wave_flow, ivec2(p.x + 1, p.y), 0).r;
-				if (drop > 0.15 && u > 0.0) {
-					lean += w * min(wave_lean * drop, wave_max_lean * wave_cell) * clamp(u / wave_speed, 0.0, 1.0);
-					foam += w * clamp((drop - 0.2) / 0.6, 0.0, 1.0) * clamp(u / 5.0, 0.0, 1.0);
+				vec2 flow = vec2(texelFetch(wave_flow, ivec2(p.x + 1, p.y), 0).r + texelFetch(wave_flow, p, 0).r,
+						texelFetch(wave_flow_across, ivec2(p.x, p.y + 1), 0).r + texelFetch(wave_flow_across, p, 0).r) * 0.5;
+				float speed = length(flow);
+				if (speed < 0.01) {
+					continue;
+				}
+				vec2 way = flow / speed;
+				int sx = way.x >= 0.0 ? 1 : -1;
+				int sy = way.y >= 0.0 ? 1 : -1;
+				float drop = 0.0;
+				if (wave_drawn(p + ivec2(sx, 0)) && d[m + sx] > 0.05) {
+					drop += abs(way.x) * (t[m] - t[m + sx]);
+				}
+				if (wave_drawn(p + ivec2(0, sy)) && d[m + 5 * sy] > 0.05) {
+					drop += abs(way.y) * (t[m] - t[m + 5 * sy]);
+				}
+				if (drop > 0.15) {
+					lean += w * way * min(wave_lean * drop, wave_max_lean * wave_cell) * clamp(speed / wave_speed, 0.0, 1.0);
+					foam += w * clamp((drop - 0.2) / 0.6, 0.0, 1.0) * clamp(speed / 5.0, 0.0, 1.0);
 				}
 			}
 		}
@@ -241,14 +261,14 @@ void wave_vertex(inout vec3 vertex, out vec3 normal, out vec4 color) {
 		foam /= weight;
 	}
 	// The normal, from the tops beside it (on one side only at the edge of the cells drawn).
-	float top = t[5];
-	float along = (c.x > wave_box.x && c.x < wave_box.z) ? t[6] - t[4]
-			: (c.x < wave_box.z ? (t[6] - top) * 2.0 : (top - t[4]) * 2.0);
-	float across = (c.y > wave_box.y && c.y < wave_box.w) ? t[9] - t[1]
-			: (c.y < wave_box.w ? (t[9] - top) * 2.0 : (top - t[1]) * 2.0);
+	float top = t[12];
+	float along = (c.x > wave_box.x && c.x < wave_box.z) ? t[13] - t[11]
+			: (c.x < wave_box.z ? (t[13] - top) * 2.0 : (top - t[11]) * 2.0);
+	float across = (c.y > wave_box.y && c.y < wave_box.w) ? t[17] - t[7]
+			: (c.y < wave_box.w ? (t[17] - top) * 2.0 : (top - t[7]) * 2.0);
 	normal = normalize(vec3(-along, 2.0 * wave_cell, -across));
-	vertex = vec3(float(c.x) * wave_cell + lean, top, float(c.y) * wave_cell);
-	color = vec4(d[5], foam, 0.0, clamp(d[5] / 0.05, 0.0, 1.0));
+	vertex = vec3(float(c.x) * wave_cell + lean.x, top, float(c.y) * wave_cell + lean.y);
+	color = vec4(d[12], foam, 0.0, clamp(d[12] / 0.05, 0.0, 1.0));
 }
 
 void vertex() {

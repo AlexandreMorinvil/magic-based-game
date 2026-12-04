@@ -312,8 +312,15 @@ Tab switches back to). F3 shows the water in the air and what it costs. The numb
 technique in the hotbar under the abilities: **1 Ball** and **2 Wall** draw the amount the wheel sets
 (0.1 m³ up to what your mastery lets you hold: 20, 45, 80 or 150 m³; 0.5 m³ to start) as one mass of
 water, held as a ball or as a wall standing on the ground (picking the other one while holding
-reshapes it), and a click throws it; **3 Wave** draws it as a ball, and a click sends it down as a
-wave running along your aim.
+reshapes it), and a click throws it; **3 Wave** clicked on a pond (or the lake, a puddle, the water
+round you) raises a wave straight out of it, which runs along your aim (water held when you pick Wave,
+drawn as a ball, a click sends down as a wave instead). While a wave you raised or sent is driven
+(about 2.5 s), it turns towards what you aim at. A running wave is water too: aim at it and draw out
+of it. Water another bender holds (the dummy's ball) can be pulled away from them: click on it for a
+tug of war. The water hangs between you, nearer whoever is winning; the stronger control (mastery,
+how much of your capacity it is, energy) wins, both of you pay energy while it lasts, a hit pushes it
+against the one hit, and right mouse lets go (and loses it). Held water being pulled at can't be
+thrown: win, or let go.
 
 1. **Draw** (press 1, Ball). Walk to the pond and aim at its surface: a ring shows where the water will
    come from, and the hint how much (the wheel changes it). Click: the water flows up out of the pond
@@ -349,7 +356,8 @@ is the real thing: it costs it energy, it can be caught out of the air and it la
    or grab one out of the air and throw it back.
 2. **Water.** It moves to a post on the pond's shore first ("it moved to the water's edge"),
    then draws water and throws it. Small throws are a 0.35 m³ ball; large ones a big body of water
-   (about 5 m³) held up over the pond, sometimes thrown as a wave that runs across the water at you.
+   (about 5 m³) held up over the pond, or a wave raised straight out of the pond that it steers at
+   you. Click on the ball it holds to pull it away from it (a tug of war; M raises your mastery).
    Set it back to "Stands still" (or to "Throws earth") and it goes back to its post in the middle.
 3. **Water against water.** Hold a ball of water and let the dummy's throw hit it: they don't pass
    through each other. They splash, harder the faster they meet, and what is left merges; a thrown

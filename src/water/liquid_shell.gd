@@ -49,6 +49,12 @@ extends Node3D
 ## another shell knocks against it along the way their surfaces face where they touch (meet()), and
 ## one taken into water held splats on its surface while it drains into it (push_against()).
 ##
+## A tug of war (begin_tug(), pull()): another bender can pull water held away from its holder. Each
+## step it stands between where the two want it, nearer the one winning, and the tug goes towards the
+## stronger control (holder_strength against the contender's pull) at TUG_RATE; a hit to one jolts it
+## against them. At 1 the contender holds it, at -1 their pull breaks; the holder letting go hands it
+## to the contender.
+##
 ## Not done: tearing apart (a mesh can't split: only its crown, spray and shed water leave it), a ring
 ## form (the mesh would need a hole).
 
@@ -162,6 +168,13 @@ const HIT_LOOKAHEAD := 0.12
 const HIT_COOLDOWN := 0.5
 ## Let go of, it doesn't touch the character who held it for this long (s).
 const RELEASE_CLEAR := 0.3
+## A tug of war (see begin_tug()): it goes TUG_RATE a second towards the stronger of the two benders
+## when one pulls with all the strength and the other with none (as hard as each other: it stays),
+## and a hit to one of them moves it TUG_JOLT against them. A contender who hasn't pulled for TUG_LAPSE
+## (s) has let go.
+const TUG_RATE := 2.0
+const TUG_JOLT := 0.35
+const TUG_LAPSE := 0.2
 ## Meeting other water (see take_in() and meet()): water coming in gives its momentum mostly to the
 ## points within TAKE_IN_REACH of its radius of where it came in (a dent that wobbles out); arriving
 ## at SPLASH_IN_SPEED (m/s) or faster it throws spray back out (up to LiquidBody.SPRAY_SHARE of it at
@@ -247,6 +260,12 @@ var shaping := 60.0
 ## Held as a wall, how much it stands on the ground (0 to 1; the bender sets it): that much of the way
 ## from a plain wall to a footed one (see WALL_FOOT_FLARE), drawn and as its shape.
 var grounded := 0.0
+## A tug of war: another bender pulling it away from its holder (begin_tug(), pull()), or null; how
+## strong its holder's control is (their ability sets it each tick; 0 to about 2); and how far the
+## tug has gone, from -1 (the holder kept it: the contender's pull broke) to 1 (the contender has it).
+var contender: GameCharacter = null
+var holder_strength := 1.0
+var tug := 0.0
 
 ## Time (ms) its last physics step took, and its last redraw.
 var last_step_ms := 0.0
@@ -325,6 +344,12 @@ var _power := 2.0
 var _foot := 0.0
 ## Rocks (instance ids) in its water last step: a rock coming in fast splashes.
 var _wet_rocks: Dictionary[int, bool] = {}
+## The contender's pull (see pull()): where it wants the water's middle, how fast that moves, how
+## strong its control is, and the time (s) since it last pulled.
+var _pull_center := Vector3.ZERO
+var _pull_velocity := Vector3.ZERO
+var _pull_strength := 0.0
+var _pull_wait := 0.0
 
 
 func _init() -> void:
@@ -436,7 +461,8 @@ func grab(character: GameCharacter) -> void:
 
 
 ## Lets go, throwing it at `launch_velocity`: its front leaves a little faster than its back. The
-## momentum the throw gives it pushes the one who held it back (WaterPush.recoil()).
+## momentum the throw gives it pushes the one who held it back (WaterPush.recoil()). Let go in a tug
+## of war, the other bender has it.
 func release(launch_velocity: Vector3) -> void:
 	var thrower := holder
 	if holder != null:
@@ -446,6 +472,7 @@ func release(launch_velocity: Vector3) -> void:
 	_set_level(level_for(_volume, false))
 	var speed := launch_velocity.length()
 	if speed < 0.01 or _pos.is_empty():
+		_hand_to_contender()
 		return
 	var direction := launch_velocity / speed
 	var reach := 0.05
@@ -459,12 +486,98 @@ func release(launch_velocity: Vector3) -> void:
 		_vel[i] = launched
 	if thrower != null:
 		last_recoil = WaterPush.recoil(thrower, -gained * (_volume * WaterField.DENSITY / _pos.size()))
+	_hand_to_contender()
+
+
+## Another bender (`character`) starts pulling it away from its holder: a tug of war (see pull()).
+## False if it isn't held, is held by them, or someone pulls at it already.
+func begin_tug(character: GameCharacter) -> bool:
+	if holder == null or character == null or holder == character or (contender != null and is_instance_valid(contender)):
+		return false
+	contender = character
+	tug = 0.0
+	_pull_center = _center
+	_pull_velocity = _velocity
+	_pull_strength = 0.0
+	_pull_wait = 0.0
+	return true
+
+
+## The contender's pull this tick (their ability calls it while they pull): where they want its
+## middle, how fast that moves, and how strong their control is (as holder_strength). Each step the
+## water stands between where its holder and its contender want it, nearer the one winning, and the
+## tug goes towards the stronger: at 1 the contender holds it, at -1 their pull breaks.
+func pull(character: GameCharacter, center: Vector3, velocity: Vector3, strength: float) -> void:
+	if character != contender:
+		return
+	_pull_center = center
+	_pull_velocity = velocity
+	_pull_strength = maxf(strength, 0.0)
+	_pull_wait = 0.0
+
+
+## Its contender (`character`) lets go: the tug of war is over, its holder keeps it.
+func end_tug(character: GameCharacter) -> void:
+	if character == contender:
+		contender = null
+		tug = 0.0
+
+
+## `character` (its holder or its contender) was hit: the tug moves TUG_JOLT against them.
+func jolt(character: GameCharacter) -> void:
+	if contender == null:
+		return
+	if character == holder:
+		tug += TUG_JOLT
+	elif character == contender:
+		tug -= TUG_JOLT
+
+
+## The share (0 to 1) of the water its contender has won so far (0.5: even); 0 with no tug.
+func get_tug_share() -> float:
+	return clampf((1.0 + tug) * 0.5, 0.0, 1.0) if contender != null else 0.0
+
+
+## One step of a tug of war: the contender gone, dead or not pulling ends it; else it goes towards
+## the stronger, and the contender takes it at 1 or loses it at -1.
+func _tug(delta: float) -> void:
+	_pull_wait += delta
+	if not is_instance_valid(contender) or contender.is_dead or _pull_wait > TUG_LAPSE:
+		contender = null
+		tug = 0.0
+		return
+	var total := holder_strength + _pull_strength
+	if total > 1e-4:
+		tug += TUG_RATE * (_pull_strength - holder_strength) / total * delta
+	if tug >= 1.0:
+		var lost := holder
+		holder = null
+		_hand_to_contender()
+		_ignored = lost
+		_ignore_time = RELEASE_CLEAR
+	elif tug <= -1.0:
+		contender = null
+		tug = 0.0
+
+
+## Its holder let go of it (or lost the tug): its contender, if any, holds it now.
+func _hand_to_contender() -> void:
+	var winner := contender
+	contender = null
+	tug = 0.0
+	if winner == null or not is_instance_valid(winner) or winner.is_dead or holder != null or _discarded:
+		return
+	grab(winner)
+	form_center = _pull_center
+	form_velocity = _pull_velocity
+	holder_strength = _pull_strength
 
 
 ## Forgets its water without giving it back (the arena's reset puts all the water back), and goes.
 func discard() -> void:
 	_discarded = true
 	holder = null
+	contender = null
 	feed_wave = null
 	_volume = 0.0
 	queue_free()
@@ -505,12 +618,26 @@ func step(delta: float) -> void:
 	var stir := _time * AGITATION_RATE
 	var footing := clampf(grounded, 0.0, 1.0) if held and form == Form.WALL else 0.0
 	var footed := PackedVector3Array()
+	# In a tug of war it stands between where its holder and its contender want it, nearer the one
+	# winning.
+	var aim_center := form_center
+	var aim_velocity := form_velocity
+	if held and contender != null:
+		_tug(delta)
+		held = holder != null
+		if contender != null:
+			var share := get_tug_share()
+			aim_center = form_center.lerp(_pull_center, share)
+			aim_velocity = form_velocity.lerp(_pull_velocity, share)
+		else:
+			aim_center = form_center
+			aim_velocity = form_velocity
 	if held:
 		unit = _unit_form(mesh, form)
 		if footing > 0.0:
 			footed = _footed_wall_form(mesh)
 		size = pow(_volume, 1.0 / 3.0)
-		carry = (form_center - middle) * stiffness
+		carry = (aim_center - middle) * stiffness
 	# Forces, and where each point would go.
 	for i in n:
 		var p := _pos[i]
@@ -530,7 +657,7 @@ func step(delta: float) -> void:
 			var lump := (sin(u.x * 3.1 + u.y * 1.3 + stir) + sin(u.y * 3.7 - u.z * 2.2 - stir * 1.3) + sin(u.z * 4.3 + u.x * 2.9 + stir * 0.7)) * (AGITATION * size / 3.0)
 			var place := unit[i] if footed.is_empty() else unit[i].lerp(footed[i], footing)
 			var target := middle + form_basis * (place * size + u * lump)
-			acc += (carry + (target - p) * shaping + (form_velocity - v) * damping).limit_length(top)
+			acc += (carry + (target - p) * shaping + (aim_velocity - v) * damping).limit_length(top)
 		else:
 			acc += fall
 		if _touch[i] == 3:
@@ -871,6 +998,7 @@ func _splat(normal: Vector3, speed: float) -> void:
 	_volume = 0.0
 	_discarded = true
 	holder = null
+	contender = null
 	queue_free()
 
 
@@ -910,6 +1038,8 @@ func _find_bodies(delta: float) -> void:
 		return
 	var box := AABB(_low, _high - _low).grow(_velocity.length() * delta + 0.6)
 	var exclude: Array[RID] = []
+	if contender != null and is_instance_valid(contender):
+		exclude.append(contender.get_rid())
 	if holder != null:
 		exclude.append(holder.get_rid())
 	elif _ignored != null and is_instance_valid(_ignored) and _ignore_time > 0.0:
@@ -1450,6 +1580,7 @@ func _drain_into(delta: float) -> void:
 		_volume = 0.0
 		_discarded = true
 		holder = null
+		contender = null
 		feed_wave = null
 		merge_into = null
 		queue_free()

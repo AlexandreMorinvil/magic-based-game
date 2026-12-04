@@ -10,10 +10,15 @@ extends Node3D
 ## Each step: the water runs downhill and away from where it is deeper (shallow water: velocities on
 ## the faces between cells, gravity on the difference of the surface's heights, the ground's drag),
 ## and moves between cells, never more than a cell holds. For DRIVE_TIME it is driven (the bender
-## pushes it): its water is brought to SPEED, faster behind its crest and slower ahead of it
-## (GATHER), so it heaps up into a running wave, and kept from spreading sideways. Then it runs on
-## freely, slows, spreads and, after FREE_TIME, lies down into the water on the terrain (a few
-## blocks of cells a step, the shallowest first).
+## pushes it): its water is brought to drive_speed (SPEED) along its heading, faster behind its crest
+## and slower ahead of it (GATHER), so it heaps up into a running wave, and kept from spreading
+## sideways. Then it runs on freely, slows, spreads and, after FREE_TIME, lies down into the water on
+## the terrain (a few blocks of cells a step, the shallowest first).
+##
+## Steering: while it is driven, its bender can turn it (steer()): its heading turns towards the way
+## asked at TURN_RATE at most. Its window keeps the way it was made in (its cells don't turn); the
+## drive pushes its water along the heading across the cells, its crest gathers across the heading,
+## and the window moves on towards whichever of its edges the heading runs at.
 ## The ground it runs over is the top of what lies on the terrain (WaterField.top_at(): the water's
 ## surface, or the ground): over the pond it runs on the pond; ground higher than its water stops it
 ## (it heaps against it and sprays up).
@@ -91,9 +96,20 @@ const HIT_REACH := 0.9
 const HIT_COOLDOWN := 1.0
 ## The character who sent it isn't pushed by it for this long (s) after it starts.
 const SENDER_CLEAR := 1.0
+## Steered, its heading turns at most this fast (radians a second: 55 degrees).
+const TURN_RATE := 0.96
+## The window moves on towards an edge only when the heading runs at it by at least this much (the
+## heading's share along the edge's way: 0.3 is up to about 72 degrees off it).
+const HEADING_REACH := 0.3
+## While its ground is being read again (see refresh_ground()), this many rows of the cells read are
+## read again each step.
+const REFRESH_ROWS := 2
 
 ## Who sent it: not pushed by it for SENDER_CLEAR.
 var sender: GameCharacter = null
+## How fast (m/s) it is driven: SPEED, unless its bender is still raising it (see
+## WaterBendingAbility: it comes up to speed as it rises out of a pond).
+var drive_speed := SPEED
 ## Time (ms) its last physics step took, and its last redraw.
 var last_step_ms := 0.0
 var last_draw_ms := 0.0
@@ -122,16 +138,31 @@ var _cell := CELL
 var _length := LENGTH
 var _width := WIDTH
 var _age := 0.0
-## How long (s) it is driven (none for water that landed: it just spreads).
+## How long (s) it is driven (none for water that landed: it just spreads), and for how long its
+## sender isn't pushed by it.
 var _drive_time := DRIVE_TIME
+var _sender_clear := SENDER_CLEAR
+## The way it is driven (level, unit; its window's way at first), the way its bender steers it to
+## (ZERO: none), and the middle of its water (world space, level; found while it is driven).
+var _heading := Vector3.FORWARD
+var _steer_to := Vector3.ZERO
+var _middle := Vector3.ZERO
+## Seconds its ground under water is still being read again (refresh_ground()), and the next row.
+var _refresh_left := 0.0
+var _refresh_row := 0
 var _water: WaterField
 var _liquids: Liquids
 var _discarded := false
 var _spray_budget := 0.0
 var _wall_budget := 0.0
+## Cells this step whose steep front throws drops, and cells whose water runs into higher ground: how
+## fast, and which way (world space, level, unit).
 var _spray_cells := PackedInt32Array()
+var _spray_speeds := PackedFloat32Array()
+var _spray_dirs := PackedVector3Array()
 var _wall_cells := PackedInt32Array()
 var _wall_speeds := PackedFloat32Array()
+var _wall_dirs := PackedVector3Array()
 ## Water leaving it this step for the water on the terrain.
 var _out_points := PackedVector3Array()
 var _out_volumes := PackedFloat32Array()
@@ -156,13 +187,16 @@ var _lying := false
 var _blocks := PackedInt32Array()
 var _view: MeshInstance3D
 var _material: ShaderMaterial
-## Its cells for the shader, one float per texel: depth (_h), ground (_floor), velocity along (_u).
+## Its cells for the shader, one float per texel: depth (_h), ground (_floor), velocity along (_u)
+## and across (_w).
 var _depth_image: Image
 var _floor_image: Image
 var _flow_image: Image
+var _across_image: Image
 var _depth_texture: ImageTexture
 var _floor_texture: ImageTexture
 var _flow_texture: ImageTexture
+var _across_texture: ImageTexture
 ## A physics step changed it since it was last drawn; the ground changed too (the window moved).
 var _dirty := true
 var _floor_dirty := true
@@ -229,6 +263,8 @@ static func create(water: WaterField, at: Vector3, direction: Vector3, placement
 	var flat := Vector3(direction.x, 0.0, direction.z)
 	wave._dir = flat.normalized() if flat.length_squared() > 1e-6 else Vector3.FORWARD
 	wave._side = Vector3(-wave._dir.z, 0.0, wave._dir.x)
+	wave._heading = wave._dir
+	wave._middle = Vector3(at.x, 0.0, at.z)
 	wave._origin = Vector3(at.x, 0.0, at.z) - wave._dir * (length * placement * cell) - wave._side * ((width - 1) * 0.5 * cell)
 	wave._h.resize(length * width)
 	wave._floor.resize(length * width)
@@ -458,25 +494,48 @@ func step(dt: float) -> void:
 	var length := _length
 	var row_faces := _length + 1
 	var driven := _age < _drive_time
-	var drive := minf(DRIVE_RATE * dt, 1.0)
-	var hold_side := exp(-SIDE_HOLD * dt) if driven else 1.0
+	if driven:
+		_turn(dt)
+	if _refresh_left > 0.0:
+		_refresh_left -= dt
+		_refresh_some_ground()
+	# The heading in the window's axes: the drive brings the faces along it (hx: along the window's
+	# way) to the drive's speed at DRIVE_RATE, and holds those across it at SIDE_HOLD; a face part
+	# along and part across, in between.
+	var hx := _heading.dot(_dir)
+	var hz := _heading.dot(_side)
+	var speed := drive_speed
+	var drive := minf((DRIVE_RATE * hx * hx + SIDE_HOLD * hz * hz) * dt, 1.0)
+	var hold_side := exp(-(DRIVE_RATE * hz * hz + SIDE_HOLD * hx * hx) * dt) if driven else 1.0
 	var gdt := WaterField.GRAVITY * dt / _cell
 	var friction := FRICTION * dt
-	# The crest: the middle of its water along the way it runs (in cells).
+	# The crest: the middle of its water along the heading (in cells).
 	var crest := 0.0
 	if driven:
 		var sum := 0.0
 		var weighted := 0.0
+		var sum_i := 0.0
+		var sum_j := 0.0
 		for j in range(_wet_lo.y, _wet_hi.y + 1):
 			var row := j * length
+			var along_j := j * hz
+			var row_sum := 0.0
 			for i in range(_wet_lo.x, _wet_hi.x + 1):
 				var h := _h[row + i]
-				sum += h
-				weighted += h * i
+				row_sum += h
+				weighted += h * (i * hx + along_j)
+				sum_i += h * i
+			sum += row_sum
+			sum_j += row_sum * j
 		crest = weighted / sum if sum > 0.0 else 0.0
+		if sum > 0.0:
+			_middle = _cell_position(0, 0) + _dir * (sum_i / sum * _cell) + _side * (sum_j / sum * _cell)
 	_spray_cells.clear()
+	_spray_speeds.clear()
+	_spray_dirs.clear()
 	_wall_cells.clear()
 	_wall_speeds.clear()
+	_wall_dirs.clear()
 	# The cells looked at: water moves at most a cell a step, so only the wet cells and those next to
 	# them can change; and those the last step looked at, so a face it left moving between cells
 	# that have since dried is stopped (as it would be if every cell were looked at).
@@ -510,19 +569,30 @@ func step(dt: float) -> void:
 			var eb := _floor[b] + hb
 			var u := _u[f] - gdt * (eb - ea)
 			if driven:
-				u += (clampf(SPEED + GATHER * (crest - i) * _cell, 0.0, MAX_SPEED) - u) * drive
+				u += (clampf(speed + GATHER * (crest - (i * hx + j * hz)) * _cell, 0.0, MAX_SPEED) * hx - u) * drive
 			if hb <= DRY and _floor[b] >= ea and u > 0.0:
 				if u > SPRAY_SPEED:
 					_wall_cells.append(a)
 					_wall_speeds.append(u)
+					_wall_dirs.append(_dir)
 				u = 0.0
 			elif ha <= DRY and _floor[a] >= eb and u < 0.0:
+				if u < -SPRAY_SPEED:
+					_wall_cells.append(b)
+					_wall_speeds.append(-u)
+					_wall_dirs.append(-_dir)
 				u = 0.0
 			u /= 1.0 + friction * absf(u) / maxf(ha if u > 0.0 else hb, 0.05)
 			u = clampf(u, -MAX_SPEED, MAX_SPEED)
 			_u[f] = u
 			if u > SPRAY_SPEED and ea - eb > STEEP and ha > 0.3:
 				_spray_cells.append(a)
+				_spray_speeds.append(u)
+				_spray_dirs.append(_dir)
+			elif u < -SPRAY_SPEED and eb - ea > STEEP and hb > 0.3:
+				_spray_cells.append(b)
+				_spray_speeds.append(-u)
+				_spray_dirs.append(-_dir)
 	# Across.
 	for j in range(maxi(lo.y, 0) + 1, hi.y + 1):
 		var row := j * length
@@ -536,36 +606,72 @@ func step(dt: float) -> void:
 				continue
 			var ea := _floor[a] + ha
 			var eb := _floor[b] + hb
-			var w := (_w[b] - gdt * (eb - ea)) * hold_side
+			var w := _w[b] - gdt * (eb - ea)
+			if driven:
+				var wanted := clampf(speed + GATHER * (crest - (i * hx + j * hz)) * _cell, 0.0, MAX_SPEED) * hz
+				w = wanted + (w - wanted) * hold_side
 			if hb <= DRY and _floor[b] >= ea and w > 0.0:
+				if w > SPRAY_SPEED:
+					_wall_cells.append(a)
+					_wall_speeds.append(w)
+					_wall_dirs.append(_side)
 				w = 0.0
 			elif ha <= DRY and _floor[a] >= eb and w < 0.0:
+				if w < -SPRAY_SPEED:
+					_wall_cells.append(b)
+					_wall_speeds.append(-w)
+					_wall_dirs.append(-_side)
 				w = 0.0
 			w /= 1.0 + friction * absf(w) / maxf(ha if w > 0.0 else hb, 0.05)
-			_w[b] = clampf(w, -MAX_SPEED, MAX_SPEED)
+			w = clampf(w, -MAX_SPEED, MAX_SPEED)
+			_w[b] = w
+			if w > SPRAY_SPEED and ea - eb > STEEP and ha > 0.3:
+				_spray_cells.append(a)
+				_spray_speeds.append(w)
+				_spray_dirs.append(_side)
+			elif w < -SPRAY_SPEED and eb - ea > STEEP and hb > 0.3:
+				_spray_cells.append(b)
+				_spray_speeds.append(-w)
+				_spray_dirs.append(-_side)
 	# What each cell can give (never more than it holds), then the water moves.
 	var k := dt / _cell
 	ShallowWater.limit_outflow(_h, _u, _w, _scale, length, lo, hi, k, DRY)
 	ShallowWater.transfer(_h, _u, _w, _scale, length, lo, hi, k)
-	# Water at the window's back and sides stays behind, on the terrain.
+	# Water at the window's edges stays behind, on the terrain (the window moves on before its water
+	# reaches the edges it runs at).
 	for j in _width:
 		if _h[j * length] > 0.0:
 			_let_out(j * length)
+		if _h[j * length + length - 1] > 0.0:
+			_let_out(j * length + length - 1)
 	for i in length:
 		if _h[i] > 0.0:
 			_let_out(i)
 		var top := (_width - 1) * length + i
 		if _h[top] > 0.0:
 			_let_out(top)
-	# The window moves on when the water nears its front.
-	var moves := 0
+	# The window moves on when the water nears an edge the heading runs at (at most two cells each
+	# way a step).
+	var moved := Vector2i.ZERO
 	for s in 2:
-		if not _near_front():
+		var by := Vector2i.ZERO
+		if hx > HEADING_REACH and _near_edge(1, 0):
+			by.x = 1
+		elif hx < -HEADING_REACH and _near_edge(-1, 0):
+			by.x = -1
+		if hz > HEADING_REACH and _near_edge(0, 1):
+			by.y = 1
+		elif hz < -HEADING_REACH and _near_edge(0, -1):
+			by.y = -1
+		if by == Vector2i.ZERO:
 			break
-		_move_on()
-		moves += 1
-	# All its water is among the cells looked at (moved back with the window).
-	_measure(Vector2i(maxi(lo.x - moves, 0), lo.y), Vector2i(hi.x - moves, hi.y))
+		if by.x != 0:
+			_shift_window(by.x, 0)
+		if by.y != 0:
+			_shift_window(0, by.y)
+		moved += by
+	# All its water is among the cells looked at (moved with the window).
+	_measure((lo - moved).max(Vector2i.ZERO), hi - moved)
 	_read_ground(_wet_lo - Vector2i.ONE * GROUND_REACH, _wet_hi + Vector2i.ONE * GROUND_REACH)
 	_throw_spray(dt)
 	_flush_out()
@@ -576,58 +682,140 @@ func step(dt: float) -> void:
 	last_step_ms = (Time.get_ticks_usec() - started) / 1000.0
 
 
-func _near_front() -> bool:
-	for j in range(maxi(_wet_lo.y, 0), mini(_wet_hi.y, _width - 1) + 1):
+## Has the water come within FRONT_MARGIN cells of the window's edge that way ((1, 0): its front,
+## (-1, 0): its back, (0, 1) and (0, -1): its sides)?
+func _near_edge(di: int, dj: int) -> bool:
+	if _wet_hi.x < _wet_lo.x:
+		return false
+	var i0 := maxi(_wet_lo.x, 0)
+	var i1 := mini(_wet_hi.x, _length - 1)
+	var j0 := maxi(_wet_lo.y, 0)
+	var j1 := mini(_wet_hi.y, _width - 1)
+	if di > 0:
+		i0 = maxi(i0, _length - FRONT_MARGIN)
+	elif di < 0:
+		i1 = mini(i1, FRONT_MARGIN - 1)
+	elif dj > 0:
+		j0 = maxi(j0, _width - FRONT_MARGIN)
+	else:
+		j1 = mini(j1, FRONT_MARGIN - 1)
+	for j in range(j0, j1 + 1):
 		var row := j * _length
-		for i in range(_length - FRONT_MARGIN, _length):
+		for i in range(i0, i1 + 1):
 			if _h[row + i] > 0.01:
 				return true
 	return false
 
 
-## Moves the window on by a cell: its back column's water lies down where it is.
-func _move_on() -> void:
+## Moves the window on by a cell, along its way (`di` 1 or -1) or across (`dj` 1 or -1; one of them
+## 0): the water in the edge it leaves lies down where it is, and the cells at the edge it comes to
+## are new (dry, their ground unread).
+func _shift_window(di: int, dj: int) -> void:
 	var length := _length
-	var row_faces := _length + 1
-	for j in _width:
-		_let_out(j * length)
-	# Each row moves back a cell. The rows lie one after another, so each array moves back by one
-	# (a copy made by the engine, not by a loop here), and then each row's last cell or face, which
-	# took the next row's first, is cleared.
-	_h = _h.slice(1)
-	_h.append(0.0)
-	_floor = _floor.slice(1)
-	_floor.append(0.0)
-	_ground = _ground.slice(1)
-	_ground.append(0.0)
-	_u = _u.slice(1)
-	_u.append(0.0)
-	_w = _w.slice(1)
-	_w.append(0.0)
-	for j in _width:
-		_h[j * length + length - 1] = 0.0
-		_u[j * row_faces + length] = 0.0
-	for j in _width + 1:
-		_w[j * length + length - 1] = 0.0
-	_origin += _dir * _cell
-	# The new front column's ground is read when its water comes near.
-	for j in _width:
-		_floor[j * length + length - 1] = WALL
-		_ground[j * length + length - 1] = WALL
-	# The cells rocks take moved back a cell with the rest (the first of each row went).
+	var width := _width
+	var row_faces := length + 1
+	if di > 0:
+		for j in width:
+			_let_out(j * length)
+	elif di < 0:
+		for j in width:
+			_let_out(j * length + length - 1)
+	elif dj > 0:
+		for i in length:
+			_let_out(i)
+	else:
+		for i in length:
+			_let_out((width - 1) * length + i)
+	# The cells lie row after row, so moving them a cell along is moving each array by one (and
+	# across, by a row): a copy made by the engine, not by a loop here. Moved along, each row's end
+	# took the next (or last) row's: cleared after.
+	var by := di + dj * length
+	_h = _slid(_h, by, 0.0)
+	_floor = _slid(_floor, by, WALL)
+	_ground = _slid(_ground, by, WALL)
+	_u = _slid(_u, di + dj * row_faces, 0.0)
+	_w = _slid(_w, by, 0.0)
+	if di != 0:
+		var i := length - 1 if di > 0 else 0
+		for j in width:
+			var c := j * length + i
+			_h[c] = 0.0
+			_floor[c] = WALL
+			_ground[c] = WALL
+			_u[j * row_faces + (length if di > 0 else 0)] = 0.0
+		for j in width + 1:
+			_w[j * length + i] = 0.0
+	_origin += _dir * (di * _cell) + _side * (dj * _cell)
+	# The cells rocks take moved with the rest (those that left the window went).
 	var shifted := PackedInt32Array()
 	for c in _blocked:
-		if c % length != 0:
-			shifted.append(c - 1)
+		var i := c % length
+		var j := c / length
+		if i - di >= 0 and i - di < length and j - dj >= 0 and j - dj < width:
+			shifted.append(c - by)
 	_blocked = shifted
 	_rock_cells.clear()
-	_read_lo.x = maxi(_read_lo.x - 1, 0)
-	_read_hi.x = mini(_read_hi.x - 1, length - 2)
+	# The cells read moved too; the new edge is unread.
+	var d := Vector2i(di, dj)
+	var last := Vector2i(length - 1, width - 1)
+	if _read_hi.x >= _read_lo.x and _read_hi.y >= _read_lo.y:
+		var low := Vector2i(1 if di < 0 else 0, 1 if dj < 0 else 0)
+		var high := last - Vector2i(1 if di > 0 else 0, 1 if dj > 0 else 0)
+		_read_lo = (_read_lo - d).max(low)
+		_read_hi = (_read_hi - d).min(high)
 	_floor_dirty = true
-	_wet_lo.x = maxi(_wet_lo.x - 1, 0)
-	_wet_hi.x -= 1
-	_near_lo.x = maxi(_near_lo.x - 1, 0)
-	_near_hi.x -= 1
+	_wet_lo = (_wet_lo - d).max(Vector2i.ZERO)
+	_wet_hi = (_wet_hi - d).min(last)
+	_near_lo = (_near_lo - d).max(Vector2i.ZERO)
+	_near_hi = (_near_hi - d).min(last)
+
+
+## `values` moved `by` places towards its start (back towards its end when `by` < 0): what falls off
+## one end goes, and the other end is filled with `fill`.
+static func _slid(values: PackedFloat32Array, by: int, fill: float) -> PackedFloat32Array:
+	var n := values.size()
+	var moved: PackedFloat32Array
+	var filler := PackedFloat32Array()
+	filler.resize(absi(by))
+	filler.fill(fill)
+	if by > 0:
+		moved = values.slice(by)
+		moved.append_array(filler)
+	else:
+		moved = filler
+		moved.append_array(values.slice(0, n + by))
+	return moved
+
+
+## Reads REFRESH_ROWS more rows of the cells read again (see refresh_ground()): where the ground's top
+## changed (the pond under it dropped), its water lies on the new one (cells a rock takes keep the
+## rock's top until it goes).
+func _refresh_some_ground() -> void:
+	if _read_hi.x < _read_lo.x or _read_hi.y < _read_lo.y:
+		return
+	for k in REFRESH_ROWS:
+		if _refresh_row < _read_lo.y or _refresh_row > _read_hi.y:
+			_refresh_row = _read_lo.y
+		var row := _refresh_row * _length
+		for i in range(_read_lo.x, _read_hi.x + 1):
+			var c := row + i
+			var top := _sample_floor(i, _refresh_row)
+			if top == _ground[c]:
+				continue
+			if _floor[c] == _ground[c]:
+				_floor[c] = top
+			_ground[c] = top
+			_floor_dirty = true
+		_refresh_row += 1
+
+
+## Turns its heading towards the way its bender steers it, TURN_RATE at most.
+func _turn(dt: float) -> void:
+	if _steer_to == Vector3.ZERO:
+		return
+	var angle := _heading.signed_angle_to(_steer_to, Vector3.UP)
+	var most := TURN_RATE * dt
+	_heading = _heading.rotated(Vector3.UP, clampf(angle, -most, most)).normalized()
 
 
 ## Finds the wet cells (and the deepest water) among the cells from `from` to `to` (corners,
@@ -669,14 +857,16 @@ func _throw_spray(dt: float) -> void:
 	var area := _cell * _cell
 	while _spray_budget >= 1.0 and not _spray_cells.is_empty():
 		_spray_budget -= 1.0
-		var c := _spray_cells[randi() % _spray_cells.size()]
+		var n := randi() % _spray_cells.size()
+		var c := _spray_cells[n]
 		if _h[c] * area < SPRAY_VOLUME * 2.0:
 			continue
 		var at := _cell_position(c % _length, c / _length)
 		at.y = _floor[c] + _h[c]
-		var u := _u[(c / _length) * (_length + 1) + c % _length + 1]
-		var velocity := _dir * u * randf_range(0.75, 1.05) + Vector3.UP * randf_range(1.5, 4.0) + _side * randf_range(-1.2, 1.2)
-		if drops.emit(at + _dir * _cell * 0.5, velocity, SPRAY_VOLUME):
+		var way := _spray_dirs[n]
+		var across := Vector3(-way.z, 0.0, way.x)
+		var velocity := way * _spray_speeds[n] * randf_range(0.75, 1.05) + Vector3.UP * randf_range(1.5, 4.0) + across * randf_range(-1.2, 1.2)
+		if drops.emit(at + way * _cell * 0.5, velocity, SPRAY_VOLUME):
 			_h[c] -= SPRAY_VOLUME / area
 	if _wall_cells.is_empty():
 		return
@@ -688,7 +878,7 @@ func _throw_spray(dt: float) -> void:
 		var c := _wall_cells[strongest]
 		var at := _cell_position(c % _length, c / _length)
 		at.y = _floor[c] + _h[c] * 0.5
-		_liquids.splash(at, -_dir, minf(_h[c] * area * 8.0, 1.0), _wall_speeds[strongest], false)
+		_liquids.splash(at, -_wall_dirs[strongest], minf(_h[c] * area * 8.0, 1.0), _wall_speeds[strongest], false)
 	while _wall_budget >= 1.0:
 		_wall_budget -= 1.0
 		var n := randi() % _wall_cells.size()
@@ -696,9 +886,10 @@ func _throw_spray(dt: float) -> void:
 		if _h[c] * area < SPRAY_VOLUME * 2.0:
 			continue
 		var u := _wall_speeds[n]
+		var way := _wall_dirs[n]
 		var at := _cell_position(c % _length, c / _length)
 		at.y = _floor[c] + _h[c] * randf()
-		var velocity := Vector3.UP * u * randf_range(0.6, 1.15) - _dir * u * randf_range(0.0, 0.3) + _side * randf_range(-1.5, 1.5)
+		var velocity := Vector3.UP * u * randf_range(0.6, 1.15) - way * u * randf_range(0.0, 0.3) + Vector3(-way.z, 0.0, way.x) * randf_range(-1.5, 1.5)
 		if drops.emit(at, velocity, SPRAY_VOLUME):
 			_h[c] -= SPRAY_VOLUME / area
 
@@ -809,6 +1000,96 @@ func is_driven() -> bool:
 ## runs on freely.
 func stop_driving() -> void:
 	_drive_time = minf(_drive_time, _age)
+
+
+## It is driven `seconds` longer, and its sender is left alone that much longer too (a wave its bender
+## is still raising out of a pond: its drive starts once it has risen).
+func extend_drive(seconds: float) -> void:
+	_drive_time += seconds
+	_sender_clear += seconds
+
+
+## Its bender turns it towards `direction` (made level; ZERO: it runs on as it is heading): its heading
+## turns that way at TURN_RATE at most, while it is driven.
+func steer(direction: Vector3) -> void:
+	var flat := Vector3(direction.x, 0.0, direction.z)
+	_steer_to = flat.normalized() if flat.length_squared() > 1e-6 else Vector3.ZERO
+
+
+## The way it is driven (level, unit).
+func get_heading() -> Vector3:
+	return _heading
+
+
+## The middle of its water (level; the height is 0), as of its last driven step (cheap: no loop).
+func get_middle() -> Vector3:
+	return _middle
+
+
+## Its ground where it has water is read again over the next `seconds` (REFRESH_ROWS rows of the
+## cells read a step): water taken out of the pond it runs on lowers the pond, and so the ground its
+## water lies on.
+func refresh_ground(seconds: float) -> void:
+	_refresh_left = maxf(_refresh_left, seconds)
+
+
+## The velocity (m/s, level) of its water over `at` (only its level position counts); ZERO outside its
+## window or where it is dry.
+func velocity_at(at: Vector3) -> Vector3:
+	var cell := _cell_at(at)
+	if cell.x < 0 or _h[cell.y * _length + cell.x] <= DRY:
+		return Vector3.ZERO
+	return _cell_velocity(cell.x, cell.y)
+
+
+## Its water (m³) within `radius` m of `at` (only its level position counts).
+func volume_near(at: Vector3, radius: float) -> float:
+	if _discarded or _lying:
+		return 0.0
+	var rel := Vector3(at.x - _origin.x, 0.0, at.z - _origin.z)
+	var fi := rel.dot(_dir) / _cell
+	var fj := rel.dot(_side) / _cell
+	var r := maxf(radius / _cell, 1.0)
+	var sum := 0.0
+	for j in range(clampi(floori(fj - r), 0, _width - 1), clampi(ceili(fj + r), 0, _width - 1) + 1):
+		for i in range(clampi(floori(fi - r), 0, _length - 1), clampi(ceili(fi + r), 0, _length - 1) + 1):
+			if (i - fi) * (i - fi) + (j - fj) * (j - fj) <= r * r:
+				sum += maxf(_h[j * _length + i], 0.0)
+	return sum * _cell * _cell
+
+
+## Where the segment from `from` to `to` first goes into its water from above (world space), or
+## Vector3.INF: looked for in steps of a third of a cell, inside the box round its wet cells only.
+func intersect_ray(from: Vector3, to: Vector3) -> Vector3:
+	var box := get_wet_bounds()
+	if box.size == Vector3.ZERO:
+		return Vector3.INF
+	var length := from.distance_to(to)
+	if length < 1e-3 or not box.grow(0.1).intersects_segment(from, to):
+		return Vector3.INF
+	var steps := ceili(length / (_cell / 3.0))
+	var was_above := true
+	for k in range(0, steps + 1):
+		var p := from.lerp(to, float(k) / steps)
+		if not box.grow(0.1).has_point(p):
+			was_above = true
+			continue
+		var top := surface_at(p)
+		var above := top == -INF or p.y > top
+		if was_above and not above:
+			return Vector3(p.x, top, p.z)
+		was_above = above
+	return Vector3.INF
+
+
+## The cell (i, j) under `at` (only its level position counts), or (-1, -1) outside its window.
+func _cell_at(at: Vector3) -> Vector2i:
+	var rel := Vector3(at.x - _origin.x, 0.0, at.z - _origin.z)
+	var i := roundi(rel.dot(_dir) / _cell)
+	var j := roundi(rel.dot(_side) / _cell)
+	if i < 0 or j < 0 or i >= _length or j >= _width:
+		return Vector2i(-1, -1)
+	return Vector2i(i, j)
 
 
 ## Is it lying down into the water on the terrain (standing still, giving its water away)?
@@ -1034,7 +1315,7 @@ func _feel_bodies(dt: float) -> void:
 	middle.y = (low + high) * 0.5
 	var size := Vector3((hi.x - lo.x + 1) * _cell, high - low + 2.0, (hi.y - lo.y + 1) * _cell)
 	var exclude: Array[RID] = []
-	if sender != null and is_instance_valid(sender) and _age < SENDER_CLEAR:
+	if sender != null and is_instance_valid(sender) and _age < _sender_clear:
 		exclude.append(sender.get_rid())
 	var objects: Array[PhysicalObject] = []
 	var characters: Array[GameCharacter] = []
@@ -1379,13 +1660,16 @@ func _setup_drawing() -> void:
 	_depth_image = Image.create_from_data(_length, _width, false, Image.FORMAT_RF, _h.to_byte_array())
 	_floor_image = Image.create_from_data(_length, _width, false, Image.FORMAT_RF, _floor.to_byte_array())
 	_flow_image = Image.create_from_data(_length + 1, _width, false, Image.FORMAT_RF, _u.to_byte_array())
+	_across_image = Image.create_from_data(_length, _width + 1, false, Image.FORMAT_RF, _w.to_byte_array())
 	_depth_texture = ImageTexture.create_from_image(_depth_image)
 	_floor_texture = ImageTexture.create_from_image(_floor_image)
 	_flow_texture = ImageTexture.create_from_image(_flow_image)
+	_across_texture = ImageTexture.create_from_image(_across_image)
 	_floor_dirty = false
 	_material.set_shader_parameter(&"wave_depth", _depth_texture)
 	_material.set_shader_parameter(&"wave_floor", _floor_texture)
 	_material.set_shader_parameter(&"wave_flow", _flow_texture)
+	_material.set_shader_parameter(&"wave_flow_across", _across_texture)
 	_material.set_shader_parameter(&"wave_cells", Vector2i(_length, _width))
 	_material.set_shader_parameter(&"wave_cell", _cell)
 	_material.set_shader_parameter(&"wave_speed", SPEED)
@@ -1417,6 +1701,8 @@ func _process(_delta: float) -> void:
 	_depth_texture.update(_depth_image)
 	_flow_image.set_data(_length + 1, _width, false, Image.FORMAT_RF, _u.to_byte_array())
 	_flow_texture.update(_flow_image)
+	_across_image.set_data(_length, _width + 1, false, Image.FORMAT_RF, _w.to_byte_array())
+	_across_texture.update(_across_image)
 	if _floor_dirty:
 		_floor_dirty = false
 		_floor_image.set_data(_length, _width, false, Image.FORMAT_RF, _floor.to_byte_array())
