@@ -7,16 +7,22 @@ extends MeshInstance3D
 ## (LiquidBody) that fall, neck, break up and land back in the water lying on the terrain. Turned
 ## upside down, it empties.
 ##
-## The water's surface faces against the pull the water feels: gravity, less the rock's own
-## acceleration. Carried steadily, the surface stays level. Swung or stopped hard, it tilts and
-## may slop over the rim. In free fall (thrown) the water floats along with the rock and nothing
-## spills.
+## The water is simulated (TankWater): a small height field fixed to the rock, whose columns stand
+## along the rock's own up. It feels gravity, less the rock's acceleration (SLOSH of it): carried
+## steadily it lies level; tipped, it runs to the low side; swung or stopped hard, it sloshes from
+## wall to wall and settles. Lying still in a still rock, it sleeps and costs nothing. In free fall
+## (thrown) it floats along with the rock and nothing spills. It is drawn as its real surface
+## (held_water.gdshader), with the look of the water lying on the terrain.
+##
+## How much it holds is still worked out as for a flat surface: the plane through the lowest point
+## of the rim, facing against the pull the water feels (smoothed over SHAKE_SMOOTHING): what is over
+## it runs out there, taken out of the columns nearest that point.
 ##
 ## Its water is never lost. A rock that settles back into the ground leaves its water in the new
 ## hollow of the ground (pour_into_ground()). One that breaks, crumbles or falls out of the world
 ## splashes it where it was. A hollow sunk under the water lying on the terrain gives its water
 ## to it, and lifted out again it carries water out (it scoops). World.total_water_volume()
-## counts the water held in rocks.
+## counts the water held in rocks (`volume`; the columns are kept to hold exactly that).
 ##
 ## How the hollow is found (attach(), and again after a dent): on the rock's matter (its
 ## TerrainPiece grid, as the rock lay when it was made), every empty point gets the height from
@@ -24,13 +30,10 @@ extends MeshInstance3D
 ## flood" from the grid's edges finds, for each point, the lowest level water there would have to
 ## rise to before it ran out of the grid. The points below that level hold water: they are the
 ## hollow. The empty points next to them, where the water gets out, are the rim. Partly solid
-## points next to the hollow hold what of them is empty.
-##
-## Each physics frame while it holds water and moves, it measures the hollow as it is turned:
-## the lowest point of the rim is how high water can stand, and the hollow's points below that
-## are how much it holds. The points are sorted by height, so the level for a volume is found by
-## halving the interval with a binary search instead of adding up every point each time.
-## A rock lying still costs nothing.
+## points next to the hollow hold what of them is empty. Then the columns (_find_columns()): over
+## the hollow's footprint, each column's floor is the lowest floor of the hollow there. A column of
+## the hollow under matter (an overhang, a cave in the rock: water there would be held under a
+## roof, which a height field can't show) is taken as wall: the water under it isn't held.
 
 ## Pull of gravity on the water (m/s²).
 const GRAVITY := 9.8
@@ -43,11 +46,11 @@ const MIN_POUR_RATE := 0.2
 ## STREAM_INTERVAL (s): one from each of up to MAX_LIPS points along the lowest part of the rim (all
 ## within SPILL_BAND (m) of the lowest, at least LIP_GAP (m) apart, the lowest first), each carrying
 ## at least LIP_VOLUME (m³) (a trickle runs over fewer of them, or one). Each point in use lets a
-## parcel go at every interval, so its parcels follow each other closely enough to stay linked. So a strong pour over a long level
-## edge (a tank tipped over one side) falls as a sheet, as wide as the edge, and a trickle as one
-## thin stream that breaks into drops. The parcels leave the rim moving at the rock's speed plus
-## STREAM_SPEED (m/s) outwards, and don't touch the rock for a moment (LiquidBody.SOURCE_CLEAR), so
-## they don't land on the rim.
+## parcel go at every interval, so its parcels follow each other closely enough to stay linked. So
+## a strong pour over a long level edge (a tank tipped over one side) falls as a sheet, as wide as
+## the edge, and a trickle as one thin stream that breaks into drops. The parcels leave the rim
+## moving at the rock's speed plus STREAM_SPEED (m/s) outwards, and don't touch the rock for a
+## moment (LiquidBody.SOURCE_CLEAR), so they don't land on the rim.
 const STREAM_INTERVAL := 1.0 / 30.0
 const STREAM_SPEED := 1.0
 const MAX_LIPS := 4
@@ -57,15 +60,25 @@ const LIP_VOLUME := 0.03
 ## The rock's acceleration as the water feels it: SLOSH of it (real water feels all of it, but magic
 ## swings a rock it holds around far more than hands would: heaved up along a curve, carried round
 ## as its holder strafes, at 3 to 4 m/s² for seconds, and spilling the cistern at every move felt
-## wrong; a hard swing or a sudden stop still slops it over), smoothed over SHAKE_SMOOTHING (s),
-## about how long water in a tank a few metres wide takes to slosh over to one side, so a knock
-## doesn't send it out at once; and at most MAX_SHAKE (m/s²).
+## wrong; a hard swing or a sudden stop still slops it over), and at most MAX_SHAKE (m/s²). How much
+## spills is worked out from it smoothed over SHAKE_SMOOTHING (s), about how long water in a tank a
+## few metres wide takes to slosh over to one side, so a knock doesn't send it out at once.
+## The simulated water feels FEEL of the acceleration, smoothed over FEEL_SMOOTHING (s), only
+## against the noise of measuring it (the water's own sloshing is the rest): less than SLOSH,
+## because it also swings past where it would rest, most when it is moved back and forth about as
+## fast as it sloshes (at SLOSH, carrying the cistern 1 m to the side and back in 2 s raised waves of
+## 0.44 m at its walls, with 0.3 m of room).
 const SLOSH := 0.35
+const FEEL := 0.2
+const FEEL_SMOOTHING := 0.06
 const SHAKE_SMOOTHING := 0.3
 const MAX_SHAKE := 25.0
 ## Pulled by less than this share of gravity, the water floats with the rock (free fall): it keeps
 ## its surface where it was and doesn't run out.
 const FREE_FALL := 0.3
+## The water asleep wakes when the pull it feels (rock space) has changed by more than this (m/s²)
+## since it fell asleep: the rock is turned (by about a third of a degree) or shaken.
+const WAKE_PULL := 0.05
 ## Less water than this (m³) counts as none. Hollows that hold less than MIN_CAPACITY (m³) are not
 ## worth keeping.
 const EMPTY := 0.0005
@@ -77,64 +90,51 @@ const MAX_CELLS := 8000
 ## Measured on a grid, a hollow can seem to hold a little less than the water that really lay in
 ## it (the rim falls between points). Up to this much more, the hollow is taken to hold it all.
 const CALIBRATION := 1.15
-## The mesh that draws the water is the hollow, this much (m) in from the matter around it: just in
-## front of the rock's inner surface, so that surface never hides it.
-const MESH_INSET := 0.03
 ## Turns smaller than this (between two frames, as the dot of the two "up" directions) don't
-## measure the hollow again.
+## measure the rim again.
 const STILL_TURN := 0.9999995
-## The waves drawn sloshing in the hollow (only drawn: how much spills is still worked out from the
-## surface's tilt). Along each of the hollow's two axes across, its two lowest modes swing like
-## damped springs at their own rates (a tank 2.8 m across, 1 m deep, swings side to side about every
-## 2 s): pushed by the part of the rock's acceleration (as the water feels it, SLOSH) that the
-## surface's slow tilt doesn't follow yet, so starting, stopping and knocks set it rocking. Each
-## loses SLOSH_DAMPING of what it needs to stop at once per swing (about 6 s to settle). The highest
-## a wave lifts the water at a wall is WAVE_MAX (m), and no more than WAVE_ROOM of the room up to
-## the rim. Below WAVE_REST (m, and m/s) it is still and nothing is updated. Water falling in sends
-## out a ring and lifts the middle by up to SPLASH_WAVE (m) for 0.1 m³.
-const SLOSH_DAMPING := 0.06
-const WAVE_MAX := 0.3
-const WAVE_ROOM := 0.85
-const WAVE_REST := 0.002
-const SPLASH_WAVE := 0.06
+## A point of the rock's matter at least this solid (share of the grid's spacing, as density) over
+## a column of the hollow makes it a covered column (see the class description).
+const ROOF_DENSITY := 0.9
+## Rings drawn at once where water falls in (the shader's `impacts`): a new one takes the place of
+## the oldest. Each lasts RING_LIFE (s).
+const RING_SLOTS := 4
 const RING_LIFE := 1.6
 
 ## The rock whose hollow this is.
 var rock: Rock
-## Water it holds (m³).
+## Water it holds (m³), not counting what is running out (see held_volume()).
 var volume := 0.0
 
-## The hollow, in the rock's space: per point, where its water would start (its floor) and how
-## tall a part of it water can fill (m); the area of a point (m²).
-var _floors := PackedVector3Array()
-var _thickness := PackedFloat32Array()
-var _area := 0.0
-## The rim: points where water gets out of the hollow, at the height it would get out there.
+## The simulated water.
+var _tank: TankWater
+## The rim: points where water gets out of the hollow (rock space), at the height it would get out
+## there.
 var _rim := PackedVector3Array()
 ## Middle of the hollow, its box (rock space), how far it reaches across (m) and half its height.
 var _centroid := Vector3.ZERO
 var _bounds := AABB()
 var _reach := 0.5
 var _half_height := 0.25
+## The highest point of the rim (rock space y): the drawing's bounds reach that high.
+var _rim_top := 0.0
 
-## The hollow measured as the rock is turned now: its points' floors and tops along "up", sorted,
-## with their running sums; the height of the lowest point of the rim, and which one it is.
-var _sorted_floors := PackedFloat32Array()
-var _sorted_tops := PackedFloat32Array()
-var _floor_sums := PackedFloat64Array()
-var _top_sums := PackedFloat64Array()
-var _rim_level := 0.0
-var _rim_index := 0
+## The "up" the rim was last measured for (rock space), the height of its lowest point along it,
+## and which point that is.
 var _measured_up := Vector3.ZERO
-## Height of the water's surface along "up" (rock space), and "up" itself (world space: against
-## the pull the water feels).
-var _level := 0.0
+var _rim_level := INF
+var _rim_index := 0
+## "Up" as the water feels it, for how much spills (world space: against gravity less the rock's
+## acceleration smoothed over SHAKE_SMOOTHING).
 var _up := Vector3.UP
 ## The rock's motion, measured from where it was (magic moves some rocks without a velocity).
 var _last_origin := Vector3.ZERO
 var _last_velocity := Vector3.ZERO
 var _moved_once := false
+## The rock's acceleration as the water feels it: SLOSH of it smoothed over SHAKE_SMOOTHING (for
+## spilling), FEEL of it smoothed over FEEL_SMOOTHING (for the simulated water).
 var _shake := Vector3.ZERO
+var _felt := Vector3.ZERO
 ## Water that ran out and waits to leave the lip (m³), from which rim point, how long since the
 ## last parcel left, and the body of water it runs out as (the pour's stream).
 var _pending := 0.0
@@ -146,17 +146,12 @@ var _flooded := false
 ## Removed with the rest of the arena: its water is not given back.
 var _discarded := false
 var _shader: ShaderMaterial
-## The sloshing waves (see SLOSH_DAMPING): how high each mode lifts the water at the walls (m, the
-## lowest along u and v, then the next) and how fast that changes (m/s); the axes across (rock
-## space) and half the hollow's width along each; whether they are still (nothing to draw). The
-## ring from where water last fell in: u, v (m), age (s), strength.
-var _wave := Vector4.ZERO
-var _wave_speed := Vector4.ZERO
-var _axis_u := Vector3.RIGHT
-var _axis_v := Vector3.BACK
-var _half_size := Vector2.ONE
-var _waves_still := true
-var _ring := Vector4(0.0, 0.0, RING_LIFE, 0.0)
+## The rings: where water fell in (rock space x, z), when (on _clock, s), how hard (0..1; 0: none);
+## how wide (m). The next slot to use. Its own clock (s), which stops when the game pauses.
+var _impacts := PackedVector4Array()
+var _impact_radii := PackedFloat32Array()
+var _next_impact := 0
+var _clock := 0.0
 
 
 ## Gives `target` a pocket for the hollow in its matter, or null when it has none worth keeping.
@@ -187,6 +182,10 @@ func _init() -> void:
 	visible = false
 	_shader = GameMaterials.held_water()
 	material_override = _shader
+	_impacts.resize(RING_SLOTS)
+	_impacts.fill(Vector4(0.0, 0.0, -RING_LIFE * 2.0, 0.0))
+	_impact_radii.resize(RING_SLOTS)
+	_impact_radii.fill(0.2)
 
 
 func _ready() -> void:
@@ -208,15 +207,40 @@ func held_volume() -> float:
 
 ## Most water (m³) the hollow holds as the rock is turned now.
 func capacity() -> float:
-	_measure(_local_up())
-	return _capacity_at(_rim_level)
+	var up_local := _local_up()
+	_measure(up_local)
+	return _tank.capacity(up_local, _rim_level)
 
 
-## Height (m) of the water's surface in the world, or -INF when it holds none.
+## Height (m) of the middle of the water's surface in the world, or -INF when it holds none.
 func surface_height() -> float:
 	if volume <= EMPTY:
 		return -INF
-	return _level + _up.dot(rock.global_position)
+	var middle := _tank.mean_surface()
+	return (rock.global_transform * middle).y if middle != Vector3.INF else -INF
+
+
+## Height (m) of the water's surface in the world over `at` (only where it is across the hollow
+## counts), or -INF where it has none.
+func surface_at(at: Vector3) -> float:
+	if volume <= EMPTY or _tank == null:
+		return -INF
+	var xform := rock.global_transform
+	var local := xform.affine_inverse() * at
+	var height := _tank.surface_at(local.x, local.z)
+	if height == -INF:
+		return -INF
+	return (xform * Vector3(local.x, height, local.z)).y
+
+
+## Is its water asleep (not stepped: lying still)?
+func is_still() -> bool:
+	return _tank == null or _tank.asleep
+
+
+## Time (ms) its water's last step took (0 asleep).
+func last_step_ms() -> float:
+	return 0.0 if _tank == null or _tank.asleep else _tank.last_step_ms
 
 
 ## The room for water as the rock lies now, for water `lying` m³ that lay in the hollow: if that
@@ -224,23 +248,19 @@ func surface_height() -> float:
 func room_for(lying: float) -> float:
 	var room := capacity()
 	if lying > room and room > 0.0 and lying <= room * CALIBRATION:
-		_area *= lying / room
-		_measured_up = Vector3.ZERO
+		_tank.area *= lying / room
 		room = lying
 	return room
 
 
-## Puts `amount` m³ of water in it (water it already took from somewhere).
+## Puts `amount` m³ of water in it (water it already took from somewhere), lying still.
 func fill(amount: float) -> void:
 	if amount <= 0.0:
 		return
 	volume += amount
 	_flooded = false
-	if is_inside_tree():
-		_measured_up = Vector3.ZERO
-		_measure(_local_up())
-		_level = _level_for(minf(volume, _capacity_at(_rim_level)))
-		_update_surface()
+	_tank.lay(volume, _local_up() if is_inside_tree() else Vector3.UP)
+	visible = volume > EMPTY
 	# Measured again on the next frame, in case it now holds too much. Its weight follows then too
 	# (this may be called from a contact signal, when bodies can't be changed).
 	_measured_up = Vector3.ZERO
@@ -252,16 +272,22 @@ func catch_water(at: Vector3, amount: float, radius: float) -> float:
 	if amount <= 0.0 or not can_catch(at, radius):
 		return 0.0
 	var taken := minf(amount, capacity() - held_volume())
-	fill(taken)
-	if taken > 0.0:
-		# A ring where it falls in, and the water heaves.
-		var local := rock.global_transform.affine_inverse() * at - _centroid
-		var strength := clampf(taken / 0.1, 0.0, 1.0)
-		_ring = Vector4(local.dot(_axis_u), local.dot(_axis_v), 0.0, maxf(strength, 0.3))
-		var omega := _mode_rates()
-		_wave_speed.z -= SPLASH_WAVE * strength * omega.z
-		_wave_speed.w -= SPLASH_WAVE * strength * omega.w
-		_waves_still = false
+	if taken <= 0.0:
+		return 0.0
+	# It goes in where it falls, heaped up there: the water runs out from there in waves, and a
+	# ring spreads.
+	var local := rock.global_transform.affine_inverse() * at
+	volume += taken
+	_flooded = false
+	_tank.add_at(local.x, local.z, taken, radius)
+	_tank.fit_to(volume)
+	visible = true
+	_measured_up = Vector3.ZERO
+	_impacts[_next_impact] = Vector4(local.x, local.z, _clock, clampf(taken / 0.1, 0.3, 1.0))
+	_impact_radii[_next_impact] = maxf(radius, 0.1)
+	_next_impact = (_next_impact + 1) % RING_SLOTS
+	_shader.set_shader_parameter(&"impacts", _impacts)
+	_shader.set_shader_parameter(&"impact_radii", _impact_radii)
 	return taken
 
 
@@ -282,25 +308,25 @@ func can_catch(at: Vector3, radius: float) -> bool:
 
 
 ## The rock is settling back into the ground (World.settle_rock()), as it lies now: its water stays
-## in the hollow it leaves there, each part of it in the column of the water lying on the terrain
-## under where it is. Call after the ground has taken the rock's matter.
+## in the hollow it leaves there, each column's water in the column of the water lying on the
+## terrain under where it is. Call after the ground has taken the rock's matter.
 func pour_into_ground() -> void:
 	var water := _field()
 	if water == null or held_volume() <= 0.0:
 		return
 	var xform := rock.global_transform
-	var up_local := _local_up()
-	_measure(up_local)
-	var level := _level_for(minf(volume, _capacity_at(_rim_level)))
 	var points := PackedVector3Array()
 	var amounts := PackedFloat32Array()
 	var given := 0.0
-	for k in _floors.size():
-		var filled := clampf(level - up_local.dot(_floors[k]), 0.0, _thickness[k]) * _area
-		if filled > 0.0:
-			points.append(xform * (_floors[k] + up_local * _thickness[k] * 0.5))
-			amounts.append(filled)
-			given += filled
+	for c in _tank.fluid:
+		var depth := _tank.depth[c]
+		if depth <= 0.0:
+			continue
+		var x := _tank.origin.x + (c % _tank.length) * _tank.cell
+		var z := _tank.origin.y + (c / _tank.length) * _tank.cell
+		points.append(xform * Vector3(x, _tank.floors[c] + depth / _tank.open[c] * 0.5, z))
+		amounts.append(depth * _tank.area)
+		given += depth * _tank.area
 	var rest := held_volume() - given
 	if points.is_empty():
 		points.append(xform * _centroid)
@@ -309,6 +335,7 @@ func pour_into_ground() -> void:
 	water.add_to_columns(points, amounts)
 	volume = 0.0
 	_pending = 0.0
+	_tank.lay(0.0, Vector3.UP)
 	visible = false
 
 
@@ -320,8 +347,8 @@ func discard() -> void:
 	_pending = 0.0
 
 
-## The rock's matter changed (a dent): measures the hollow again. With no hollow left, its water
-## splashes out and the pocket goes.
+## The rock's matter changed (a dent): measures the hollow again, its water laid still in the new
+## one. With no hollow left, its water splashes out and the pocket goes.
 func rebuild() -> void:
 	var piece := rock.get_piece() if rock != null else null
 	var hollow := _find_hollow(piece) if piece != null else {}
@@ -333,7 +360,7 @@ func rebuild() -> void:
 		queue_free()
 		return
 	_use(hollow)
-	_measured_up = Vector3.ZERO
+	_tank.lay(volume, _local_up() if is_inside_tree() else Vector3.UP)
 
 
 func _physics_process(delta: float) -> void:
@@ -346,6 +373,8 @@ func _physics_process(delta: float) -> void:
 	_last_origin = xform.origin
 	_last_velocity = velocity
 	_shake = _shake.lerp((acceleration * SLOSH).limit_length(MAX_SHAKE), 1.0 - exp(-delta / SHAKE_SMOOTHING))
+	_felt = _felt.lerp((acceleration * FEEL).limit_length(MAX_SHAKE), 1.0 - exp(-delta / FEEL_SMOOTHING))
+	_clock += delta
 	if rock.is_dissolving():
 		# Crumbling away into the ground: the water stays where it is.
 		if held_volume() > EMPTY:
@@ -354,6 +383,8 @@ func _physics_process(delta: float) -> void:
 	_check_flooding(xform)
 	if volume <= EMPTY:
 		_pending += volume
+		if volume > 0.0:
+			_tank.lay(0.0, Vector3.UP)
 		volume = 0.0
 		visible = false
 		if _pending > 0.0:
@@ -364,85 +395,55 @@ func _physics_process(delta: float) -> void:
 	var floating := pull.length() < FREE_FALL * GRAVITY
 	if not floating:
 		_up = -pull.normalized()
-	var up_local := xform.basis.transposed() * _up
+	var to_local := xform.basis.transposed()
+	var up_local := to_local * _up
 	if up_local.dot(_measured_up) < STILL_TURN:
 		_measure(up_local)
-		var room := _capacity_at(_rim_level)
+		var room := _tank.capacity(up_local, _rim_level)
 		if not floating and volume > room + 1e-6:
+			# What is over the lowest point of the rim runs out there.
 			var extra := volume - room
 			var out := minf(extra, maxf(extra * (1.0 - exp(-delta / POUR_TIME)), MIN_POUR_RATE * delta))
 			volume -= out
 			_pending += out
 			_lips = _lip_points(up_local)
+			var lip := _rim[_lips[0]]
+			_tank.take_near(lip.x, lip.z, out)
+			_tank.fit_to(volume)
 			_measured_up = Vector3.ZERO # Keep pouring next frame, even if it doesn't turn.
-		_level = _level_for(minf(volume, room))
-		_update_surface()
-	_slosh(xform, acceleration, pull, floating, delta)
+	# The water moves, feeling gravity less the rock's acceleration (in free fall it floats: it keeps
+	# its shape and stays where it is in the rock).
+	if not floating:
+		var pull_felt := to_local * (Vector3.DOWN * GRAVITY - _felt)
+		if _tank.asleep and pull_felt.distance_to(_tank.slept_pull) > WAKE_PULL:
+			_tank.wake()
+		_tank.step(delta, pull_felt, volume)
+	visible = volume > EMPTY
 	_stream_time += delta
 	if _pending > 0.0 and _stream_time >= STREAM_INTERVAL:
 		_pour(xform, velocity)
 	_update_mass()
 
+
+func _process(_delta: float) -> void:
+	if _tank != null and visible:
+		_tank.upload()
+		_shader.set_shader_parameter(&"impact_clock", _clock)
+
 #region Measuring the hollow
 
-## Sorts the hollow's points by height along `up_local` (rock space) and finds the lowest point of
-## its rim. Nothing to do if it hasn't turned since.
+## Finds the lowest point of the rim along `up_local` (rock space). Nothing to do if it hasn't
+## turned since.
 func _measure(up_local: Vector3) -> void:
-	if up_local.dot(_measured_up) >= STILL_TURN and not _sorted_floors.is_empty():
+	if up_local.dot(_measured_up) >= STILL_TURN and _rim_level < INF:
 		return
 	_measured_up = up_local
-	var count := _floors.size()
-	_sorted_floors.resize(count)
-	_sorted_tops.resize(count)
-	for k in count:
-		var bottom := up_local.dot(_floors[k])
-		_sorted_floors[k] = bottom
-		_sorted_tops[k] = bottom + _thickness[k]
-	_sorted_floors.sort()
-	_sorted_tops.sort()
-	_floor_sums.resize(count + 1)
-	_top_sums.resize(count + 1)
-	_floor_sums[0] = 0.0
-	_top_sums[0] = 0.0
-	for k in count:
-		_floor_sums[k + 1] = _floor_sums[k] + _sorted_floors[k]
-		_top_sums[k + 1] = _top_sums[k] + _sorted_tops[k]
 	_rim_level = INF
 	for k in _rim.size():
 		var height := up_local.dot(_rim[k])
 		if height < _rim_level:
 			_rim_level = height
 			_rim_index = k
-
-
-## Volume (m³) of water in the hollow with its surface at `level` (along the measured "up"): each
-## point holds the part of it between its floor and its top that is under the level.
-func _capacity_at(level: float) -> float:
-	if _sorted_floors.is_empty() or level <= _sorted_floors[0]:
-		return 0.0
-	var below := _sorted_floors.bsearch(level)
-	var topped := _sorted_tops.bsearch(level)
-	var filled := (below * level - _floor_sums[below]) - (topped * level - _top_sums[topped])
-	return maxf(filled, 0.0) * _area
-
-
-## Level (along the measured "up") at which the hollow holds `amount` m³ (at most up to its rim).
-func _level_for(amount: float) -> float:
-	if _sorted_floors.is_empty():
-		return 0.0
-	var low := _sorted_floors[0]
-	var high := _rim_level
-	if amount <= 0.0:
-		return low
-	for i in 40:
-		var middle := (low + high) * 0.5
-		if _capacity_at(middle) < amount:
-			low = middle
-		else:
-			high = middle
-		if high - low < 0.0005:
-			break
-	return (low + high) * 0.5
 
 
 ## Finds the hollow of a piece of matter (see the class description). Empty when it holds too
@@ -552,19 +553,15 @@ static func _find_hollow(piece: TerrainPiece) -> Dictionary:
 			kinds[i] = 2
 			floors[i] = bottom
 			spill[i] = best
-	# Its points, the rim and the mesh that draws the water (the hollow, a little way in from the
-	# matter around it).
-	var cells := PackedVector3Array()
-	var thickness := PackedFloat32Array()
+	# Its middle, box and reach, and the rim.
 	var rim := PackedVector3Array()
-	var shape := VoxelGrid.new(grid.size, grid.origin, s)
-	var shape_density := shape.density
 	var center := piece.center
 	var low := Vector3.INF
 	var high := -Vector3.INF
 	var weighted := Vector3.ZERO
 	var held := 0.0
 	var rim_level := INF
+	var rim_top := -INF
 	for i in n:
 		var y := i / layer
 		var rest := i - y * layer
@@ -573,16 +570,14 @@ static func _find_hollow(piece: TerrainPiece) -> Dictionary:
 		var height := grid.origin.y + y * s
 		var at := grid.origin + Vector3(x, y, z) * s - center
 		if kinds[i] != 0:
-			var bottom := at + Vector3.UP * (floors[i] - height)
 			var tall := height + s * 0.5 - floors[i]
-			cells.append(bottom)
-			thickness.append(tall)
 			low = low.min(at - Vector3.ONE * s * 0.5)
 			high = high.max(at + Vector3.ONE * s * 0.5)
 			var share := tall * s * s
-			weighted += (bottom + Vector3.UP * tall * 0.5) * share
+			weighted += (at + Vector3.UP * (floors[i] - height + tall * 0.5)) * share
 			held += share
-			shape_density[i] = clampf(-d[i] - MESH_INSET, -s, s)
+			continue
+		if floors[i] == INF:
 			continue
 		var touching := false
 		for k in 6:
@@ -591,55 +586,170 @@ static func _find_hollow(piece: TerrainPiece) -> Dictionary:
 			if kinds[i + steps[k]] == 1:
 				touching = true
 				break
-		if not touching:
-			continue
-		if floors[i] < INF:
+		if touching:
 			rim.append(at + Vector3.UP * (floors[i] - height))
 			rim_level = minf(rim_level, floors[i])
-		else:
-			shape_density[i] = clampf(-d[i] - MESH_INSET, -s, s) # The matter's surface, moved in.
+			rim_top = maxf(rim_top, floors[i])
 	if rim.is_empty() or held <= 0.0:
 		return {}
-	# What it holds as it lies: each point up to the lowest point of the rim.
+	var columns := _find_columns(grid, kinds, floors, center)
+	if columns.is_empty():
+		return {}
+	# What it holds as it lies: each column up to the lowest point of the rim.
 	var capacity := 0.0
-	for k in cells.size():
-		capacity += clampf(rim_level - center.y - cells[k].y, 0.0, thickness[k]) * s * s
+	var column_floors: PackedFloat32Array = columns["floors"]
+	var column_open: PackedFloat32Array = columns["open"]
+	var cell: float = columns["cell"]
+	for c in column_floors.size():
+		if column_floors[c] < TankWater.WALL:
+			capacity += maxf(rim_level - center.y - column_floors[c], 0.0) * column_open[c] * cell * cell
 	if capacity < MIN_CAPACITY:
 		return {}
-	var arrays := SurfaceNets.build(shape, Vector3i.ZERO, shape.size - Vector3i.ONE, center)
-	if arrays.is_empty():
-		return {}
-	var mesh := ArrayMesh.new()
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	var middle := weighted / held
 	var reach := 0.0
-	for k in cells.size():
-		reach = maxf(reach, Vector2(cells[k].x - middle.x, cells[k].z - middle.z).length())
+	for corner in [Vector2(low.x, low.z), Vector2(low.x, high.z), Vector2(high.x, low.z), Vector2(high.x, high.z)]:
+		reach = maxf(reach, (corner - Vector2(middle.x, middle.z)).length())
 	return {
-		"cells": cells,
-		"thickness": thickness,
-		"area": s * s,
+		"columns": columns,
 		"rim": rim,
-		"mesh": mesh,
+		"rim_top": rim_top - center.y,
 		"centroid": middle,
 		"bounds": AABB(low, high - low),
-		"reach": reach + s,
+		"reach": reach,
 		"half_height": (high.y - low.y) * 0.5,
 	}
 
 
+## The columns of the simulated water (TankWater) over a hollow: `kinds` marks the grid's points in
+## the hollow (non-zero), `floors` their floors (world y, as the grid lies), `center` the rock's
+## origin in the grid's space. A column (about TankWater.TARGET_CELL wide) is in the hollow if the
+## points' columns under it have points of the hollow and no roof (see ROOF_DENSITY): its floor is
+## their lowest floor, its open share how much of it is not stone (each of them counts for the share
+## of it it covers). A ring of walls goes round them. Returns the cell size, the columns along x and z, where the middle of
+## column (0, 0) is (rock space x, z), and each column's floor (rock space y; TankWater.WALL for
+## walls) and open share; empty if no column holds water.
+static func _find_columns(grid: VoxelGrid, kinds: PackedByteArray, floors: PackedFloat32Array, center: Vector3) -> Dictionary:
+	var s := grid.spacing
+	var nx := grid.size.x
+	var ny := grid.size.y
+	var nz := grid.size.z
+	var layer := nx * nz
+	var d := grid.density
+	var roof := s * ROOF_DENSITY
+	# Each of the grid's columns: the lowest floor of the hollow in it (INF if none, or covered), and
+	# its open share: the room its points of the hollow have, over the column's height from that
+	# floor to the top of its highest one (a column along a wall is partly stone).
+	var lowest := PackedFloat32Array()
+	lowest.resize(layer)
+	lowest.fill(INF)
+	var openness := PackedFloat32Array()
+	openness.resize(layer)
+	var lo := Vector2i(nx, nz)
+	var hi := Vector2i(-1, -1)
+	for z in nz:
+		for x in nx:
+			var column := z * nx + x
+			var bottom := INF
+			var top := -INF
+			var room := 0.0
+			var covered := false
+			for y in ny:
+				var i := y * layer + column
+				if kinds[i] != 0:
+					if bottom == INF:
+						bottom = floors[i]
+					top = grid.origin.y + y * s + s * 0.5
+					room += top - floors[i]
+				elif bottom < INF and d[i] >= roof:
+					covered = true
+					break
+			if bottom < INF and not covered:
+				lowest[column] = bottom - center.y
+				openness[column] = clampf(room / maxf(top - bottom, 1e-4), 0.0, 1.0)
+				lo = lo.min(Vector2i(x, z))
+				hi = hi.max(Vector2i(x, z))
+	if hi.x < lo.x:
+		return {}
+	# The columns: TARGET_CELL wide (wider if that would make more than MAX_COLUMNS along a side,
+	# walls included), centred over the hollow, with one ring of walls round them. In units of the
+	# grid's columns (the middle of grid column g at g), column i of the water runs from
+	# start + i × step to start + (i + 1) × step.
+	var span := Vector2(hi.x - lo.x + 1, hi.y - lo.y + 1)
+	var cell := maxf(TankWater.TARGET_CELL, maxf(span.x, span.y) * s / (TankWater.MAX_COLUMNS - 2))
+	var step := cell / s
+	var length := ceili(span.x / step - 1e-4) + 2
+	var width := ceili(span.y / step - 1e-4) + 2
+	var start := Vector2(lo.x - 0.5, lo.y - 0.5) - (Vector2(length - 2, width - 2) * step - span) * 0.5 - Vector2.ONE * step
+	var column_floors := PackedFloat32Array()
+	column_floors.resize(length * width)
+	column_floors.fill(TankWater.WALL)
+	var column_open := PackedFloat32Array()
+	column_open.resize(length * width)
+	var any := false
+	for j in range(1, width - 1):
+		var z0 := start.y + j * step
+		var z1 := z0 + step
+		for i in range(1, length - 1):
+			var x0 := start.x + i * step
+			var x1 := x0 + step
+			# Each grid column under it counts for the share of it it covers: its open share, and its
+			# floor if it covers some of it.
+			var best := INF
+			var share := 0.0
+			for gz in range(maxi(floori(z0 + 0.5), 0), mini(ceili(z1 - 0.5), nz - 1) + 1):
+				var over_z := minf(z1, gz + 0.5) - maxf(z0, gz - 0.5)
+				if over_z <= 0.0:
+					continue
+				for gx in range(maxi(floori(x0 + 0.5), 0), mini(ceili(x1 - 0.5), nx - 1) + 1):
+					var over := (minf(x1, gx + 0.5) - maxf(x0, gx - 0.5)) * over_z
+					var g := gz * nx + gx
+					if over <= 0.0 or lowest[g] == INF:
+						continue
+					share += over * openness[g]
+					if over > step * step * 0.05:
+						best = minf(best, lowest[g])
+			share /= step * step
+			if best < INF and share >= TankWater.MIN_OPEN:
+				column_floors[j * length + i] = best
+				column_open[j * length + i] = share
+				any = true
+	if not any:
+		return {}
+	var first := grid.origin + Vector3((start.x + 0.5 * step) * s, 0.0, (start.y + 0.5 * step) * s) - center
+	return {
+		"cell": cell,
+		"length": length,
+		"width": width,
+		"origin": Vector2(first.x, first.z),
+		"floors": column_floors,
+		"open": column_open,
+	}
+
+
 func _use(hollow: Dictionary) -> void:
-	_floors = hollow["cells"]
-	_thickness = hollow["thickness"]
-	_area = hollow["area"]
 	_rim = hollow["rim"]
+	_rim_top = hollow["rim_top"]
 	_centroid = hollow["centroid"]
 	_bounds = hollow["bounds"]
 	_reach = hollow["reach"]
 	_half_height = hollow["half_height"]
-	mesh = hollow["mesh"]
-	_sorted_floors.clear()
+	var area_factor := _tank.area / (_tank.cell * _tank.cell) if _tank != null else 1.0
+	_tank = TankWater.from_columns(hollow["columns"])
+	_tank.area *= area_factor # (A calibration is kept through a dent.)
+	mesh = ShallowWater.grid_mesh(_tank.length, _tank.width)
+	custom_aabb = _tank.get_bounds(_rim_top)
+	_shader.set_shader_parameter(&"tank_depth", _tank.depth_texture)
+	_shader.set_shader_parameter(&"tank_floor", _tank.floor_texture)
+	_shader.set_shader_parameter(&"tank_open", _tank.open_texture)
+	_shader.set_shader_parameter(&"tank_flow_x", _tank.u_texture)
+	_shader.set_shader_parameter(&"tank_flow_z", _tank.w_texture)
+	_shader.set_shader_parameter(&"tank_cells", Vector2i(_tank.length, _tank.width))
+	_shader.set_shader_parameter(&"tank_cell", _tank.cell)
+	_shader.set_shader_parameter(&"tank_origin", _tank.origin)
+	_shader.set_shader_parameter(&"impacts", _impacts)
+	_shader.set_shader_parameter(&"impact_radii", _impact_radii)
 	_measured_up = Vector3.ZERO
+	_rim_level = INF
 
 #endregion
 
@@ -716,12 +826,13 @@ func _check_flooding(xform: Transform3D) -> void:
 				water.add(middle, held_volume(), maxf(_reach, 0.5))
 			volume = 0.0
 			_pending = 0.0
+			_tank.lay(0.0, Vector3.UP)
 			visible = false
 	elif surface < middle.y - _half_height:
 		_flooded = false
 		var up_local := xform.basis.transposed() * _up
 		_measure(up_local)
-		var scooped := water.take(middle, maxf(_reach, 0.5), _capacity_at(_rim_level))
+		var scooped := water.take(middle, maxf(_reach, 0.5), _tank.capacity(up_local, _rim_level))
 		fill(scooped)
 
 
@@ -731,6 +842,8 @@ func _splash_out() -> void:
 	volume = 0.0
 	_pending = 0.0
 	visible = false
+	if _tank != null:
+		_tank.lay(0.0, Vector3.UP)
 	var water := _field()
 	if water == null or amount <= 0.0 or rock == null:
 		return
@@ -739,92 +852,6 @@ func _splash_out() -> void:
 	var world := World.of(rock)
 	if world != null:
 		world.emit_effect(&"water_splash", middle, {"volume": amount, "speed": 2.0, "radius": _reach, "mass": amount * WaterField.DENSITY, "water_landed": true})
-
-
-func _update_surface() -> void:
-	visible = volume > EMPTY
-	var up_local := _measured_up if _measured_up != Vector3.ZERO else _local_up()
-	_update_axes(up_local)
-	_shader.set_shader_parameter(&"plane_normal", up_local)
-	_shader.set_shader_parameter(&"plane_offset", _level)
-	_shader.set_shader_parameter(&"axis_u", _axis_u)
-	_shader.set_shader_parameter(&"axis_v", _axis_v)
-	_shader.set_shader_parameter(&"slosh_center", _centroid)
-	_shader.set_shader_parameter(&"half_size", _half_size)
-
-
-## Swings the sloshing waves on (see SLOSH_DAMPING) and hands them to the drawing.
-func _slosh(xform: Transform3D, acceleration: Vector3, pull: Vector3, floating: bool, delta: float) -> void:
-	# What the surface's slow tilt doesn't show yet of the acceleration the water feels.
-	var felt := (acceleration * SLOSH).limit_length(MAX_SHAKE) - _shake
-	var push := xform.basis.transposed() * felt
-	var moving := floating or felt.length() > 0.05
-	if _waves_still and not moving and _ring.z >= RING_LIFE:
-		return
-	_ring.z = minf(_ring.z + delta, RING_LIFE)
-	var omega := _mode_rates()
-	var gravity := maxf(pull.length(), 0.1)
-	# Pushed one way, the water piles up against the far wall: about 0.81 of the tilt that would
-	# hold it still against that push (how much of the tilt the lowest mode is).
-	var target := Vector4.ZERO
-	if not floating:
-		target.x = -push.dot(_axis_u) / gravity * _half_size.x * 0.81
-		target.y = -push.dot(_axis_v) / gravity * _half_size.y * 0.81
-	var room := maxf(_rim_level - _level, 0.0) * WAVE_ROOM
-	var highest := minf(WAVE_MAX, maxf(room, 0.03))
-	var still := true
-	for k in 4:
-		var w: float = omega[k]
-		if floating:
-			w *= 0.2 # Weightless, the water hardly swings back.
-		var speed: float = _wave_speed[k]
-		speed += (-w * w * (_wave[k] - target[k]) - 2.0 * SLOSH_DAMPING * w * speed) * delta
-		var height: float = _wave[k] + speed * delta
-		if absf(height) > highest:
-			height = signf(height) * highest
-			speed *= 0.5
-		_wave[k] = height
-		_wave_speed[k] = speed
-		if absf(height) > WAVE_REST or absf(speed) > WAVE_REST:
-			still = false
-	if still and not moving:
-		_wave = Vector4.ZERO
-		_wave_speed = Vector4.ZERO
-	_waves_still = still and not moving
-	var shaking := Vector2(_wave.x, _wave.y).length() / maxf(highest, 0.05)
-	_shader.set_shader_parameter(&"slosh", _wave)
-	_shader.set_shader_parameter(&"agitation", clampf(shaking * 1.5, 0.0, 1.0))
-	_shader.set_shader_parameter(&"ring", _ring)
-
-
-## How fast (rad/s) each sloshing mode swings, for the water as deep as it is now: a standing wave
-## as long as the hollow is wide (twice, then once, its half width): ω² = g k tanh(k depth).
-func _mode_rates() -> Vector4:
-	var depth := maxf(_level - (_sorted_floors[0] if not _sorted_floors.is_empty() else _level - 0.5), 0.05)
-	var rates := Vector4.ZERO
-	for k in 4:
-		var half: float = _half_size[k % 2]
-		var number := PI / (2.0 * half) * (1.0 if k < 2 else 2.0)
-		rates[k] = sqrt(GRAVITY * number * tanh(number * depth))
-	return rates
-
-
-## The hollow's two axes across, along the surface as the rock is turned now, and its half width
-## along each.
-func _update_axes(up_local: Vector3) -> void:
-	var u := Vector3.RIGHT - up_local * up_local.x
-	if u.length_squared() < 0.04:
-		u = Vector3.BACK - up_local * up_local.z
-	u = u.normalized()
-	var v := up_local.cross(u).normalized()
-	_axis_u = u
-	_axis_v = v
-	var half := Vector2(0.05, 0.05)
-	for corner in 8:
-		var p := _bounds.get_endpoint(corner) - _centroid
-		half.x = maxf(half.x, absf(p.dot(u)))
-		half.y = maxf(half.y, absf(p.dot(v)))
-	_half_size = half
 
 
 func _update_mass() -> void:

@@ -3363,9 +3363,13 @@ func _test_water_carried() -> void:
 	var highest_wave := 0.0
 	var swings := 0
 	var last_sign := 0.0
+	var inside := half - Arena.CISTERN_WALL - 0.2
+	var east := Vector3(Arena.CISTERN_CENTER.x + inside, 0.0, Arena.CISTERN_CENTER.y)
+	var west := Vector3(Arena.CISTERN_CENTER.x - inside, 0.0, Arena.CISTERN_CENTER.y)
 	for i in 150:
 		await physics_frame
-		var height: float = tank.water_pocket._wave.x
+		# Half the difference between the water's height at its east and west walls.
+		var height := (tank.water_pocket.surface_at(east) - tank.water_pocket.surface_at(west)) * 0.5
 		highest_wave = maxf(highest_wave, absf(height))
 		if absf(height) > 0.01 and signf(height) != last_sign:
 			swings += 1

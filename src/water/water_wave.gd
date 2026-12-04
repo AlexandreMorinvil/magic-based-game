@@ -103,10 +103,6 @@ var last_bodies := 0
 var last_blocked := 0
 var last_bodies_ms := 0.0
 
-## The grid meshes waves are drawn with, one per window size (length, width): a vertex per cell, at
-## (i, 0, j) in cells.
-static var _grids: Dictionary[Vector2i, ArrayMesh] = {}
-
 ## Where the centre of cell (0, 0) is (y unused), the way it runs, and across (both level).
 var _origin := Vector3.ZERO
 var _dir := Vector3.FORWARD
@@ -547,42 +543,10 @@ func step(dt: float) -> void:
 				w = 0.0
 			w /= 1.0 + friction * absf(w) / maxf(ha if w > 0.0 else hb, 0.05)
 			_w[b] = clampf(w, -MAX_SPEED, MAX_SPEED)
-	# What each cell can give: never more than it holds.
+	# What each cell can give (never more than it holds), then the water moves.
 	var k := dt / _cell
-	for j in range(lo.y, hi.y + 1):
-		var row := j * length
-		var faces := j * row_faces
-		for i in range(lo.x, hi.x + 1):
-			var c := row + i
-			var h := _h[c]
-			if h <= DRY:
-				_scale[c] = 1.0
-				continue
-			var out := (maxf(_u[faces + i + 1], 0.0) - minf(_u[faces + i], 0.0) + maxf(_w[c + length], 0.0) - minf(_w[c], 0.0)) * h * k
-			_scale[c] = h / out if out > h else 1.0
-	var old := _h.duplicate()
-	for j in range(lo.y, hi.y + 1):
-		var row := j * length
-		var faces := j * row_faces
-		for i in range(maxi(lo.x, 0) + 1, hi.x + 1):
-			var u := _u[faces + i]
-			if u == 0.0:
-				continue
-			var a := row + i - 1
-			var moved := u * k * (old[a] * _scale[a] if u > 0.0 else old[a + 1] * _scale[a + 1])
-			_h[a] -= moved
-			_h[a + 1] += moved
-	for j in range(maxi(lo.y, 0) + 1, hi.y + 1):
-		var row := j * length
-		for i in range(lo.x, hi.x + 1):
-			var b := row + i
-			var w := _w[b]
-			if w == 0.0:
-				continue
-			var a := b - length
-			var moved := w * k * (old[a] * _scale[a] if w > 0.0 else old[b] * _scale[b])
-			_h[a] -= moved
-			_h[b] += moved
+	ShallowWater.limit_outflow(_h, _u, _w, _scale, length, lo, hi, k, DRY)
+	ShallowWater.transfer(_h, _u, _w, _scale, length, lo, hi, k)
 	# Water at the window's back and sides stays behind, on the terrain.
 	for j in _width:
 		if _h[j * length] > 0.0:
@@ -1411,7 +1375,7 @@ func _take_momentum(impulse: Vector3) -> void:
 
 ## Its drawing, once its window's size is known: the grid mesh and the textures its cells go into.
 func _setup_drawing() -> void:
-	_view.mesh = _grid_mesh(_length, _width)
+	_view.mesh = ShallowWater.grid_mesh(_length, _width)
 	_depth_image = Image.create_from_data(_length, _width, false, Image.FORMAT_RF, _h.to_byte_array())
 	_floor_image = Image.create_from_data(_length, _width, false, Image.FORMAT_RF, _floor.to_byte_array())
 	_flow_image = Image.create_from_data(_length + 1, _width, false, Image.FORMAT_RF, _u.to_byte_array())
@@ -1465,35 +1429,5 @@ func _process(_delta: float) -> void:
 	var high := _floor_high if _floor_high > -INF else 0.0
 	_view.custom_aabb = AABB(Vector3(i0 * _cell, low, j0 * _cell), Vector3((i1 - i0) * _cell, high - low + _deepest, (j1 - j0) * _cell)).grow(_cell + 0.5)
 	last_draw_ms = (Time.get_ticks_usec() - started) / 1000.0
-
-
-## The grid mesh for a window `length` × `width` cells: a vertex per cell at (i, 0, j), triangles
-## clockwise seen from above (Godot's front faces). The shader moves the vertices.
-static func _grid_mesh(length: int, width: int) -> ArrayMesh:
-	var key := Vector2i(length, width)
-	if _grids.has(key):
-		return _grids[key]
-	var vertices := PackedVector3Array()
-	var normals := PackedVector3Array()
-	vertices.resize(length * width)
-	normals.resize(length * width)
-	normals.fill(Vector3.UP)
-	for j in width:
-		for i in length:
-			vertices[j * length + i] = Vector3(i, 0.0, j)
-	var indices := PackedInt32Array()
-	for j in width - 1:
-		for i in length - 1:
-			var a := j * length + i
-			indices.append_array([a, a + 1, a + length, a + 1, a + length + 1, a + length])
-	var arrays := []
-	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX] = vertices
-	arrays[Mesh.ARRAY_NORMAL] = normals
-	arrays[Mesh.ARRAY_INDEX] = indices
-	var mesh := ArrayMesh.new()
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	_grids[key] = mesh
-	return mesh
 
 #endregion

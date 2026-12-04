@@ -76,7 +76,7 @@ static func water_drops() -> ShaderMaterial:
 	return _cache[&"water_drops"]
 
 
-## Water held in a hollow of a rock (WaterPocket). Not shared: each pocket sets its own level.
+## Water held in a hollow of a rock (WaterPocket). Not shared: each pocket sets its own columns.
 static func held_water() -> ShaderMaterial:
 	var material := ShaderMaterial.new()
 	material.shader = HELD_WATER_SHADER
