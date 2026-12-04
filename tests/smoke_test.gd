@@ -97,7 +97,7 @@ func _run() -> void:
 		_test_crushing, _test_crushing_rocks,
 		_test_rock_breaking, _test_craters, _test_snapping, _test_limits_and_reset,
 		_test_water_at_rest, _test_water_digging, _test_water_cistern, _test_water_flood_sleeps, _test_water_falls, _test_water_tunnel, _test_water_puddles, _test_water_surface, _test_water_push, _test_water_bodies,
-		_test_wading_and_swimming, _test_water_taken, _test_liquid_body, _test_water_on_walls, _test_water_bending, _test_water_meets_water, _test_dummy_bending, _test_water_carried, _test_hollow_rocks, _test_dented_rock_closed, _test_dent_never_goes_through, _test_pitted_platform, _test_water_bed_extraction, _test_water_reset,
+		_test_wading_and_swimming, _test_water_taken, _test_liquid_body, _test_water_on_walls, _test_water_bending, _test_water_meets_water, _test_wall_of_water, _test_dummy_bending, _test_water_carried, _test_hollow_rocks, _test_dented_rock_closed, _test_dent_never_goes_through, _test_pitted_platform, _test_water_bed_extraction, _test_water_reset,
 		_test_hud_and_pause,
 	]
 	for test in tests:
@@ -3104,6 +3104,155 @@ func _test_water_meets_water() -> void:
 	world.effect_requested.disconnect(count_clash)
 	world.reset_arena()
 	await _frames(5)
+
+
+## A wall of giant water held by the player (through its water bending) stands on the ground in front
+## of it and takes in the water attacks that come at it: thrown water as the dummy throws it (none
+## gets behind it, not even drops), giant water thrown off its middle (stopped at its face, it drains
+## into it) and a wave running at it (taken in, none of it behind the wall). Aiming up lifts the wall
+## off the ground, and a wave then runs under it. Not a drop is lost or made.
+func _test_wall_of_water() -> void:
+	var world: World = main.world
+	var liquids := world.liquids
+	world.reset_arena()
+	await _frames(5)
+	await _teleport(home, 0.0)
+	var dummy_spawn := dummy.spawn_position
+	var dummy_yaw := dummy.spawn_yaw
+	dummy.set_spawn(Vector3(12.0, 0.0, -12.0), 0.0) # (Out of the way.)
+	dummy.reset_to_spawn()
+	await _tap(&"switch_element")
+	await _frames(2)
+	var bending := magic.abilities[0] as WaterBendingAbility
+	if bending == null:
+		_check("a wall of water: switched to water", false)
+		return
+	await _aim_at(home + Vector3(0.0, 1.2, -25.0))
+	var volume := 20.0
+	var half := LiquidShell.form_half_size(LiquidShell.Form.WALL, volume)
+	var flat := Vector3(0.0, 0.0, -1.0)
+	var start := home + flat * (half.z + WaterBendingAbility.GIANT_GAP) + Vector3.UP * (half.y + 0.5)
+	var wall := LiquidShell.create(volume, start)
+	liquids.add_big(wall)
+	wall.grab(player)
+	wall.form = LiquidShell.Form.WALL
+	# (As if drawn out of the pond and risen.)
+	bending.shell = wall
+	bending.state = WaterBendingAbility.State.HOLDING_SHELL
+	bending._rise_time = 100.0
+	bending._last_center = start
+	bending._await_release = true
+	await _frames(120)
+	var center := wall.get_center()
+	var ground := world.water.top_at(center)
+	var lowest := INF
+	for p in wall._pos:
+		lowest = minf(lowest, p.y)
+	_check("a wall of water held stands on the ground", lowest - ground < 0.15 and wall.chord_at(center).x <= ground, "lowest point %.3f m over the ground, its bottom %.3f m" % [lowest - ground, wall.chord_at(center).x - ground])
+	var front := center.z - half.z
+	var back := center.z + half.z + 0.15
+	var total := world.total_water_volume()
+	# Thrown water, as the dummy throws it: at the player's feet + 0.9 m from 12 m off, a little off
+	# each time, now and then charged.
+	var taken := liquids.taken_into_shells
+	var behind := 0.0
+	var thrown := 0.0
+	var hits := [0]
+	var count_hit := func(_hit: Hit) -> void: hits[0] += 1
+	player.damaged.connect(count_hit)
+	for n in 6:
+		var target := player.global_position + Vector3(randf_range(-0.8, 0.8), 0.9, 0.0)
+		var from := Vector3(randf_range(-1.5, 1.5), 1.8, front - 12.0)
+		var body := liquids.spawn(0.35, from)
+		body.release(Ballistics.launch_velocity(from, target, 16.0 if n % 2 == 0 else 24.0, LiquidBody.gravity()))
+		thrown += 0.35
+		for i in 75:
+			await physics_frame
+			var now := 0.0
+			for b in liquids.get_bodies():
+				for k in b.get_parcel_count():
+					if b.get_parcel_position(k).z > back:
+						now += b._vol[k]
+			for k in world.drops.count():
+				if world.drops._positions[k].z > back:
+					now += world.drops._volumes[k]
+			behind = maxf(behind, now)
+	player.damaged.disconnect(count_hit)
+	total += thrown
+	_check("water thrown at a wall of water goes into it: none gets behind it, not even drops", behind < 0.005 and hits[0] == 0 and liquids.taken_into_shells - taken > thrown * 0.5, "%.2f of %.2f m³ taken in, %.4f m³ behind it at most, %d hits" % [liquids.taken_into_shells - taken, thrown, behind, hits[0]])
+	# Giant water thrown at it, away from its middle.
+	var aim := center + Vector3(-0.6 * half.x, -0.4 * half.y, 0.0)
+	var from_big := Vector3(aim.x, aim.y + 0.5, front - 10.0)
+	var big := LiquidShell.create(5.0, from_big)
+	liquids.add_big(big)
+	big.release(Ballistics.launch_velocity(from_big, aim, 19.5, LiquidBody.gravity()))
+	total += 5.0
+	var deepest := -INF
+	var past := 0
+	for i in 100:
+		await physics_frame
+		if not is_instance_valid(big) or big.is_discarded():
+			continue
+		deepest = maxf(deepest, big.get_center().z)
+		for p in big._pos:
+			if p.z > back:
+				past += 1
+	_check("giant water thrown at a wall of water off its middle stops at its face and drains into it", deepest < front and past == 0 and (not is_instance_valid(big) or big.is_discarded()), "its middle got to %.2f m from the face (into it if > 0), %d points behind it" % [deepest - front, past])
+	# A wave running at it.
+	var before := wall.get_volume()
+	# (Behind its middle: what runs round or under its rounded ends spreads in behind it a little.)
+	var wave_behind := await _wave_at_wall(world, front, back, center.x, half.x * 0.6)
+	total += 5.0
+	_check("a wave running at a wall of water goes into it, none of it behind the wall", wave_behind < 0.1 and wall.get_volume() - before > 3.0, "the wall took %.2f of 5 m³, %.3f m³ behind it at most" % [wall.get_volume() - before, wave_behind])
+	# Lifted.
+	await _aim_at(home + Vector3(0.0, 9.0, -12.0))
+	await _frames(90)
+	lowest = INF
+	for p in wall._pos:
+		lowest = minf(lowest, p.y)
+	before = wall.get_volume()
+	wave_behind = await _wave_at_wall(world, front, back, center.x, half.x * 0.6)
+	total += 5.0
+	_check("aiming up lifts the wall of water off the ground, and a wave runs under it", lowest - ground > 0.5 and wave_behind > 1.0, "lowest point %.2f m over the ground, %.2f m³ of the wave behind it, the wall took %.2f m³" % [lowest - ground, wave_behind, wall.get_volume() - before])
+	await _aim_at(home + Vector3(0.0, 1.2, -25.0))
+	for i in 60:
+		if liquids.body_count() == 0 and world.drops.count() == 0 and liquids.get_big().size() <= 1:
+			break
+		await _frames(10)
+	_check("a wall of water taking in what comes at it loses and makes no water", absf(world.total_water_volume() - total) < 1e-4, "%.5f -> %.5f m³" % [total, world.total_water_volume()])
+	await _tap(&"switch_element")
+	await _frames(2)
+	dummy.set_spawn(dummy_spawn, dummy_yaw)
+	world.reset_arena()
+	await _frames(5)
+
+
+## A wave of 5 m³ sent at a wall from 10 m in front of its face (`front`, its back `back`, along +z);
+## followed for 4 s. Returns the most of its water at once behind the wall within `reach` m of `x`.
+func _wave_at_wall(world: World, front: float, back: float, x: float, reach: float) -> float:
+	var at := Vector3(x, 0.0, front - 10.0)
+	var ground := world.water.top_at(at)
+	var direction := Vector3(0.0, 0.0, 1.0)
+	var wave := WaterWave.create(world.water, Vector3(at.x, ground, at.z), direction)
+	world.liquids.add_big(wave)
+	var feeding := LiquidShell.create(5.0, Vector3(at.x, ground + 2.0, at.z))
+	world.liquids.add_big(feeding)
+	feeding.feed_wave = wave
+	feeding.release(direction * WaterWave.SPEED + Vector3.DOWN * 4.0)
+	var most := 0.0
+	for i in 240:
+		await physics_frame
+		if not is_instance_valid(wave) or wave.is_discarded() or wave.is_lying():
+			continue
+		var behind := 0.0
+		for j in wave._width:
+			for k in wave._length:
+				var h: float = wave._h[j * wave._length + k]
+				var cell := wave._cell_position(k, j)
+				if h > WaterWave.DRY and cell.z > back and absf(cell.x - x) < reach:
+					behind += h * wave._cell * wave._cell
+		most = maxf(most, behind)
+	return most
 
 
 ## Waits until no water is in the air or held as giant water or a wave (or `seconds` pass).

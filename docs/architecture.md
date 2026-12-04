@@ -409,6 +409,24 @@ VoxelTerrain ──changed(box)──▶ WaterField ◀── bodies (World): ro
   (`give_to()`); a body or shell landing in a wave lands in its water (`deposit(..., wave)`, checked
   before the ground under it, since a wave's water may be only a few centimetres deep). Rocks go
   through water and splash it (the existing hits on bodies and shells).
+- **A wall of water stops what comes at it.** What is in a shell is told by its shape
+  (`LiquidShell.contains()`): an ellipsoid, but a held wall is square-edged as it is drawn
+  (`|x|^p + |y|^p + |z|^p < 1`, p = 2 / `WALL_SQUARENESS`), so its corners count. Water coming in is
+  found by its whole move in a step, not where it ends (`entry()`: exact for an ellipsoid, in steps
+  then narrowed down for the wall), so nothing fast slips through a wall 0.8 m thick: parcels
+  (`LiquidBody.give_to()`, from `_prev` to `_pos`) and drops (`WaterDrops._into_shell()`, one
+  `take_in()` per shell a step) alike. Only water already inside that is moving out through the
+  surface (along `normal_at()`, not away from the middle: on a flat wall, water coming in low on a
+  falling arc is moving away from the middle) is left alone, and what a shell throws out of itself
+  (crowns, spray) doesn't go back in for `OUT_CLEAR`. Shells meet along their surfaces' normals
+  where they touch (`contact()`), not the line between their middles, so a ball striking a wall off
+  its middle is stopped as at its middle; while it drains into water held it is pressed onto its
+  surface (`push_against()`, points moved out along the normal by `push_out()`) and strikes no one.
+  A wave's water running into a held shell goes into it (`WaterWave.give_to()`, from `_meet_big()`):
+  in each cell under it, the water above the shell's bottom there (`chord_at()`). The wall stands
+  on what lies under it (`WaterBendingAbility._giant_hold_point()`: `WALL_SINK` into the ground),
+  so all of a wave goes in; aiming up past `WALL_LIFT_DEAD_ZONE` lifts it, and what runs or flies
+  lower then goes under it (a wall against what comes from above).
 - **One smooth surface.** Each body is drawn as one surface (`liquid_body.gdshader`): a box around
   it whose pixels each follow their line of sight in (sphere tracing) through a smooth minimum of its
   parcels (metaballs), passed as a uniform array of up to 32. Parcels at their rest distance read as

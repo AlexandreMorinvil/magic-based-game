@@ -220,6 +220,9 @@ var _control := WaterControl.new()
 ## The character it ignores (its former holder, just after a throw) and for how long (s).
 var _ignored: GameCharacter
 var _ignore_time := 0.0
+## The shell (LiquidShell) it was thrown out of, which it doesn't go back into for _left_time (s).
+var _left_shell: LiquidShell
+var _left_time := 0.0
 ## Time (s) since a pour last fed it.
 var _since_fed := INF
 ## Targets (instance id) it hit recently, and how long (s) before it can hit each again.
@@ -643,26 +646,30 @@ func repel(other: LiquidBody) -> void:
 		_vel[i] = vi
 
 
-## Its parcels inside `shell`'s water go into it (LiquidShell.take_in()) and leave this body, unless
-## they are on their way out of it (the crown a landing throws up). Returns the water that went (x,
-## m³) and that water times the speed it went in at (y).
+## Its parcels coming into `shell`'s water go into it (LiquidShell.take_in()) where they came in, and
+## leave this body: the whole of each one's move this step is looked at (LiquidShell.entry()), so none
+## slips through, however fast, nor past a wall's edge. A parcel already in its water when the step
+## began goes in too, unless it is on its way out through the shell's surface (water thrown up out of
+## it); nothing goes back into the shell it was just thrown out of (see leave_shell()). Returns the
+## water that went (x, m³) and that water times the speed it went in at (y).
 func give_to(shell: LiquidShell) -> Vector2:
 	var n := _pos.size()
-	if n == 0 or shell == null:
+	if n == 0 or shell == null or (shell == _left_shell and _left_time > 0.0):
 		return Vector2.ZERO
 	_landed.resize(n)
 	_landed.fill(0)
-	var middle := shell.get_center()
 	var moving := shell.get_velocity()
 	var given := Vector2.ZERO
 	for k in n:
-		var p := _pos[k]
-		if not shell.contains(p):
+		var from := _prev[k]
+		var t := shell.entry(from, _pos[k])
+		if t < 0.0:
 			continue
-		var relative := _vel[k] - moving
-		if relative.dot(p - middle) > 0.0 and relative.length_squared() > 1.0:
-			continue
-		var speed := shell.take_in(p, _vol[k], _vel[k])
+		if t == 0.0:
+			var relative := _vel[k] - moving
+			if relative.dot(shell.normal_at(from)) > 0.0 and relative.length_squared() > 1.0:
+				continue
+		var speed := shell.take_in(from.lerp(_pos[k], t), _vol[k], _vel[k])
 		given += Vector2(_vol[k], _vol[k] * speed)
 		_landed[k] = 1
 		_vol[k] = 0.0
@@ -672,6 +679,12 @@ func give_to(shell: LiquidShell) -> Vector2:
 	else:
 		_landed.clear()
 	return given
+
+
+## It was thrown out of `shell` (a crown it threw up): it doesn't go back into it for `seconds`.
+func leave_shell(shell: LiquidShell, seconds: float) -> void:
+	_left_shell = shell
+	_left_time = seconds
 
 
 ## Forgets its water without giving it back (the arena is being reset: the water lying on the
@@ -693,6 +706,10 @@ func step(delta: float) -> void:
 	if n == 0 or _liquids == null or delta <= 0.0:
 		return
 	_since_fed += delta
+	if _left_shell != null:
+		_left_time -= delta
+		if _left_time <= 0.0 or not is_instance_valid(_left_shell):
+			_left_shell = null
 	if _ignore_time < INF:
 		_ignore_time -= delta
 		if _ignore_time <= 0.0:
@@ -1164,6 +1181,9 @@ func _split() -> void:
 		# lands.
 		piece._ignored = _ignored
 		piece._ignore_time = INF if is_inf(_ignore_time) else minf(_ignore_time, RELEASE_CLEAR)
+		if _left_shell != null and is_instance_valid(_left_shell):
+			piece._left_shell = _left_shell
+			piece._left_time = _left_time
 		for k in members:
 			piece._append(_pos[k], _vel[k], _vol[k], _born[k])
 			var last := piece._prev.size() - 1

@@ -2,7 +2,8 @@ class_name WaterDrops
 extends MultiMeshInstance3D
 ## Drops of water in the air: the lone small parcels a body of water (LiquidBody) breaks into. Each drop carries its water and falls until it lands: into
 ## the water lying on the terrain (a tiny ripple), on the ground (a little more puddle), into a
-## hollow of a rock (not back into the one it ran out of). Its water is never lost: World
+## hollow of a rock (not back into the one it ran out of), or comes into a shell of water
+## (LiquidShell: a held wall takes in the spray of what strikes it). Its water is never lost: World
 ## counts the water in drops (total_water_volume()), and a reset discards them with the rest.
 ##
 ## Drops are points, not physical bodies, so hundreds cost little: each physics frame a drop
@@ -16,7 +17,8 @@ const MAX_DROPS := 160
 ## air slows it (1/s).
 const GRAVITY_SCALE := 1.4
 const AIR_DRAG := 0.15
-## For this long (s) after it leaves its source (a body of water, a rock), a drop goes through it.
+## For this long (s) after it leaves its source (a body of water, a rock), a drop goes through it;
+## a shell of water (LiquidShell) it was thrown out of, for LiquidShell.OUT_CLEAR.
 const SOURCE_CLEAR := 0.15
 ## Drawn as long as its size plus the way it travels in STREAK_TIME (s): at most MAX_STREAK times
 ## as long as wide.
@@ -34,6 +36,8 @@ var _ages := PackedFloat32Array()
 ## What each drop left (it doesn't land on it at once): the rock whose hollow it ran out of, if it
 ## did (it never falls back into that hollow).
 var _sources: Array[RID] = []
+## The shell of water each drop was thrown out of (instance id, 0 for none).
+var _shells := PackedInt64Array()
 var _world: World
 var _ray: PhysicsRayQueryParameters3D
 var _excluding := RID()
@@ -69,9 +73,9 @@ func _enter_tree() -> void:
 
 
 ## Lets a drop of `drop_volume` m³ go at `at` with `velocity`. `source` (what it
-## leaves) doesn't catch it straight away. Returns false when there are too many drops already:
-## then the water stays where it was.
-func emit(at: Vector3, velocity: Vector3, drop_volume: float, source: PhysicsBody3D = null) -> bool:
+## leaves) doesn't catch it straight away, nor does `shell` (the shell of water it is thrown out of).
+## Returns false when there are too many drops already: then the water stays where it was.
+func emit(at: Vector3, velocity: Vector3, drop_volume: float, source: PhysicsBody3D = null, shell: LiquidShell = null) -> bool:
 	if _positions.size() >= MAX_DROPS or drop_volume <= 0.0:
 		return false
 	_positions.append(at)
@@ -81,6 +85,7 @@ func emit(at: Vector3, velocity: Vector3, drop_volume: float, source: PhysicsBod
 	_radii.append(pow(3.0 * drop_volume / (4.0 * PI), 1.0 / 3.0))
 	_ages.append(0.0)
 	_sources.append(source.get_rid() if source != null else RID())
+	_shells.append(shell.get_instance_id() if shell != null else 0)
 	return true
 
 
@@ -106,6 +111,7 @@ func clear() -> void:
 	_radii.clear()
 	_ages.clear()
 	_sources.clear()
+	_shells.clear()
 	multimesh.visible_instance_count = 0
 
 
@@ -117,6 +123,8 @@ func _physics_process(delta: float) -> void:
 	var space := get_world_3d().direct_space_state
 	var gravity := Vector3.DOWN * float(ProjectSettings.get_setting("physics/3d/default_gravity", 9.8)) * GRAVITY_SCALE
 	var drag := exp(-AIR_DRAG * delta)
+	var shells := _shells_now()
+	var into_shells: Dictionary[LiquidShell, Array] = {}
 	var k := 0
 	while k < _positions.size():
 		var from := _positions[k]
@@ -125,6 +133,9 @@ func _physics_process(delta: float) -> void:
 		_velocities[k] = velocity
 		_previous[k] = from
 		_ages[k] += delta
+		if not shells.is_empty() and _into_shell(k, from, to, shells, into_shells):
+			_remove(k)
+			continue
 		var source := _sources[k] if _ages[k] < SOURCE_CLEAR else RID()
 		if source != _excluding:
 			_excluding = source
@@ -143,6 +154,51 @@ func _physics_process(delta: float) -> void:
 			k += 1
 			continue
 		_remove(k)
+	for shell in into_shells:
+		var lot: Array = into_shells[shell]
+		var amount: float = lot[0]
+		shell.take_in(lot[1] / amount, amount, lot[2] / amount, false)
+		if _world != null and _world.liquids != null:
+			_world.liquids.taken_into_shells += amount
+
+
+## The shells of water (LiquidShell) drops can come into now, each with the box round it.
+func _shells_now() -> Array:
+	var found := []
+	var liquids := _world.liquids if _world != null else null
+	if liquids == null:
+		return found
+	for node in liquids.get_big():
+		var shell := node as LiquidShell
+		if shell != null and not shell.is_discarded() and shell.merge_into == null:
+			found.append([shell, shell.get_bounds().grow(0.05)])
+	return found
+
+
+## Does drop k, moving from `from` to `to`, come into one of `shells` (see _shells_now())? Then its
+## water is added to what that shell takes in this step (`into`: the shell → [water (m³), water ×
+## where it came in, water × velocity]), and it is gone; so does one already in a shell (a parcel
+## that came into it as it broke off its body). Not into the shell it was thrown out of, for
+## LiquidShell.OUT_CLEAR.
+func _into_shell(k: int, from: Vector3, to: Vector3, shells: Array, into: Dictionary[LiquidShell, Array]) -> bool:
+	var way := AABB(from, Vector3.ZERO).expand(to)
+	for entry: Array in shells:
+		var shell: LiquidShell = entry[0]
+		if not (entry[1] as AABB).intersects(way):
+			continue
+		if _shells[k] == shell.get_instance_id() and _ages[k] < LiquidShell.OUT_CLEAR:
+			continue
+		var t := shell.entry(from, to)
+		if t < 0.0:
+			continue
+		var amount := _volumes[k]
+		var lot: Array = into.get(shell, [0.0, Vector3.ZERO, Vector3.ZERO])
+		lot[0] += amount
+		lot[1] += from.lerp(to, t) * amount
+		lot[2] += _velocities[k] * amount
+		into[shell] = lot
+		return true
+	return false
 
 
 func _process(_delta: float) -> void:
@@ -205,6 +261,7 @@ func _remove(k: int) -> void:
 		_radii[k] = _radii[last]
 		_ages[k] = _ages[last]
 		_sources[k] = _sources[last]
+		_shells[k] = _shells[last]
 	_positions.resize(last)
 	_previous.resize(last)
 	_velocities.resize(last)
@@ -212,3 +269,4 @@ func _remove(k: int) -> void:
 	_radii.resize(last)
 	_ages.resize(last)
 	_sources.resize(last)
+	_shells.resize(last)

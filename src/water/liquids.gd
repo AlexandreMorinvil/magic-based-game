@@ -71,7 +71,7 @@ var _wave_links: Dictionary[WaterWave, WaterWave] = {}
 ## Time (ms) the last physics step of all the bodies took (for measuring their cost).
 var last_step_ms := 0.0
 ## Water meeting water so far (for checks and the debug view): clashes of bodies, of shells, of waves,
-## and water in the air taken into a shell or landed in a wave.
+## and water taken into a shell (from the air, drops, waves) or landed in a wave.
 var clashes := 0
 var taken_into_shells := 0.0
 var landed_in_waves := 0.0
@@ -201,7 +201,7 @@ func _physics_process(delta: float) -> void:
 		if is_instance_valid(body) and not body.is_discarded():
 			body.step(delta)
 	_prune()
-	_bodies_into_shells()
+	_bodies_into_shells(delta)
 	_merge_touching()
 	_keep_budget()
 	last_step_ms = (Time.get_ticks_usec() - started) / 1000.0
@@ -374,8 +374,10 @@ func deposit(at: Vector3, water_volume: float, radius: float, speed: float, rock
 
 ## Big water meeting big water, after it moved:
 ## - Shells that touch knock together (LiquidShell.meet()); then the one held, or else the bigger,
-##   takes the other in (it drains into it). Held by two different benders, they press against each
-##   other instead, each keeping its own.
+##   takes the other in (it drains into it, pressed against it if it is held). Held by two different
+##   benders, they press against each other instead, each keeping its own.
+## - A wave's water running into a shell held goes into it (WaterWave.give_to()): a bender's wall takes
+##   a wave in, all of it if the wall stands on the ground, what runs higher than its bottom if not.
 ## - Waves whose water touches become one water: the one pushing harder against the other takes the
 ##   other's water in as it comes into its window (WaterWave.take_from()), the other stops being
 ##   driven, and so does the winner unless it pushed at least twice as hard. Water is thrown up where
@@ -402,15 +404,30 @@ func _meet_big() -> void:
 	for a in shells.size():
 		for b in range(a + 1, shells.size()):
 			_meet_shells(shells[a], shells[b])
+	# A wave running into water held (a bender's wall) goes into it (WaterWave.give_to()).
+	for shell in shells:
+		if shell.holder == null or shell.merge_into != null or shell.is_discarded():
+			continue
+		var box := shell.get_bounds()
+		for wave in waves:
+			if wave.get_wet_bounds().intersects(box):
+				taken_into_shells += wave.give_to(shell)
 	for a in waves.size():
 		for b in range(a + 1, waves.size()):
 			_meet_waves(waves[a], waves[b])
 
 
 ## Two shells (see _meet_big()): when they touch, they knock together, then press against each other
-## (held by two benders) or one starts draining into the other.
+## (held by two benders) or one starts draining into the other. Draining into water held, it presses
+## against it as it goes, so it splats on its surface rather than going through it.
 func _meet_shells(first: LiquidShell, second: LiquidShell) -> void:
-	if first.is_discarded() or second.is_discarded() or first.merge_into == second or second.merge_into == first:
+	if first.is_discarded() or second.is_discarded():
+		return
+	if first.merge_into == second or second.merge_into == first:
+		var draining := first if first.merge_into == second else second
+		var into := second if draining == first else first
+		if into.holder != null and draining.get_bounds().intersects(into.get_bounds()):
+			draining.push_against(into)
 		return
 	if not first.get_bounds().intersects(second.get_bounds()) or not first.touches(second):
 		return
@@ -422,10 +439,11 @@ func _meet_shells(first: LiquidShell, second: LiquidShell) -> void:
 	if first.merge_into != null or second.merge_into != null:
 		return # (One of them is already draining into a third.)
 	var first_takes := first.holder != null if (first.holder != null) != (second.holder != null) else first.get_volume() >= second.get_volume()
-	if first_takes:
-		second.merge_with(first)
-	else:
-		first.merge_with(second)
+	var taker := first if first_takes else second
+	var taken := second if first_takes else first
+	taken.merge_with(taker)
+	if taker.holder != null:
+		taken.push_against(taker)
 
 
 ## Two waves (see _meet_big()): when their water first touches, the one pushing harder starts taking
@@ -493,9 +511,10 @@ func _wave_burst(wave: WaterWave, at: Vector3, axis: Vector3, speed: float, size
 	clash(at + Vector3.UP * 0.3, axis, size, speed)
 
 
-## Water in the air that comes into a shell's water goes into it (LiquidBody.give_to()), and splashes
-## where it came in fast.
-func _bodies_into_shells() -> void:
+## Water in the air that came into a shell's water this step goes into it (LiquidBody.give_to(): its
+## whole move is looked at, so the box round the shell is grown by the way it went), and splashes where
+## it came in fast.
+func _bodies_into_shells(delta: float) -> void:
 	var any := false
 	for node in _big:
 		var shell := node as LiquidShell
@@ -503,7 +522,9 @@ func _bodies_into_shells() -> void:
 			continue
 		var box := shell.get_bounds()
 		for body in _bodies:
-			if body.get_parcel_count() == 0 or not box.intersects(body.get_bounds()):
+			if body.get_parcel_count() == 0:
+				continue
+			if not box.grow(body.get_velocity().length() * delta * 1.5 + 0.1).intersects(body.get_bounds()):
 				continue
 			var center := body.get_center()
 			var given := body.give_to(shell)
@@ -512,9 +533,8 @@ func _bodies_into_shells() -> void:
 			any = true
 			taken_into_shells += given.x
 			var speed := given.y / given.x
-			var normal := (center - shell.get_center()).normalized()
 			if speed >= LiquidShell.SPLASH_IN_SPEED:
-				clash(center, -normal, given.x, speed)
+				clash(center, -shell.normal_at(center), given.x, speed)
 	if any:
 		_prune()
 

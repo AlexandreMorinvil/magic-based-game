@@ -343,9 +343,15 @@ is the real thing: it costs it energy, it can be caught out of the air and it la
    body hitting the ball you hold is taken in by it. Two big bodies held by different benders (press G,
    the giant water prototype, and hold one while the dummy throws large water) push against each other; two waves meeting splash up a crown and become one; water thrown into a wave
    lands in it. Throw a rock through a ball of water: the rock goes through, the water splashes.
-4. **Hit it back.** Its attacks stop when it is knocked off balance (stagger it with a rock or a slam),
+4. **A wall of water.** Press G, draw giant water from the pond and press V: it becomes a wall
+   standing on the ground in front of you. Whatever water the dummy throws at it goes into it, none
+   gets through or under it: its small throws (even fast ones, even the drops they break into), its
+   large ones (stopped at the wall's face wherever they strike it, they splat there and drain in) and
+   its waves (taken in as they run into it). Aim up to lift the wall off the ground (against what
+   comes from above): then what runs or flies lower goes under it.
+5. **Hit it back.** Its attacks stop when it is knocked off balance (stagger it with a rock or a slam),
    and it starts again once it has stood up.
-5. **Reset** with R: the water it drew goes back, and it keeps the attacks you chose. Repeated large
+6. **Reset** with R: the water it drew goes back, and it keeps the attacks you chose. Repeated large
    water attacks slowly drain the pond until then.
 
 ## Tuning
@@ -431,7 +437,8 @@ Most values are exported, so they can be changed in the Inspector:
   it misses, how often a large water attack is a wave, how long it aims and charges). Its rock
   ability is `data/magic/earth/rock_manipulation_dummy.tres` (the same as yours, with bigger chunks).
   How water meeting water splashes: `_meet_big()` and `clash()` in `src/water/liquids.gd`, the sheet
-  of spray `_clash()` in `vfx.gd`.
+  of spray `_clash()` in `vfx.gd`. How a wall of water stands on the ground and how far you must aim
+  up to lift it: `WALL_SINK`, `WALL_LIFT_DEAD_ZONE` in `water_bending_ability.gd`.
 
 ## Automated smoke test
 
@@ -461,7 +468,9 @@ channel into the pond, a rock splashing in, sinking slowly, taking as much room 
 and the pond calming down again, what a disturbed pond and a flood cost, wading and swimming with the
 camera kept above the water, a body of water taken out, held, thrown, breaking up, merging and landing back
 in a puddle, water meeting water (two thrown bodies, two big held bodies, a body thrown into a held one,
-two waves, a body thrown into a wave) splashing and merging instead of passing through, the dummy's
+two waves, a body thrown into a wave) splashing and merging instead of passing through, a wall of
+giant water standing on the ground and taking in what is thrown or sent at it (none behind it), lifted by
+aiming up and letting a wave run under it, the dummy's
 bending (it stays still by default, throws earth and water that reach and hit the player, and goes back
 to its post when stopped), a chunk pulled
 out of the pond's bed bursting out with a splash, not a drop lost or made at any point, and the reset

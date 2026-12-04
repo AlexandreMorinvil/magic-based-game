@@ -30,6 +30,8 @@ extends Node3D
 ## - Smaller rocks and characters stand in the water, which drags them along (WaterPush) and loses
 ##   what it gives them. Strong enough, it knocks a character off its feet and carries it off, and
 ##   its front strikes it (a Hit that knocks it back without hurting it).
+## - Water held by a bender (a LiquidShell wall) standing in its way takes in the water that runs into
+##   it (give_to(), from Liquids): none goes through it, nor under it unless it is held off the ground.
 ##
 ## Not in the prototype: breaking over (a height field can't fold: the lean only suggests it).
 
@@ -985,6 +987,51 @@ func take_near(at: Vector3, volume: float, radius: float) -> float:
 			taken += h - _h[c] # (What was really taken, as stored.)
 	_dirty = true
 	return taken * _cell * _cell
+
+
+## Its water running into `shell` (water held by a bender: see Liquids) goes into it: in each of its
+## cells under the shell, the water higher than the shell's bottom there (LiquidShell.chord_at()), all
+## of it where the shell stands on the ground, with its momentum (LiquidShell.take_in(): one lot a
+## step), splashing where it comes in fast. Water lower than a shell held off the ground runs on under
+## it. Returns the water that went (m³).
+func give_to(shell: LiquidShell) -> float:
+	if _lying or _discarded or shell == null or shell.is_discarded() or _wet_hi.x < _wet_lo.x:
+		return 0.0
+	var under := _cells_under(shell.get_bounds())
+	var lo := under[0].max(_wet_lo)
+	var hi := under[1].min(_wet_hi)
+	if hi.x < lo.x or hi.y < lo.y:
+		return 0.0
+	var area := _cell * _cell
+	var amount := 0.0
+	var at_sum := Vector3.ZERO
+	var momentum := Vector3.ZERO
+	for j in range(lo.y, hi.y + 1):
+		for i in range(lo.x, hi.x + 1):
+			var c := j * _length + i
+			var h := _h[c]
+			if h <= DRY:
+				continue
+			var at := _cell_position(i, j)
+			var chord := shell.chord_at(at)
+			var bottom := maxf(chord.x, _floor[c])
+			var top := _floor[c] + h
+			if chord.y < chord.x or chord.y <= _floor[c] or bottom >= top:
+				continue
+			_h[c] = 0.0 if bottom <= _floor[c] else maxf(bottom - _floor[c], 0.0)
+			var volume := (h - _h[c]) * area # (What really went, as stored.)
+			amount += volume
+			at.y = (bottom + top) * 0.5
+			at_sum += at * volume
+			momentum += _cell_velocity(i, j) * volume
+	if amount <= 0.0:
+		return 0.0
+	_dirty = true
+	var at := at_sum / amount
+	var speed := shell.take_in(at, amount, momentum / amount)
+	if _liquids != null and speed >= LiquidShell.SPLASH_IN_SPEED:
+		_liquids.clash(at, -shell.normal_at(at), amount, speed)
+	return amount
 
 #endregion
 

@@ -76,6 +76,16 @@ const GIANT_SHAPING := 60.0
 const GIANT_MAX_FORM_SPEED := 9.0
 const GIANT_LEAD := 2.0
 const GIANT_GAP := 2.5
+## A wall stands on what lies under it (the ground, or the water's surface: WaterField.top_at()),
+## WALL_SINK (m) into it so its stirring never lifts it off, so that nothing runs or flies under it:
+## the lowest of WALL_GROUND_SAMPLES points across its width, but at most WALL_GROUND_DROP (m) below
+## the one under its middle. Aiming up past WALL_LIFT_DEAD_ZONE (the aim's upward share) lifts it off
+## the ground as it lifts a ball (a wall against what comes from above; what runs or flies lower
+## then goes under it).
+const WALL_SINK := 0.2
+const WALL_GROUND_SAMPLES := 5
+const WALL_GROUND_DROP := 0.6
+const WALL_LIFT_DEAD_ZONE := 0.2
 ## Water (m³) a click draws as giant water (changed with the mouse wheel).
 var giant_volume := 60.0
 ## Giant water for this caster only, whatever `giant` says: -1 follows `giant` (the G key), 0 is
@@ -495,15 +505,37 @@ func _flat_aim(intent: CharacterIntent) -> Vector3:
 	return flat.normalized()
 
 
-## Where is_giant() water is held: in front of the caster, its near side GIANT_GAP away, its bottom
-## just off the ground (aiming up lifts it); charging a throw draws it back.
+## Where is_giant() water is held: in front of the caster, its near side GIANT_GAP away; a ball's
+## bottom just off the ground, a wall standing on the ground (see WALL_SINK); aiming up lifts it.
+## Charging a throw draws it back.
 func _giant_hold_point(intent: CharacterIntent, flat: Vector3) -> Vector3:
 	var half := LiquidShell.form_half_size(shell.form, shell.get_volume())
 	var feet := caster.global_position
 	var distance := half.z + GIANT_GAP + _giant_distance - 1.0 * _charge_amount()
 	var point := feet + flat * distance
-	point.y = feet.y + half.y + 0.5 + maxf(intent.aim_direction.y, 0.0) * distance
+	if shell.form == LiquidShell.Form.WALL:
+		var ground := _ground_under(point, Vector3.UP.cross(flat).normalized() * half.x, feet.y)
+		point.y = ground + half.y - WALL_SINK + maxf(intent.aim_direction.y - WALL_LIFT_DEAD_ZONE, 0.0) * distance
+	else:
+		point.y = feet.y + half.y + 0.5 + maxf(intent.aim_direction.y, 0.0) * distance
 	return point
+
+
+## The top of what lies under a wall whose middle stands at `point` (`across`: half its width, level),
+## for it to stand on (see WALL_SINK); `fallback` where nothing is known.
+func _ground_under(point: Vector3, across: Vector3, fallback: float) -> float:
+	var water := world.water if world != null else null
+	if water == null:
+		return fallback
+	var lowest := INF
+	for k in WALL_GROUND_SAMPLES:
+		var top := water.top_at(point + across * lerpf(-0.8, 0.8, float(k) / (WALL_GROUND_SAMPLES - 1)))
+		if top < WaterField.WALL:
+			lowest = minf(lowest, top)
+	if lowest == INF:
+		return fallback
+	var middle := water.top_at(point)
+	return maxf(lowest, middle - WALL_GROUND_DROP) if middle < WaterField.WALL else lowest
 
 
 func _throw_shell(intent: CharacterIntent) -> void:
