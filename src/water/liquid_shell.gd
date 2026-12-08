@@ -36,10 +36,11 @@ extends Node3D
 ##
 ## Bodies near it (each step: _find_bodies(), then _push_bodies()):
 ## - Rocks keep its points out, as the terrain's matter does (a ray each, for the points in a rock's
-##   box), and take the momentum the points lose against them. A free point on a rock's top drains
-##   there, as on a floor.
+##   box), and take the momentum the points lose against them, unless flying through it
+##   (ROCK_FLYING_SPEED). A free point on a rock's top drains there, as on a floor.
 ## - A rock or a character in its water is dragged along by it (WaterPush), and the water loses what
-##   it gives.
+##   it gives. Held as a wall, it is a shield: it stops rocks going through it across its face, up to
+##   a force (SHIELD_FORCE), and turns aside those coming in at an angle.
 ## - Its points reaching a character fast strike it as a slug (a Hit). It passes through characters
 ##   (a mesh can't open round them).
 ##
@@ -194,6 +195,11 @@ const ENTRY_NARROWING := 5
 ## most PUSH_OUT_STEPS steps of at most PUSH_OUT_REACH (m) each.
 const PUSH_OUT_STEPS := 4
 const PUSH_OUT_REACH := 0.5
+## Its points are kept out of the rocks moving slower than this (m/s): one resting, or pressed on, or
+## rolled into it. A rock flying faster goes into its water instead (the water can't run round it: its
+## points would ride on its front face and be dragged out into long blades); its drag, lift and
+## shield take it on (_push_bodies()).
+const ROCK_FLYING_SPEED := 4.0
 ## What it throws out of its own water (crown bodies, drops) doesn't go back into it for this long (s).
 const OUT_CLEAR := 0.3
 ## A rock (anything thrown) plunging into it with more than IMPACT_SHED_ENERGY (J: half its mass times
@@ -209,6 +215,15 @@ const IMPACT_SHED_MOST := 3.0
 const IMPACT_DROP_SHARE := 0.2
 const IMPACT_SHED_BODIES := 12
 const IMPACT_SHED_SPEED := 14.0
+## Held as a wall, it is a shield: the bender holds its water still against a rock going through it
+## with up to this force (N) at a control strength of 1 (holder_strength; times the share of the rock
+## in the water), against the rock's speed across its face only. So a rock with less energy across
+## it than this force times its thickness stops in it (a thrown chunk; a bigger wall stops more), a
+## heavier one goes through slowed (a boulder), and one coming in at an angle keeps its speed along
+## the face: it is turned aside. It only takes speed away (a wall moved over a rock lying on the
+## ground doesn't shove it), and never holds a rock up: one stopped in it sinks out of it (a rock is
+## denser than water; see WaterPush.lift()).
+const SHIELD_FORCE := 32000.0
 
 ## A mesh shells are made of (one per level of division, see _mesh_of()): rest directions (unit),
 ## triangles (counter-clockwise seen from outside: they enclose a positive volume), the same drawn the
@@ -321,6 +336,8 @@ var _hit_cooldowns: Dictionary[int, float] = {}
 var _rocks: Array[PhysicalObject] = []
 var _rock_boxes: Array[AABB] = []
 var _rock_pushes := PackedVector3Array()
+## Whether each rock is flying through (ROCK_FLYING_SPEED): its points don't keep out of it.
+var _rock_flying := PackedByteArray()
 var _characters: Array[GameCharacter] = []
 ## Time (µs) keeping its points out of rocks took in this step's _collide().
 var _rocks_usec := 0
@@ -811,7 +828,7 @@ func _collide(world: World, held: bool, delta: float) -> void:
 		var rocks_started := Time.get_ticks_usec() if not _rocks.is_empty() else 0
 		var on_rock := -1
 		for r in _rocks.size():
-			if not _rock_boxes[r].has_point(to):
+			if _rock_flying[r] or not _rock_boxes[r].has_point(to):
 				continue
 			var from := _pos[i]
 			var way := to - from
@@ -821,6 +838,8 @@ func _collide(world: World, held: bool, delta: float) -> void:
 			var hit_normal: Vector3 = hit["normal"]
 			var placed: Vector3 = (hit["position"] as Vector3) + hit_normal * CONTACT
 			var struck := _rocks.find(hit["collider"])
+			if struck >= 0 and _rock_flying[struck]:
+				continue
 			_rock_pushes[struck if struck >= 0 else r] += (to - placed) * (point_mass / delta)
 			to = placed
 			kind = 2 if hit_normal.y >= FLOOR_NORMAL else 1
@@ -1027,6 +1046,7 @@ func _find_bodies(delta: float) -> void:
 	_rocks.clear()
 	_rock_boxes.clear()
 	_rock_pushes.clear()
+	_rock_flying.clear()
 	_characters.clear()
 	last_bodies = 0
 	for id: int in _hit_cooldowns.keys():
@@ -1054,17 +1074,20 @@ func _find_bodies(delta: float) -> void:
 			_rocks.append(object)
 			_rock_boxes.append(WaterPush.bounds_of(object).grow(CONTACT * 2.0))
 			_rock_pushes.append(Vector3.ZERO)
+			_rock_flying.append(1 if object.linear_velocity.length() > ROCK_FLYING_SPEED else 0)
 
 
 ## What it does to the bodies near it this step, and they to it (after its points were kept out of
 ## the rocks):
-## - each rock takes the momentum its points lost against it;
+## - each rock takes the momentum its points lost against it, but never upwards: water doesn't hold
+##   up a rock (denser than it), it only lifts it by the water it displaces (WaterPush.lift());
 ## - a rock or character in its water (inside its ellipsoid, see _ellipsoid_inverse()) is dragged
 ##   along by it at its mean velocity (WaterPush), a rock is lifted, and a character wades or swims
-##   in it (GameCharacter.feel_water());
+##   in it (GameCharacter.feel_water()); held as a wall, it stops rocks across its face (_shield());
 ## - its points reaching a character fast strike it (_strike()).
 ## What it gives by drag and strikes, all its points lose (an even change of velocity). Held, all it
-## gives (the rocks' pushes too) pushes its holder back (WaterPush.recoil()).
+## gives (the rocks' pushes and the shield's too) pushes its holder back (WaterPush.recoil()); what the
+## shield gives only them (they hold the water still).
 func _push_bodies(delta: float) -> void:
 	if holder != null:
 		last_recoil = Vector3.ZERO
@@ -1080,6 +1103,7 @@ func _push_bodies(delta: float) -> void:
 	for r in _rocks.size():
 		var object := _rocks[r]
 		var push := _rock_pushes[r]
+		push.y = minf(push.y, 0.0) # (Water never holds a rock up: that is the lift's business.)
 		given += push
 		var box := _rock_boxes[r].grow(-CONTACT * 2.0)
 		var chord := _chord(inverse, box.get_center())
@@ -1095,8 +1119,10 @@ func _push_bodies(delta: float) -> void:
 				var shed := _shed_from_blow(object.global_position, object.get_radius(), 0.5 * object.mass * plunge * plunge, plunge)
 				_splash_out(object.global_position, into.normalized() if into.length_squared() > 1e-6 else Vector3.UP, plunge, maxf(minf(object.get_volume(), 1.0), shed), object.linear_velocity)
 			var width := (box.size.x + box.size.z) * 0.5
-			drag = WaterPush.drag(_velocity, object.linear_velocity, width * wetted, object.mass, delta) * object.mass
-			push += drag + WaterPush.lift(object, wetted / maxf(box.size.y, 0.01), delta)
+			var share := clampf(wetted / maxf(box.size.y, 0.01), 0.0, 1.0)
+			drag = WaterPush.drag(_velocity, object.linear_velocity, width * wetted, object.mass, delta, false) * object.mass
+			# (What the shield takes, its holder takes: they hold the water still against the rock.)
+			push += drag + _shield(object, share, delta) + WaterPush.lift(object, share, delta)
 		if WaterPush.push_object(object, push):
 			taken += drag
 			last_bodies += 1
@@ -1124,6 +1150,19 @@ func _push_bodies(delta: float) -> void:
 		var shift := -taken / mass * delta
 		for i in _next.size():
 			_next[i] += shift
+
+
+## A wall held is a shield (see SHIELD_FORCE): the push (kg·m/s) it gives `object` (a rock with
+## `share` of its height in its water) this step against the speed it has across its face, never more
+## than stops that. It only takes speed away: a rock lying still in it isn't shoved along as the wall
+## moves (its drag moves it, gently). Nothing for a ball, or water nobody holds.
+func _shield(object: PhysicalObject, share: float, delta: float) -> Vector3:
+	if holder == null or form != Form.WALL or share <= 0.0:
+		return Vector3.ZERO
+	var facing := form_basis.z.normalized()
+	var across := object.linear_velocity.dot(facing)
+	var most := SHIELD_FORCE * holder_strength * share * delta
+	return -facing * signf(across) * minf(absf(across) * object.mass, most)
 
 
 ## Its points reaching `character` fast strike it as a slug (as LiquidBody._strike()): when a point

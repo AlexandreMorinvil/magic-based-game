@@ -3360,8 +3360,10 @@ func _test_water_meets_water() -> void:
 ## A wall of giant water held by the player (through its water bending) stands on the ground in front
 ## of it and takes in the water attacks that come at it: small throws as the dummy throws them (none
 ## gets behind it, not even drops), big water thrown off its middle (stopped at its face, it drains
-## into it) and a wave running at it (taken in, none of it behind the wall). Aiming up lifts the wall
-## off the ground, and a wave then runs under it. Not a drop is lost or made.
+## into it) and a wave running at it (taken in, none of it behind the wall). It is a shield: a thrown
+## chunk stops in it and sinks to its foot, a boulder goes through slowed, a chunk at 45 degrees is
+## turned aside along its face. Aiming up lifts the wall off the ground, and a wave then runs under it.
+## Not a drop is lost or made.
 func _test_wall_of_water() -> void:
 	var world: World = main.world
 	var liquids := world.liquids
@@ -3464,6 +3466,18 @@ func _test_wall_of_water() -> void:
 		await _shot("53_wall_struck_%d.png" % int(setting[1]))
 		rock.queue_free()
 		await _frames(60)
+	# The wall is a shield. A thrown chunk stops in it and sinks out of it to its foot; a boulder goes
+	# through it, slowed; a chunk coming in at 45 degrees is turned aside along its face.
+	var chunk := await _rock_at_wall(world, wall, half, 0.8, 50.0, 27.0, 0.0)
+	var foot: Vector3 = chunk["landed"]
+	_check("a chunk thrown at a wall of water held stops in it and sinks out of it to its foot", chunk["side"] == "" and foot.is_finite() and foot.z > front - 0.4 and foot.z < back + 0.4, "came out its %s at %.1f m/s; landed %.2f m past its face (back at %.2f)" % [chunk["side"], (chunk["after"] as Vector3).length(), foot.z - front, back - front] if chunk["side"] != "" else "landed %.2f m past its face (back at %.2f)" % [foot.z - front, back - front])
+	var boulder := await _rock_at_wall(world, wall, half, 2.4, 3000.0, 7.9, 0.0)
+	var kept := (boulder["after"] as Vector3).length() / maxf((boulder["before"] as Vector3).length(), 0.01)
+	_check("a boulder thrown at a wall of water goes through it, slowed", boulder["side"] == "back" and kept > 0.3 and kept < 0.9, "out its %s, %.0f%% of its speed kept" % [boulder["side"], kept * 100.0])
+	var turned := await _rock_at_wall(world, wall, half, 0.8, 50.0, 27.0, 45.0)
+	var into: Vector3 = turned["before"]
+	var out: Vector3 = turned["after"]
+	_check("a chunk thrown at a wall of water at 45 degrees is turned aside along its face", out.z < into.z * 0.25 and out.x > into.x * 0.3, "across it %.1f -> %.1f m/s, along it %.1f -> %.1f m/s (%s)" % [into.z, out.z, into.x, out.x, turned["side"] if turned["side"] != "" else "stopped across it, sank"])
 	_check("rocks striking a wall of water lose and make no water", absf(world.total_water_volume() - total) < 1e-4, "%.5f -> %.5f m³" % [total, world.total_water_volume()])
 	# Giant water thrown at it, away from its middle.
 	var aim := center + Vector3(-0.6 * half.x, -0.4 * half.y, 0.0)
@@ -3511,6 +3525,62 @@ func _test_wall_of_water() -> void:
 	dummy.set_spawn(dummy_spawn, dummy_yaw)
 	world.reset_arena()
 	await _frames(5)
+
+
+## A rock (a cube of `size` m, `mass` kg) thrown at `speed` m/s at the wall held (`half`: its half size)
+## at `angle` degrees to its face (towards +x), at its middle's height, 0.6 of its half width off its
+## middle. Weightless while it crosses, so only the water acts on it; once out, or stopped across the
+## face, it falls. Returns its velocity as it reached the face ("before"), and as it came out ("after";
+## its velocity when it stopped across the face otherwise), the side it came out of ("back", "front",
+## "end"; "" if it stopped in it), and where it lay on the ground ("landed", INF if it didn't).
+func _rock_at_wall(world: World, wall: LiquidShell, half: Vector3, size: float, mass: float, speed: float, angle: float) -> Dictionary:
+	var center := wall.get_center()
+	var front := center.z - half.z
+	var back := center.z + half.z
+	var rock := Rock.new()
+	rock.build(Vector3.ONE * size, 7, mass)
+	world.spawn(rock, rock.kind)
+	var way := Vector3(sin(deg_to_rad(angle)), 0.0, cos(deg_to_rad(angle)))
+	var target := Vector3(center.x + 0.6 * half.x, center.y, front)
+	rock.global_position = target - way * (6.0 + size)
+	rock.reset_physics_interpolation()
+	rock.gravity_scale = 0.0
+	rock.linear_velocity = way * speed
+	var r := size * 0.5
+	var found := {"before": Vector3.ZERO, "after": Vector3.ZERO, "side": "", "landed": Vector3.INF}
+	var reached := false
+	var falling := false
+	for i in 240:
+		await physics_frame
+		var p := rock.global_position
+		var v := rock.linear_velocity
+		if not reached:
+			if p.z + r >= front - 0.05:
+				reached = true
+				found["before"] = v
+			continue
+		if not falling:
+			var side := ""
+			if p.z - r > back + 0.2:
+				side = "back"
+			elif p.z + r < front - 0.3:
+				side = "front"
+			elif absf(p.x - center.x) > half.x + r + 0.2:
+				side = "end"
+			if side != "" or absf(v.z) < 0.5:
+				found["side"] = side
+				found["after"] = v
+				falling = true
+				rock.gravity_scale = 1.0
+				if side != "":
+					break
+			continue
+		if p.y - r < world.water.top_at(p) + 0.2:
+			found["landed"] = p
+			break
+	rock.queue_free()
+	await _frames(30)
+	return found
 
 
 ## A wave of 5 m³ sent at a wall from 10 m in front of its face (`front`, its back `back`, along +z);

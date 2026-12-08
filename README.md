@@ -372,6 +372,13 @@ is the real thing: it costs it energy, it can be caught out of the air and it la
    comes from above): then what runs or flies lower goes under it. Throw a heavy rock hard at it (or
    let the dummy's large rocks hit it): the blow knocks water off its face as a splash of drops and
    small bodies, more for a harder blow; a light rock only splashes it.
+   **It is a shield against rocks:** you hold its water still against what goes through it. A 20 m³
+   wall stops any chunk thrown at it (a charged one comes through at about half its speed), and the
+   rock sinks out of the water to its foot; the dummy's big chunks (500 kg) come through at about half
+   speed, and an 80 m³ wall stops them too. Boulders (tonnes) always get through, a little slowed (a
+   150 m³ wall takes more than half the speed of a 3 t one). Held at an angle to a throw, it takes the
+   speed across its face and leaves the speed along it: the rock is turned aside along the wall and
+   drops off its end. A weaker hold (less mastery, more water held, low energy) stops less.
 5. **Hit it back.** Its attacks stop when it is knocked off balance (stagger it with a rock or a slam),
    and it starts again once it has stood up.
 6. **Reset** with R: the water it drew goes back, and it keeps the attacks you chose. Repeated large
@@ -492,7 +499,9 @@ and the pond calming down again, what a disturbed pond and a flood cost, wading 
 camera kept above the water, a body of water taken out, held, thrown, breaking up, merging and landing back
 in a puddle, water meeting water (two thrown bodies, two big held bodies, a body thrown into a held one,
 two waves, a body thrown into a wave) splashing and merging instead of passing through, a wall of
-giant water standing on the ground and taking in what is thrown or sent at it (none behind it), lifted by
+giant water standing on the ground and taking in what is thrown or sent at it (none behind it), stopping
+a thrown chunk (which sinks to its foot), letting a boulder through slowed and turning a chunk thrown
+at 45 degrees aside, lifted by
 aiming up and letting a wave run under it, the dummy's
 bending (it stays still by default, throws earth and water that reach and hit the player, and goes back
 to its post when stopped), a chunk pulled

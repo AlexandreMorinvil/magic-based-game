@@ -50,10 +50,13 @@ const KNOCKBACK_LIFT := LiquidBody.KNOCKBACK_LIFT
 
 
 ## The velocity change (m/s) that water moving at `water_velocity` gives, in a step of `delta` s, to
-## a body of `mass` kg moving at `body_velocity` and showing `area` m² to the flow (level parts
-## only: the water's weight is buoyancy's business).
-static func drag(water_velocity: Vector3, body_velocity: Vector3, area: float, mass: float, delta: float) -> Vector3:
-	var relative := Vector3(water_velocity.x - body_velocity.x, 0.0, water_velocity.z - body_velocity.z)
+## a body of `mass` kg moving at `body_velocity` and showing `area` m² to the flow. Level parts only
+## if `level` (water lying on the ground: its weight is buoyancy's business); otherwise up and down
+## too (a rock sinking through water held up in the air).
+static func drag(water_velocity: Vector3, body_velocity: Vector3, area: float, mass: float, delta: float, level := true) -> Vector3:
+	var relative := water_velocity - body_velocity
+	if level:
+		relative.y = 0.0
 	var speed := relative.length()
 	if speed < 1e-4 or area <= 0.0:
 		return Vector3.ZERO
